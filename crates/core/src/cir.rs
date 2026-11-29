@@ -48,3 +48,18 @@ mod hex_bits {
         u64::from_str_radix(&s,16).map_err(serde::de::Error::custom)
     }
 }
+
+pub type Heap=std::collections::BTreeMap<Obj,std::collections::BTreeMap<String,Value>>;
+// Scalar register identities are not heap topology. Field kinds and reference
+// identities must be identical on every incoming edge.
+pub fn same_shape(a:&Heap,b:&Heap)->bool{
+    a.len()==b.len()&&a.iter().all(|(id,fs)|b.get(id).is_some_and(|gs|
+        fs.len()==gs.len()&&fs.iter().all(|(k,v)|gs.get(k).is_some_and(|w|
+            match (v.scalar(),w.scalar()){
+                (Some(x),Some(y))=>x.kind==y.kind,
+                (None,None)=>v==w,
+                _=>false,
+            }
+        ))
+    ))
+}

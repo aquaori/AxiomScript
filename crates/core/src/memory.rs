@@ -42,7 +42,7 @@ fn scan(xs:&[Inst],live:&mut BTreeSet<usize>,f:&mut Facts){
         Inst::Load{object,field,dst}=>{f.fields.entry(*object).or_default().insert((field.clone(),dst.kind));}
         Inst::Release{drop,..}=>for id in drop{live.remove(id);},
         Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{scan(yes,&mut live.clone(),f);scan(no,&mut live.clone(),f);}
-        Inst::Loop{header,body,..}=>{scan(header,&mut BTreeSet::new(),f);scan(body,&mut BTreeSet::new(),f);}
+        Inst::Loop{header,body,..}=>{scan(header,&mut live.clone(),f);scan(body,&mut live.clone(),f);}
         _=>{}
     }}
 }
@@ -150,7 +150,7 @@ pub fn synthesize(m:&Verified<'_>,target:Target,mode:Mode,budget:usize)->Res<Mod
     let p=ModulePlan{version:1,mode,frame_budget:budget,functions:m.module().functions.iter().map(|f|plan_function(f,mode,target,budget)).collect::<Res<_>>()?};
     verify(m,target,mode,budget,&p)?;Ok(p)
 }
-fn occupancy(xs:&[Inst],p:&FunctionPlan,active:&mut BTreeMap<usize,usize>)->Res<()>{
+fn occupancy(xs:&[Inst],p:&FunctionPlan,active:&mut BTreeMap<usize,usize>,back:&BTreeMap<usize,usize>)->Res<()>{
     for x in xs{match x{
         Inst::Alloc{object}=>if let Place::Stack{region}=p.objects[object].place{
             if active.insert(region,*object).is_some(){return Err("overlapping live objects share a physical region".into());}
@@ -160,12 +160,12 @@ fn occupancy(xs:&[Inst],p:&FunctionPlan,active:&mut BTreeMap<usize,usize>)->Res<
                 if active.remove(&region)!=Some(*object){return Err("invalid region occupancy at release".into());}
             }
         },
-        Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{occupancy(yes,p,&mut active.clone())?;occupancy(no,p,&mut active.clone())?;}
+        Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{occupancy(yes,p,&mut active.clone(),back)?;occupancy(no,p,&mut active.clone(),back)?;}
         Inst::Loop{header,body,..}=>{
-            if !active.is_empty(){return Err("region survives loop entry".into());}
-            occupancy(header,p,&mut BTreeMap::new())?;occupancy(body,p,&mut BTreeMap::new())?;
+            occupancy(header,p,&mut active.clone(),active)?;occupancy(body,p,&mut active.clone(),active)?;
         }
-        Inst::Continue|Inst::Return{..}=>if !active.is_empty(){return Err("region remains occupied at control-flow exit".into());},
+        Inst::Continue=>if active!=back{return Err("region occupancy changes at loop backedge".into());},
+        Inst::Return{..}=>if !active.is_empty(){return Err("region remains occupied at return".into());},
         _=>{}
     }}
     Ok(())
@@ -206,7 +206,7 @@ pub fn verify(m:&Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan
         for (&id,o) in &plan.objects{if matches!(o.place,Place::Stack{..})&&!members.contains(&id){return Err("missing region member".into());}}
         let mut checked=plan.clone();calculate(&mut checked);
         if checked.frame_bytes!=plan.frame_bytes||checked.unshared_bytes!=plan.unshared_bytes||checked.heap_sites!=plan.heap_sites||checked.elided_sites!=plan.elided_sites||checked.frame_bytes>budget{return Err("invalid memory plan resource accounting".into());}
-        occupancy(&f.body,plan,&mut BTreeMap::new())?;
+        occupancy(&f.body,plan,&mut BTreeMap::new(),&BTreeMap::new())?;
     }
     Ok(())
 }

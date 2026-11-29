@@ -13,7 +13,7 @@ struct State{
 struct Definitions{regs:BTreeSet<usize>,slots:BTreeSet<usize>,objects:BTreeSet<usize>}
 type Signatures=BTreeMap<String,(Vec<Kind>,Kind)>;
 #[derive(Clone,Copy)]
-enum End{Return(Kind),Continue,Fallthrough}
+enum End<'a>{Return(Kind),Continue(&'a cir::Heap),Fallthrough}
 pub struct Verified<'a>{module:&'a cir::Module}
 impl<'a> Verified<'a>{pub fn module(&self)->&'a cir::Module{self.module}}
 fn define(s:&mut State,d:&mut Definitions,v:Scalar)->Res<()>{
@@ -46,7 +46,7 @@ fn release(s:&mut State,roots:&[usize],drop:&[usize])->Res<()>{
     for id in drop{s.heap.remove(id);}
     Ok(())
 }
-fn block(xs:&[Inst],s:&mut State,d:&mut Definitions,sigs:&Signatures,end:End)->Res<()>{
+fn block(xs:&[Inst],s:&mut State,d:&mut Definitions,sigs:&Signatures,end:End<'_>)->Res<()>{
     for (i,x) in xs.iter().enumerate(){
         let tail=i+1==xs.len();
         match x{
@@ -110,24 +110,23 @@ fn block(xs:&[Inst],s:&mut State,d:&mut Definitions,sigs:&Signatures,end:End)->R
             }
             Inst::Join{cond,yes,no}=>{
                 scalar(s,*cond)?;
-                if cond.kind!=Kind::Bool||!s.heap.is_empty(){return fail("invalid join entry");}
+                if cond.kind!=Kind::Bool{return fail("invalid join entry");}
                 let mut a=s.clone();let mut b=s.clone();
                 block(yes,&mut a,d,sigs,End::Fallthrough)?;
                 block(no,&mut b,d,sigs,End::Fallthrough)?;
-                if !a.heap.is_empty()||!b.heap.is_empty(){return fail("heap escapes join");}
+                if !cir::same_shape(&a.heap,&s.heap)||!cir::same_shape(&b.heap,&s.heap){return fail("heap shape changes at join");}
                 // Only preexisting slots cross the join; no branch-local SSA registers.
             }
             Inst::Loop{header,cond,body}=>{
-                if !s.heap.is_empty(){return fail("heap escapes into loop");}
                 let mut hs=s.clone();
                 block(header,&mut hs,d,sigs,End::Fallthrough)?;
                 scalar(&hs,*cond)?;
-                if cond.kind!=Kind::Bool||!hs.heap.is_empty(){return fail("invalid loop header");}
-                block(body,&mut hs,d,sigs,End::Continue)?;
+                if cond.kind!=Kind::Bool||!cir::same_shape(&hs.heap,&s.heap){return fail("invalid loop header shape");}
+                block(body,&mut hs,d,sigs,End::Continue(&s.heap))?;
                 // Body-local registers/objects cannot be used on loop exit.
             }
             Inst::Continue=>{
-                if !tail||!matches!(end,End::Continue)||!s.heap.is_empty(){return fail("invalid loop backedge or leaked object");}
+                if !tail||!matches!(end,End::Continue(expected) if cir::same_shape(&s.heap,expected)){return fail("invalid loop backedge or leaked object");}
                 return Ok(());
             }
             Inst::Return{value:v}=>{

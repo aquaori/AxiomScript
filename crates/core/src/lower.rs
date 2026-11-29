@@ -8,7 +8,9 @@ struct Binding {value:Value,mutable:bool}
 #[derive(Debug,Clone,Default)]
 struct State {vars:BTreeMap<u32,Binding>,heap:BTreeMap<usize,BTreeMap<String,Value>>}
 #[derive(Clone)]
-enum End {Return(Kind),Loop(Vec<(u32,Slot,Kind)>),Join(Vec<(u32,Slot,Kind)>)}
+struct Carry{slots:Vec<(u32,Slot,Kind)>,refs:BTreeMap<u32,Value>,heap:cir::Heap}
+#[derive(Clone)]
+enum End {Return(Kind),Loop(Carry),Join(Carry)}
 struct Lower<'a> {
     cache: &'a mut crate::pac::Cache,
     signatures:BTreeMap<String,(Vec<Kind>,Kind)>, reg:usize,obj:usize,slot:usize,branches:usize,budget:usize,
@@ -166,23 +168,36 @@ impl Lower<'_>{
         s.vars.retain(|id,_|needed.contains(id));
         Ok(())
     }
+    fn carry(&mut self,s:&State,out:&mut Vec<Inst>)->Carry{
+        let mut slots=Vec::new();let mut refs=BTreeMap::new();
+        for (&id,b) in &s.vars{
+            if let Some(v)=b.value.scalar(){
+                let slot=self.slot;self.slot+=1;out.push(Inst::SlotInit{slot,value:v});slots.push((id,slot,v.kind));
+            }else{refs.insert(id,b.value);}
+        }
+        Carry{slots,refs,heap:s.heap.clone()}
+    }
     fn end(&mut self,s:&mut State,out:&mut Vec<Inst>,end:&End)->Res<()>{
         match end{
             End::Return(_)=>err("reachable function exit without explicit return"),
-            End::Loop(slots)|End::Join(slots)=>{
-                for (id,slot,k) in slots{
+            End::Loop(carry)|End::Join(carry)=>{
+                for (id,slot,k) in &carry.slots{
                     let v=scalar(s.vars.get(id).ok_or("missing loop-carried binding")?.value)?;
                     if v.kind!=*k{return err("loop-carried scalar type changed");}
                     out.push(Inst::SlotStore{slot:*slot,value:v});
                 }
-                self.reclaim(s,&BTreeSet::new(),out)?;
+                for (id,v) in &carry.refs{
+                    if s.vars.get(id).map(|b|b.value)!=Some(*v){return err("reference identity changes across control-flow boundary");}
+                }
+                self.reclaim(s,&carry.refs.keys().copied().collect(),out)?;
+                if !cir::same_shape(&s.heap,&carry.heap){return err("heap topology changes across control-flow boundary");}
                 if matches!(end,End::Loop(_)){out.push(Inst::Continue);}Ok(())
             }
         }
     }
     fn needed(rest:&[Stmt],end:&End)->BTreeSet<u32>{
         let mut needed=BTreeSet::new();collect_stmts(rest,&mut needed);
-        if let End::Loop(slots)|End::Join(slots)=end{needed.extend(slots.iter().map(|(id,_,_)|*id));}
+        if let End::Loop(c)|End::Join(c)=end{needed.extend(c.slots.iter().map(|(id,_,_)|*id));needed.extend(c.refs.keys().copied());}
         needed
     }
     fn list(&mut self,stmts:&[Stmt],s:&mut State,out:&mut Vec<Inst>,end:&End)->Res<()>{
@@ -213,25 +228,24 @@ impl Lower<'_>{
                 }
                 // Non-escaping branch-local heaps and scalar live-outs use a
                 // shared continuation. The verifier checks both fallthrough heaps.
-                if s.heap.is_empty()&&s.vars.values().all(|b|b.value.scalar().is_some())&&falls_through(yes)&&falls_through(no){
+                if falls_through(yes)&&falls_through(no){
+                    // Try the invariant-preserving join first; on failure use
+                    // the existing path-specialized lowering. No speculative
+                    // instructions are committed until both branches succeed.
+                    let checkpoint=(self.reg,self.obj,self.slot,self.branches);
                     let needed=Self::needed(rest,end);
-                    let mut slots=Vec::new();
-                    for (&id,b) in &s.vars{
-                        if needed.contains(&id){
-                            let v=scalar(b.value)?;
-                            let slot=self.slot;self.slot+=1;
-                            out.push(Inst::SlotInit{slot,value:v});slots.push((id,slot,v.kind));
-                        }
-                    }
-                    let join=End::Join(slots.clone());
+                    let mut prefix=Vec::new();
+                    let carry=self.carry(s,&mut prefix);
+                    let join=End::Join(carry.clone());
                     let mut a=s.clone();let mut b=s.clone();
                     let mut ai=Vec::new();let mut bi=Vec::new();
-                    self.list(yes,&mut a,&mut ai,&join)?;
-                    self.list(no,&mut b,&mut bi,&join)?;
-                    out.push(Inst::Join{cond:c,yes:ai,no:bi});
-                    for (id,slot,k) in slots{let dst=self.new_reg(k);out.push(Inst::SlotLoad{slot,dst});s.vars.get_mut(&id).unwrap().value=Value::from_scalar(dst);}
-                    self.reclaim(s,&needed,out)?;
-                    return Ok(false);
+                    if self.list(yes,&mut a,&mut ai,&join).is_ok()&&self.list(no,&mut b,&mut bi,&join).is_ok(){
+                        out.extend(prefix);out.push(Inst::Join{cond:c,yes:ai,no:bi});
+                        for (id,slot,k) in carry.slots{let dst=self.new_reg(k);out.push(Inst::SlotLoad{slot,dst});s.vars.get_mut(&id).unwrap().value=Value::from_scalar(dst);}
+                        self.reclaim(s,&needed,out)?;
+                        return Ok(false);
+                    }
+                    (self.reg,self.obj,self.slot,self.branches)=checkpoint;
                 }
                 self.branches+=1;if self.branches>self.budget{return err("path specialization budget exceeded");}
                 let mut a=s.clone();let mut b=s.clone();let mut ai=Vec::new();let mut bi=Vec::new();
@@ -240,21 +254,16 @@ impl Lower<'_>{
                 out.push(Inst::If{cond:c,yes:ai,no:bi});return Ok(true);
             }
             Statement::While{cond,body}=>{
-                // First loop contract: all live outer state is scalar, no
-                // object graph can survive an iteration. Nested loops work.
-                if !s.heap.is_empty(){return err("loop with live outer heap requires future region analysis");}
-                let mut slots=Vec::new();
-                for (&id,b) in &s.vars{
-                    let v=scalar(b.value).map_err(|_|"loop-carried references are unsupported".to_owned())?;
-                    let slot=self.slot;self.slot+=1;out.push(Inst::SlotInit{slot,value:v});slots.push((id,slot,v.kind));
-                }
+                // Inductive shape invariant: identities, reference edges
+                // and field kinds are unchanged at the loop backedge.
+                let carry=self.carry(s,out);
                 let mut hs=s.clone();let mut header=Vec::new();
-                for (id,slot,k) in &slots{let dst=self.new_reg(*k);header.push(Inst::SlotLoad{slot:*slot,dst});hs.vars.get_mut(id).unwrap().value=Value::from_scalar(dst);}
+                for (id,slot,k) in &carry.slots{let dst=self.new_reg(*k);header.push(Inst::SlotLoad{slot:*slot,dst});hs.vars.get_mut(id).unwrap().value=Value::from_scalar(dst);}
                 let c=scalar(self.expr(cond,&mut hs,&mut header)?)?;
-                if c.kind!=Kind::Bool||!hs.heap.is_empty(){return err("loop condition must be scalar and allocation-free");}
-                let mut bi=Vec::new();self.list(body,&mut hs,&mut bi,&End::Loop(slots.clone()))?;
+                if c.kind!=Kind::Bool||!cir::same_shape(&hs.heap,&carry.heap){return err("loop condition must preserve heap topology");}
+                let mut bi=Vec::new();self.list(body,&mut hs,&mut bi,&End::Loop(carry.clone()))?;
                 out.push(Inst::Loop{header,cond:c,body:bi});
-                for (id,slot,k) in slots{let dst=self.new_reg(k);out.push(Inst::SlotLoad{slot,dst});s.vars.get_mut(&id).unwrap().value=Value::from_scalar(dst);}
+                for (id,slot,k) in carry.slots{let dst=self.new_reg(k);out.push(Inst::SlotLoad{slot,dst});s.vars.get_mut(&id).unwrap().value=Value::from_scalar(dst);}
             }
             Statement::Let{id,mutable,value}=>{
                 if s.vars.contains_key(id){return err("duplicate local id");}
