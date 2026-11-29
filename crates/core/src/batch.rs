@@ -1,0 +1,33 @@
+//! Generate a bulk ABI for independently checked scalar numeric functions.
+//! The caller owns disjoint, initialized input/output buffers, with respectively
+//! rows*arity and rows doubles. The ABI checks row count; host wrappers check
+//! actual buffer lengths, alignment, detach state and overlap before entry.
+//! This is borrowed buffer interoperability, not general TS array semantics.
+use crate::{cir_verify::Verified,hir::Kind,llvm::Target};
+use serde::Serialize;
+use std::fmt::Write;
+pub const MAX_ROWS:u32=10_000_000;
+#[derive(Serialize,Debug)]
+pub struct Export{pub name:String,pub arity:usize,pub max_rows:u32}
+pub fn emit(m:&Verified<'_>,target:Target)->(String,Vec<Export>){
+    let mut out=String::new();let mut exports=Vec::new();
+    for f in &m.module().functions{
+        if !f.exported||f.ret!=Kind::Num||f.params.is_empty()||f.params.len()>32||f.params.iter().any(|p|p.kind!=Kind::Num){continue;}
+        let n=f.params.len();let name=&f.name;
+        let attr=if target==Target::Wasm{format!(" \"wasm-export-name\"=\"{name}_batch\"")}else{String::new()};
+        let _=writeln!(out,"define i32 @axs_batch_{name}(ptr %input, ptr %output, i32 %rows){attr} {{");
+        let _=writeln!(out,"entry:\n  %valid = icmp ule i32 %rows, {MAX_ROWS}\n  br i1 %valid, label %setup, label %invalid\ninvalid:\n  ret i32 1\nsetup:\n  br label %loop\nloop:\n  %i = phi i32 [ 0, %setup ], [ %next, %body ]\n  %more = icmp ult i32 %i, %rows\n  br i1 %more, label %body, label %done\nbody:\n  %base = mul i32 %i, {n}");
+        let index=if target==Target::Native{"i64"}else{"i32"};
+        for j in 0..n{
+            let _=writeln!(out,"  %off{j} = add i32 %base, {j}");
+            let ix=if target==Target::Native{let _=writeln!(out,"  %wide{j} = zext i32 %off{j} to i64");format!("%wide{j}")}else{format!("%off{j}")};
+            let _=writeln!(out,"  %p{j} = getelementptr double, ptr %input, {index} {ix}\n  %v{j} = load double, ptr %p{j}, align 8");
+        }
+        let args=(0..n).map(|j|format!("double %v{j}")).collect::<Vec<_>>().join(", ");
+        let _=writeln!(out,"  %v = call double @axs_fn_{name}({args})");
+        let ix=if target==Target::Native{let _=writeln!(out,"  %wideout = zext i32 %i to i64");"%wideout"}else{"%i"};
+        let _=writeln!(out,"  %pout = getelementptr double, ptr %output, {index} {ix}\n  store double %v, ptr %pout, align 8\n  %next = add i32 %i, 1\n  br label %loop\ndone:\n  ret i32 0\n}}\n");
+        exports.push(Export{name:name.clone(),arity:n,max_rows:MAX_ROWS});
+    }
+    (out,exports)
+}

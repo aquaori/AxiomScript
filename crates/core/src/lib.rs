@@ -194,3 +194,5 @@ pub mod symbolic;
 pub mod pac;
 
 pub mod memory;
+
+pub mod batch;

@@ -1,15 +1,16 @@
-use axs_core::{hir,cir,cir_verify,lower,llvm,symbolic,pac,memory};
+use axs_core::{hir,cir,cir_verify,lower,llvm,symbolic,pac,memory,batch};
 use std::io::{self,Read};
 use serde_json::json;
 fn run()->Result<(),String>{
     let args:Vec<_>=std::env::args().skip(1).collect();
-    let mut target=llvm::Target::Native;let mut budget=256usize;let mut verify_only=false;let mut cache_path:Option<std::path::PathBuf>=None;
+    let mut target=llvm::Target::Native;let mut budget=256usize;let mut verify_only=false;let mut bulk=false;let mut cache_path:Option<std::path::PathBuf>=None;
     let mut mode=memory::Mode::Auto;let mut frame_budget=65536usize;let mut plan_path:Option<std::path::PathBuf>=None;
     let mut i=0;
     while i<args.len(){match args[i].as_str(){
         "--target"=>{i+=1;target=match args.get(i).map(String::as_str){Some("native")=>llvm::Target::Native,Some("wasm")=>llvm::Target::Wasm,_=>return Err("invalid target".into())};}
         "--budget"=>{i+=1;budget=args.get(i).ok_or("missing budget")?.parse().map_err(|_|"invalid budget")?;}
         "--verify-cir"=>verify_only=true,
+        "--batch"=>bulk=true,
         "--memory"=>{i+=1;mode=memory::Mode::parse(args.get(i).ok_or("missing memory mode")?)?;}
         "--frame-budget"=>{i+=1;frame_budget=args.get(i).ok_or("missing frame budget")?.parse().map_err(|_|"invalid frame budget")?;}
         "--memory-plan"=>{i+=1;plan_path=Some(std::path::PathBuf::from(args.get(i).ok_or("missing memory plan path")?));}
@@ -36,10 +37,11 @@ fn run()->Result<(),String>{
         if data.len()>32*1024*1024{return Err("memory plan too large".into());}
         serde_json::from_str::<memory::ModulePlan>(&data).map_err(|e|e.to_string())?
     }else{memory::synthesize(&v,target,mode,frame_budget)?};
-    let code=llvm::emit(v,target,mode,frame_budget,&plan)?;
+    let (bulk_code,batch_exports)=if bulk{batch::emit(&v,target)}else{(String::new(),Vec::new())};
+    let mut code=llvm::emit(v,target,mode,frame_budget,&plan)?;code.push_str(&bulk_code);
     let exports=c.functions.iter().filter(|f|f.exported).map(|f|json!({"name":f.name,"ret":f.ret,"params":f.params.iter().map(|x|x.kind).collect::<Vec<_>>() })).collect::<Vec<_>>();
     if let Some(p)=cache_path.as_deref(){cache.save(p)?;}
-    println!("{}",json!({"version":1,"llvm":code,"cir":c,"exports":exports,"proof_audit":audit,"pac":cache.stats(),"memory_plan":plan}));
+    println!("{}",json!({"version":1,"llvm":code,"cir":c,"exports":exports,"proof_audit":audit,"pac":cache.stats(),"memory_plan":plan,"batch_exports":batch_exports}));
     Ok(())
 }
 fn main(){if let Err(e)=run(){eprintln!("AXS compile: {e}");std::process::exit(1);}}
