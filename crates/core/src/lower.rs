@@ -8,7 +8,7 @@ struct Binding {value:Value,mutable:bool}
 #[derive(Debug,Clone,Default)]
 struct State {vars:BTreeMap<u32,Binding>,heap:BTreeMap<usize,BTreeMap<String,Value>>}
 #[derive(Clone)]
-enum End {Return(Kind),Loop(Vec<(u32,Slot,Kind)>)}
+enum End {Return(Kind),Loop(Vec<(u32,Slot,Kind)>),Join(Vec<(u32,Slot,Kind)>)}
 struct Lower<'a> {
     cache: &'a mut crate::pac::Cache,
     signatures:BTreeMap<String,(Vec<Kind>,Kind)>, reg:usize,obj:usize,slot:usize,branches:usize,budget:usize,
@@ -36,6 +36,14 @@ fn collect_expr(e:&Expr,s:&mut BTreeSet<u32>){
         Expr::Call{args,..}=>for a in args{collect_expr(a,s)},
         _=>{}
     }
+}
+fn falls_through(stmts:&[Stmt])->bool{
+    stmts.iter().all(|st|match &st.node{
+        Statement::Return{..}=>false,
+        Statement::If{yes,no,..}=>falls_through(yes)&&falls_through(no),
+        Statement::Block{body}|Statement::While{body,..}=>falls_through(body),
+        _=>true,
+    })
 }
 fn collect_stmts(stmts:&[Stmt],s:&mut BTreeSet<u32>){
     for st in stmts{match &st.node{
@@ -161,20 +169,20 @@ impl Lower<'_>{
     fn end(&mut self,s:&mut State,out:&mut Vec<Inst>,end:&End)->Res<()>{
         match end{
             End::Return(_)=>err("reachable function exit without explicit return"),
-            End::Loop(slots)=>{
+            End::Loop(slots)|End::Join(slots)=>{
                 for (id,slot,k) in slots{
                     let v=scalar(s.vars.get(id).ok_or("missing loop-carried binding")?.value)?;
                     if v.kind!=*k{return err("loop-carried scalar type changed");}
                     out.push(Inst::SlotStore{slot:*slot,value:v});
                 }
                 self.reclaim(s,&BTreeSet::new(),out)?;
-                out.push(Inst::Continue);Ok(())
+                if matches!(end,End::Loop(_)){out.push(Inst::Continue);}Ok(())
             }
         }
     }
     fn needed(rest:&[Stmt],end:&End)->BTreeSet<u32>{
         let mut needed=BTreeSet::new();collect_stmts(rest,&mut needed);
-        if let End::Loop(slots)=end{needed.extend(slots.iter().map(|(id,_,_)|*id));}
+        if let End::Loop(slots)|End::Join(slots)=end{needed.extend(slots.iter().map(|(id,_,_)|*id));}
         needed
     }
     fn list(&mut self,stmts:&[Stmt],s:&mut State,out:&mut Vec<Inst>,end:&End)->Res<()>{
@@ -202,6 +210,28 @@ impl Lower<'_>{
                 if let Value::Bool{constant:Some(b),..}=v{
                     let seq:Vec<_>=(if b{yes}else{no}).iter().chain(rest).cloned().collect();
                     self.list(&seq,s,out,end)?;return Ok(true);
+                }
+                // Non-escaping branch-local heaps and scalar live-outs use a
+                // shared continuation. The verifier checks both fallthrough heaps.
+                if s.heap.is_empty()&&s.vars.values().all(|b|b.value.scalar().is_some())&&falls_through(yes)&&falls_through(no){
+                    let needed=Self::needed(rest,end);
+                    let mut slots=Vec::new();
+                    for (&id,b) in &s.vars{
+                        if needed.contains(&id){
+                            let v=scalar(b.value)?;
+                            let slot=self.slot;self.slot+=1;
+                            out.push(Inst::SlotInit{slot,value:v});slots.push((id,slot,v.kind));
+                        }
+                    }
+                    let join=End::Join(slots.clone());
+                    let mut a=s.clone();let mut b=s.clone();
+                    let mut ai=Vec::new();let mut bi=Vec::new();
+                    self.list(yes,&mut a,&mut ai,&join)?;
+                    self.list(no,&mut b,&mut bi,&join)?;
+                    out.push(Inst::Join{cond:c,yes:ai,no:bi});
+                    for (id,slot,k) in slots{let dst=self.new_reg(k);out.push(Inst::SlotLoad{slot,dst});s.vars.get_mut(&id).unwrap().value=Value::from_scalar(dst);}
+                    self.reclaim(s,&needed,out)?;
+                    return Ok(false);
                 }
                 self.branches+=1;if self.branches>self.budget{return err("path specialization budget exceeded");}
                 let mut a=s.clone();let mut b=s.clone();let mut ai=Vec::new();let mut bi=Vec::new();

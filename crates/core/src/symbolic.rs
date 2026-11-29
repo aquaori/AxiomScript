@@ -146,7 +146,7 @@ fn walk(xs:&[Inst],guard:Id,m:&mut Bdd,c:&mut Coverage,a:&mut Audit)->Result<()>
                 if !m.implies(guard,allocated)?||m.and(previous,guard)?!=FALSE{return Err("overlapping or unallocated symbolic release");}
                 c.release.insert(*object,m.or(previous,guard)?);
             }
-            Inst::If{yes,no,..}=>{
+            Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{
                 let p=m.var(c.next)?;c.next+=1;
                 let np=m.not(p)?;let y=m.and(guard,p)?;let n=m.and(guard,np)?;
                 walk(yes,y,m,c,a)?;walk(no,n,m,c,a)?;

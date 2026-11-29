@@ -13,7 +13,7 @@ fn scan(xs:&[Inst],fields:&mut BTreeSet<(String,Kind)>,objects:&mut BTreeSet<usi
         Inst::Store{field,value,..}=>if let Some(v)=value.scalar(){fields.insert((field.clone(),v.kind));},
         Inst::Load{field,dst,..}=>{fields.insert((field.clone(),dst.kind));}
         Inst::SlotInit{slot,value}=>{slots.insert(*slot,value.kind);}
-        Inst::If{yes,no,..}=>{scan(yes,fields,objects,slots);scan(no,fields,objects,slots);}
+        Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{scan(yes,fields,objects,slots);scan(no,fields,objects,slots);}
         Inst::Loop{header,body,..}=>{scan(header,fields,objects,slots);scan(body,fields,objects,slots);}
         _=>{}
     }}
@@ -98,6 +98,13 @@ impl<'a> Emitter<'a>{
                 self.line(format!("br i1 %r{}, label %{a}, label %{b}",cond.reg));
                 self.label(&a);self.block(yes,back);
                 self.label(&b);self.block(no,back);
+            }
+            Inst::Join{cond,yes,no}=>{
+                let id=self.fresh();let a=format!("join_yes{id}");let b=format!("join_no{id}");let j=format!("join_end{id}");
+                self.line(format!("br i1 %r{}, label %{a}, label %{b}",cond.reg));
+                self.label(&a);self.block(yes,back);self.line(format!("br label %{j}"));
+                self.label(&b);self.block(no,back);self.line(format!("br label %{j}"));
+                self.label(&j);
             }
             Inst::Loop{header,cond,body}=>{
                 let id=self.fresh();let h=format!("header{id}");let b=format!("body{id}");let e=format!("exit{id}");

@@ -108,6 +108,15 @@ fn block(xs:&[Inst],s:&mut State,d:&mut Definitions,sigs:&Signatures,end:End)->R
                 block(no,&mut s.clone(),d,sigs,end)?;
                 return Ok(());
             }
+            Inst::Join{cond,yes,no}=>{
+                scalar(s,*cond)?;
+                if cond.kind!=Kind::Bool||!s.heap.is_empty(){return fail("invalid join entry");}
+                let mut a=s.clone();let mut b=s.clone();
+                block(yes,&mut a,d,sigs,End::Fallthrough)?;
+                block(no,&mut b,d,sigs,End::Fallthrough)?;
+                if !a.heap.is_empty()||!b.heap.is_empty(){return fail("heap escapes join");}
+                // Only preexisting slots cross the join; no branch-local SSA registers.
+            }
             Inst::Loop{header,cond,body}=>{
                 if !s.heap.is_empty(){return fail("heap escapes into loop");}
                 let mut hs=s.clone();

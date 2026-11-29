@@ -41,7 +41,7 @@ fn scan(xs:&[Inst],live:&mut BTreeSet<usize>,f:&mut Facts){
         Inst::Store{object,field,value}=>if let Some(v)=value.scalar(){f.fields.entry(*object).or_default().insert((field.clone(),v.kind));},
         Inst::Load{object,field,dst}=>{f.fields.entry(*object).or_default().insert((field.clone(),dst.kind));}
         Inst::Release{drop,..}=>for id in drop{live.remove(id);},
-        Inst::If{yes,no,..}=>{scan(yes,&mut live.clone(),f);scan(no,&mut live.clone(),f);}
+        Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{scan(yes,&mut live.clone(),f);scan(no,&mut live.clone(),f);}
         Inst::Loop{header,body,..}=>{scan(header,&mut BTreeSet::new(),f);scan(body,&mut BTreeSet::new(),f);}
         _=>{}
     }}
@@ -160,7 +160,7 @@ fn occupancy(xs:&[Inst],p:&FunctionPlan,active:&mut BTreeMap<usize,usize>)->Res<
                 if active.remove(&region)!=Some(*object){return Err("invalid region occupancy at release".into());}
             }
         },
-        Inst::If{yes,no,..}=>{occupancy(yes,p,&mut active.clone())?;occupancy(no,p,&mut active.clone())?;}
+        Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{occupancy(yes,p,&mut active.clone())?;occupancy(no,p,&mut active.clone())?;}
         Inst::Loop{header,body,..}=>{
             if !active.is_empty(){return Err("region survives loop entry".into());}
             occupancy(header,p,&mut BTreeMap::new())?;occupancy(body,p,&mut BTreeMap::new())?;

@@ -33,7 +33,7 @@ export function interpret(module,name,args,{fuel=1000000,depthLimit=128}={}){
           for(const id of x.drop){if(!heap.delete(id))throw Error('double release');releases++;live--;}break;
         }
         case 'call':regs.set(x.dst.reg,call(x.function,x.args.map(scalar),depth+1));break;
-        case 'if':{const r=block(scalar(x.cond)?x.yes:x.no);if(r)return r;break;}
+        case 'join':case 'if':{const r=block(scalar(x.cond)?x.yes:x.no);if(r)return r;break;}
         case 'slot_init':case 'slot_store':slots.set(x.slot,scalar(x.value));break;
         case 'slot_load':regs.set(x.dst.reg,get(slots,x.slot));break;
         case 'loop':while(true){tick();if(block(x.header))throw Error('invalid loop header');if(!scalar(x.cond))break;const r=block(x.body);if(r?.kind!=='continue')throw Error('invalid loop backedge');}break;

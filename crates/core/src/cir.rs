@@ -28,6 +28,7 @@ pub enum Inst {
     Release{roots:Vec<Obj>,drop:Vec<Obj>},
     Call{dst:Scalar,function:String,args:Vec<Scalar>},
     If{cond:Scalar,yes:Vec<Inst>,no:Vec<Inst>},
+    Join{cond:Scalar,yes:Vec<Inst>,no:Vec<Inst>},
     SlotInit{slot:Slot,value:Scalar}, SlotLoad{slot:Slot,dst:Scalar}, SlotStore{slot:Slot,value:Scalar},
     Loop{header:Vec<Inst>,cond:Scalar,body:Vec<Inst>}, Continue,
     Return{value:Scalar},
