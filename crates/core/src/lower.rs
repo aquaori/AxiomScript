@@ -606,7 +606,8 @@ impl Lower<'_>{
                         for (id,slot) in carry.ref_slots{
                             let av=a.vars[&id].value;let bv=b.vars[&id].value;
                             let mut candidates=self.candidates(av)?;candidates.extend(self.candidates(bv)?);
-                            let value=if candidates.len()==1{Value::Ref{object:*candidates.iter().next().unwrap()}}else{
+                            let old=s.vars[&id].value;
+                            let value=if av==old&&bv==old{old}else if candidates.len()==1{Value::Ref{object:*candidates.iter().next().unwrap()}}else{
                                 let dst=self.new_reg(Kind::Num);out.push(Inst::SlotLoad{slot,dst});
                                 let set=self.choices.len();self.choices.push(candidates);Value::Choice{reg:dst.reg,set}
                             };
