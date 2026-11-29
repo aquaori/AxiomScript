@@ -53,6 +53,8 @@ jobs:
           test "$(./build/loop 5)" = 20
       - name: Run measured compiler and kernel benchmark
         run: node benchmarks/run.mjs
+      - name: Aevia geometry engineering benchmark
+        run: node benchmarks/aevia/run.mjs
       - name: Reproduce finite-world research experiment
         run: |
           python3 research/ownerscript_frontier_experiment.py > research-ci.json

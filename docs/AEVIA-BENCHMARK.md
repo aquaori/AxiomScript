@@ -1,0 +1,3 @@
+# Aevia early engineering baseline
+
+Pinned source: 8e2f00bab647c07805552da520f13e227a0a7707, apps/frontend/src/scene/eraseGeometry.ts. Exact Git blob checked at runtime. The compiler input is automatically extracted from the original arrow function, retaining parameters and body, with a declaration and return annotation. C and Rust are handwritten references. All native targets use the same Node-API buffer wrapper and wall-clock timing. WASM copy and resident data are measured separately. The full original erasure-interval module is also executed with only the distance kernel substituted to measure per-call integration costs. Synthetic inputs; no actual browser rendering or full Aevia application. This does not complete P0 or P1.
