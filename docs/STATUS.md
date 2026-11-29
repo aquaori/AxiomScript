@@ -1,42 +1,37 @@
 # Research status
 
-This is a bounded executable prototype, not a completed research language.
+Verified bounded research prototype; not a production or fully compatible TS compiler.
 
-| Research goal | Implemented | Remaining |
+## Acceptance baseline
+
+Commit 6bb91be: [CI run 46303750248](https://github.com/aquaori/AxiomScript/actions/runs/46303750248), Linux native/WASM, Windows and Lean all passed.
+21 Rust tests; 151 native, 599 WASM and 599 interpreter differential cases from the original IR/generated suites; additional suites cover 168 indexed cases, borrowed buffers, 24 branch decisions, 12 loop alias cases, module resolution and joint storage search. The joint example reduces logical object frame storage 16 to 8 bytes and retained site-steps 13 to 6. These are bounded test cases, not whole-program performance claims.
+
+## Remaining research gates
+
+| Area | Implemented | Open |
 |---|---|---|
-| TS frontend and native compiler | TS compiler API, Rust HIR/CIR, direct LLVM | Wider syntax, modular compilation, reference-valued ABI |
-| PRF | exact path graph cuts, finite-world solver, BDD guarded solver and release audit | symbolic heap extraction at joins, scalable loop heap abstraction |
-| JRRS | scalar replacement, elision, checked layouts, exact/greedy frame region reuse, explicit heap fallback | jointly search release frontier and layout, cost calibration, SMT, dynamic allocations |
-| PAC | durable graph proof cache, exact witnesses checked on load/hit | semantic dependency graph, persistent incremental compilation, measurements isolating proof costs |
-| Formal verification | abstract and guarded cut soundness in Lean | executable operational semantics and refinement theorems for all compiler passes |
-| Agent | bounded opt-in layout proposals, checked by Rust; compile-validated source suggestion | real provider trials, counterexample feedback, verified generalized rewrite learning |
-| Targets | native 64-bit, WASM; Node-API wrapper and Windows smoke CI | Electron integration, Windows addon, macOS validation, robust standalone distribution |
-| Evaluation | finite-world exhaustive oracle, generated tests, differential tests, small benchmarks | representative application corpus, peak RSS, compilation scaling, GC pressure and statistical analysis |
+| P0 / PRF | shared scalar continuation, guarded non-null local aliases, stable heap topology, finite loop alias fixed point, BDD and independent replay | predicate-valued heap edges, nullable joins, escaping allocations and general CFG/SSA, abstraction/widening |
+| P1 | fixed arrays, indexed numeric operations, borrowed Float64Array, named local modules, bounded reference helper inlining | owned runtime-sized collections, general object ABI and interprocedural effect summaries, early exits |
+| JRRS | checked placement, weighted region reuse, bounded joint release/layout search | global optimization, scalable constraints, layout transformations, calibrated cache/SIMD costs |
+| PAC | exact witness cache and repair over changed graphs, dependency manifests | incremental compiler query graph, amortization/scaling measurements |
+| Formal | graph reachability, abstract heap transitions, regions, loop invariant and index bounds in Lean | executable TS semantics, refinement of actual Rust checker/lowering/backend |
+| Toolchain | native/WASM/addon, ABI declarations, module graph and checked WASM handles | robust packaging, Windows addon, Electron integration, debugger/IDE |
+| Evaluation | Aevia early geometry benchmark and generic differential tests | full application workloads, allocation/GC pressure, memory/time scaling, performance regression budgets |
 
-## Trusted computing base
+## Trust boundary
 
-The TypeScript frontend, HIR lowering, CIR checker, BDD release audit, layout
-checker, LLVM emission, linker and target runtime remain trusted. The formal
-cut theorem establishes an abstract property only. The CIR interpreter provides
-an executable testing oracle, not a proof of source equivalence. Model responses
-are untrusted proposals. Unsupported input is rejected rather than emitted with
-unchecked memory operations.
+Frontend, lowering, CIR verifier, symbolic coverage audit, layout checker,
+LLVM emitter, linker and host ABI remain trusted. Formal specification lemmas
+do not establish end-to-end compiler correctness. Alias domains are conservative;
+the compiler does not represent arbitrary dynamically changing heap edges.
+Borrowed buffers cannot escape into compiled objects or return values.
+Native callers outside the checked addon must honor pointer/length contracts.
+No unsupported syntax should be silently lowered to a different language meaning.
 
-## Current bounded assumptions
+## Pending at documentation update
 
-Single module, no external or reference-valued calls. Fixed-field local objects
-and statically distinguished sites. No loop-carried live heap, no exceptions,
-no asynchronous or concurrent operations. Logical allocations and releases
-are checked on represented paths; termination and recursion depth are not
-established. A proof cache entry may be reused only after validation of the
-current graph and ordered witness. Layout plans must pass independent replay.
-
-## Next research gate
-
-Extend CIR to control-flow joins with guarded alias sets, then prove that
-abstract states soundly approximate an executable TS subset. Preserve identity
-and mutation effects across joins and loop fixed points. Compare path cloning,
-BDD and conservative join strategies on growing programs before adding
-aggressive optimization. Keep the interpreter and differential tests as a
-regression oracle. Only after this gate, expand interprocedural heap effects
-and verify new release/representation synthesis strategies.
+Lazy scalar conditional expressions and effectful boolean short-circuit lowering
+were committed after the acceptance baseline. Their own CI must pass before
+claiming acceptance. No P0/P1 completion or numerical maturity threshold is
+claimed solely from the number of implemented features.

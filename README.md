@@ -47,17 +47,22 @@ TS AST / checker -> typed HIR -> Rust path-specialized CIR
                                -> LLVM IR -> native EXE / ELF / WASM / Node-API
 ~~~
 
-The finite-world and BDD guarded graph solvers are separate research components.
-The lowering stage currently clones branch continuations instead of joining
-arbitrary symbolic heaps. Loop iterations may create, share and reclaim cyclic
-object graphs, but cannot carry reference-valued live objects across backedges.
+The compiler uses shared continuations for scalar and bounded non-null reference
+joins, finite alias domains, and inductive loop heap-shape contracts. General
+changing reference-edge topology still requires path specialization or rejection.
 
-Supported source: explicit number/boolean function signatures, local scalar calls
-and recursion, local let/const, fixed-field plain objects, null, arithmetic,
-comparisons, strict equality, assignments, if/else, for/while and nested loops.
-Unsupported syntax, reference escapes, dynamic properties, imports, arrays,
-closures, exceptions, async, FFI, break/continue and return inside loops are
-rejected. Native resource exhaustion and unbounded recursion are not ruled out.
+Supported source includes number/boolean functions, borrowed Float64Array
+parameters, scalar calls and recursion, straight-line reference helper inlining,
+fixed-field objects, fixed arrays, local fixed-size Float64Array, checked dynamic
+numeric indexing with explicit nullish fallback, for/while, nested loops,
+named relative TypeScript imports and compound field assignments.
+
+Borrowed buffers may alias and mutate; the native addon checks view type, length,
+alignment, sharing and detachment. Raw native/WASM buffer callers must provide
+valid allocation extents. Use src/wasm-host.mjs for checked WASM handles.
+Unsupported: general dynamic allocation, arbitrary reference-valued ABI,
+changing heap topology at loop boundaries, closures, exceptions, async,
+break/continue and early loop return. No GC or implicit JS fallback is emitted.
 
 ## Commands
 
@@ -70,7 +75,7 @@ rejected. Native resource exhaustion and unbounded recursion are not ruled out.
 - repair: explicitly requested external model source-rewrite suggestion.
 
 Options include --budget, --frame-budget, --memory auto|scalar|stack|heap,
---cache, --plan and --opt 0..3. Heap allocation is available only on the native
+--cache, --plan, --batch on, --joint on and --opt 0..3. Heap allocation is available only on the native
 backend; WASM has bounded logical object-frame storage. A saved plan must be
 replayed using its recorded mode and frame budget.
 
@@ -121,16 +126,16 @@ frontend startup and serialization and do not isolate proof replay speed.
   (archived under the original name).
 - [Implementation status and outstanding proof obligations](docs/STATUS.md).
 - [PRF](docs/PRF.md), [PAC](docs/PAC.md), [JRRS](docs/JRRS.md).
-- Lean proves abstract graph-cut and guarded-cut soundness. It does not yet prove
+- Lean proves graph-cut soundness, abstract heap transition preservation, exact reachability, region and loop invariants. It does not yet prove
   that TS extraction, CIR lowering, BDD algorithms, layout checking or LLVM
   lowering implement the formal model correctly.
 - CIR replay checks represented paths and actual heap edges, types, register and
   slot use, allocations/releases and loop boundaries. It is not a proof of
   HIR/CIR observational equivalence.
-- JRRS implements bounded exact/greedy region reuse and verified placement, not
-  globally optimal joint release scheduling, arbitrary dynamic shapes or SMT.
-- PAC caches graph proofs with exact reachability witnesses, not a full
-  incremental dependency graph.
+- JRRS implements bounded joint release scheduling and storage layout search;
+  no global optimality, dynamic shapes or SMT claim.
+- PAC caches and repairs exact graph witnesses across edits. Source dependency
+  manifests are generated, but full incremental compiler queries remain open.
 - The reference CIR interpreter executes explicit heap effects with bounded fuel.
   Differential tests compare interpreter, original JS and generated binaries.
 - The bootstrap C bridge (src/cli.mjs) remains as an independent comparison
