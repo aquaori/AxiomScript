@@ -44,6 +44,8 @@ jobs:
           node src/axs.mjs build examples/loops.ts --entry cyclicLoop --out build/loop
           node src/axs.mjs build examples/loops.ts --target wasm --out build/loops.wasm
           test "$(./build/loop 5)" = 20
+      - name: Run measured compiler and kernel benchmark
+        run: node benchmarks/run.mjs
       - name: Reproduce finite-world research experiment
         run: |
           python3 research/ownerscript_frontier_experiment.py > research-ci.json
