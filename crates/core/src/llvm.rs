@@ -1,0 +1,120 @@
+//! Direct textual LLVM lowering of independently checked CIR, for 64-bit
+//! native hosts and wasm32. No C bridge is used for function bodies.
+use crate::{cir::{Inst,Scalar,Value,Function},cir_verify::Verified,hir::Kind};
+use std::{collections::{BTreeMap,BTreeSet},fmt::Write};
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum Target{Native,Wasm}
+fn ty(k:Kind)->&'static str{match k{Kind::Num=>"double",Kind::Bool=>"i1"}}
+fn abi(k:Kind)->&'static str{match k{Kind::Num=>"double",Kind::Bool=>"i32"}}
+fn alignment(k:Kind)->usize{match k{Kind::Num=>8,Kind::Bool=>1}}
+fn scan(xs:&[Inst],fields:&mut BTreeSet<(String,Kind)>,objects:&mut BTreeSet<usize>,slots:&mut BTreeMap<usize,Kind>){
+    for x in xs{match x{
+        Inst::Alloc{object}=>{objects.insert(*object);}
+        Inst::Store{field,value,..}=>if let Some(v)=value.scalar(){fields.insert((field.clone(),v.kind));},
+        Inst::Load{field,dst,..}=>{fields.insert((field.clone(),dst.kind));}
+        Inst::SlotInit{slot,value}=>{slots.insert(*slot,value.kind);}
+        Inst::If{yes,no,..}=>{scan(yes,fields,objects,slots);scan(no,fields,objects,slots);}
+        Inst::Loop{header,body,..}=>{scan(header,fields,objects,slots);scan(body,fields,objects,slots);}
+        _=>{}
+    }}
+}
+struct Emitter<'a>{out:String,target:Target,fields:&'a BTreeMap<(String,Kind),usize>,size:usize,seq:usize}
+impl Emitter<'_>{
+    fn fresh(&mut self)->usize{let x=self.seq;self.seq+=1;x}
+    fn line(&mut self,s:impl AsRef<str>){self.out.push_str("  ");self.out.push_str(s.as_ref());self.out.push('\n');}
+    fn label(&mut self,n:&str){let _=writeln!(self.out,"{n}:");}
+    fn ptr(&mut self,object:usize,field:&str,k:Kind)->String{
+        let offset=self.fields[&(field.to_owned(),k)];let t=self.fresh();
+        let index=if self.target==Target::Wasm{"i32"}else{"i64"};
+        self.line(format!("%t{t} = getelementptr i8, ptr %o{object}, {index} {offset}"));format!("%t{t}")
+    }
+    fn to_abi(&mut self,v:Scalar)->String{
+        if v.kind==Kind::Num{format!("double %r{}",v.reg)}else{
+            let t=self.fresh();self.line(format!("%t{t} = zext i1 %r{} to i32",v.reg));format!("i32 %t{t}")
+        }
+    }
+    fn block(&mut self,xs:&[Inst],back:Option<&str>){
+        for x in xs{match x{
+            Inst::Number{dst,bits}=>self.line(format!("%r{dst} = select i1 true, double 0x{bits:016X}, double 0x{bits:016X}")),
+            Inst::Boolean{dst,value}=>self.line(format!("%r{dst} = icmp eq i1 0, {}",if *value{0}else{1})),
+            Inst::Unary{dst,operator,value}=>{
+                if operator=="-"{self.line(format!("%r{} = fneg double %r{}",dst.reg,value.reg));}
+                else{self.line(format!("%r{} = xor i1 %r{}, true",dst.reg,value.reg));}
+            }
+            Inst::Binary{dst,operator,left,right}=>{
+                let op=match (operator.as_str(),left.kind){
+                    ("+",_)=>"fadd",("-",_)=>"fsub",("*",_)=>"fmul",("/",_)=>"fdiv",
+                    ("<",_)=>"fcmp olt",(">",_)=>"fcmp ogt",("<=",_)=>"fcmp ole",(">=",_)=>"fcmp oge",
+                    ("===",Kind::Num)=>"fcmp oeq",("!==",Kind::Num)=>"fcmp une",
+                    ("===",Kind::Bool)=>"icmp eq",("!==",Kind::Bool)=>"icmp ne",_=>unreachable!(),
+                };
+                self.line(format!("%r{} = {op} {} %r{}, %r{}",dst.reg,ty(left.kind),left.reg,right.reg));
+            }
+            Inst::Alloc{object}=>if self.target==Target::Native{self.line(format!("%o{object} = call ptr @axs_alloc(i64 {})",self.size));},
+            Inst::Store{object,field,value}=>if let Some(v)=value.scalar(){
+                let p=self.ptr(*object,field,v.kind);self.line(format!("store {} %r{}, ptr {p}, align {}",ty(v.kind),v.reg,alignment(v.kind)));
+            },
+            Inst::Load{object,field,dst}=>{
+                let p=self.ptr(*object,field,dst.kind);self.line(format!("%r{} = load {}, ptr {p}, align {}",dst.reg,ty(dst.kind),alignment(dst.kind)));
+            }
+            Inst::ReadRef{..}=>{}, // reference identity and topology are static
+            Inst::Release{drop,..}=>if self.target==Target::Native{for id in drop{self.line(format!("call void @free(ptr %o{id})"));}},
+            Inst::Call{dst,function,args}=>{
+                let args=args.iter().map(|v|self.to_abi(*v)).collect::<Vec<_>>().join(", ");
+                if dst.kind==Kind::Num{self.line(format!("%r{} = call double @axs_fn_{function}({args})",dst.reg));}
+                else{let t=self.fresh();self.line(format!("%t{t} = call i32 @axs_fn_{function}({args})"));self.line(format!("%r{} = icmp ne i32 %t{t}, 0",dst.reg));}
+            }
+            Inst::SlotInit{slot,value}|Inst::SlotStore{slot,value}=>self.line(format!("store {} %r{}, ptr %s{slot}, align {}",ty(value.kind),value.reg,alignment(value.kind))),
+            Inst::SlotLoad{slot,dst}=>self.line(format!("%r{} = load {}, ptr %s{slot}, align {}",dst.reg,ty(dst.kind),alignment(dst.kind))),
+            Inst::If{cond,yes,no}=>{
+                let id=self.fresh();let a=format!("yes{id}");let b=format!("no{id}");
+                self.line(format!("br i1 %r{}, label %{a}, label %{b}",cond.reg));
+                self.label(&a);self.block(yes,back);
+                self.label(&b);self.block(no,back);
+            }
+            Inst::Loop{header,cond,body}=>{
+                let id=self.fresh();let h=format!("header{id}");let b=format!("body{id}");let e=format!("exit{id}");
+                self.line(format!("br label %{h}"));self.label(&h);self.block(header,None);
+                self.line(format!("br i1 %r{}, label %{b}, label %{e}",cond.reg));
+                self.label(&b);self.block(body,Some(&h));self.label(&e);
+            }
+            Inst::Continue=>self.line(format!("br label %{}",back.expect("verified backedge"))),
+            Inst::Return{value}=>{let v=self.to_abi(*value);self.line(format!("ret {v}"));}
+        }}
+    }
+    fn function(&mut self,f:&Function,attr:Option<usize>){
+        let params=f.params.iter().map(|v|format!("{} %{}{}",abi(v.kind),if v.kind==Kind::Num{"r"}else{"a"},v.reg)).collect::<Vec<_>>().join(", ");
+        let linkage=if f.exported{""}else{"internal "};
+        let attr=attr.map_or(String::new(),|a|format!(" #{a}"));
+        let _=writeln!(self.out,"define {linkage}{} @axs_fn_{}({params}){attr} {{",abi(f.ret),f.name);
+        self.label("entry");
+        for p in &f.params{if p.kind==Kind::Bool{self.line(format!("%r{} = icmp ne i32 %a{}, 0",p.reg,p.reg));}}
+        let mut fields=BTreeSet::new();let mut objects=BTreeSet::new();let mut slots=BTreeMap::new();
+        scan(&f.body,&mut fields,&mut objects,&mut slots);
+        for (slot,k) in slots{self.line(format!("%s{slot} = alloca {}, align {}",ty(k),alignment(k)));}
+        if self.target==Target::Wasm{
+            // One fixed slot per allocation site, including loop-local sites.
+            // CIR proves no object crosses a loop backedge.
+            for id in objects{self.line(format!("%o{id} = alloca [{} x i8], align 8",self.size));}
+        }
+        self.block(&f.body,None);
+        self.out.push_str("}\n\n");
+    }
+}
+pub fn emit(m:Verified<'_>,target:Target)->String{
+    let m=m.module();let mut fields=BTreeSet::new();
+    for f in &m.functions{scan(&f.body,&mut fields,&mut BTreeSet::new(),&mut BTreeMap::new());}
+    let fields:BTreeMap<_,_>=fields.into_iter().enumerate().map(|(i,f)|(f,i*8)).collect();
+    let size=8*fields.len().max(1);
+    let mut e=Emitter{out:String::new(),target,fields:&fields,size,seq:0};
+    if target==Target::Native{
+        e.out.push_str("declare ptr @malloc(i64)\ndeclare void @free(ptr)\ndeclare void @abort() noreturn\ndefine internal ptr @axs_alloc(i64 %size) {\nentry:\n  %p = call ptr @malloc(i64 %size)\n  %bad = icmp eq ptr %p, null\n  br i1 %bad, label %oom, label %ok\noom:\n  call void @abort()\n  unreachable\nok:\n  ret ptr %p\n}\n\n");
+    }
+    let mut attrs=Vec::new();
+    for f in &m.functions{
+        let attr=if target==Target::Wasm&&f.exported{let id=attrs.len();attrs.push((id,f.name.clone()));Some(id)}else{None};
+        e.function(f,attr);
+    }
+    for (id,name) in attrs{let _=writeln!(e.out,"attributes #{id} = {{ \"wasm-export-name\"=\"{name}\" }}");}
+    e.out
+}

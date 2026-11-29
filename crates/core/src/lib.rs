@@ -181,3 +181,9 @@ mod tests {
         assert_eq!((cache.hits,cache.misses),(1,2));
     }
 }
+
+pub mod hir;
+pub mod cir;
+pub mod lower;
+pub mod cir_verify;
+pub mod llvm;
