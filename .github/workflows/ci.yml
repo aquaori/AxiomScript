@@ -19,7 +19,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld
           npm install --ignore-scripts --no-audit --no-fund
-          cargo build --release --bin axs-proof
+          cargo build --release --bins
       - name: Rust unit and exhaustive tests
         run: cargo test --release
       - name: Test original compiler and independent Rust proof replay
@@ -33,6 +33,14 @@ jobs:
           node src/cli.mjs build examples/graph.ts --entry cycle --out build/cycle
           node src/cli.mjs build examples/graph.ts --target wasm --out build/graph.wasm
           test "$(./build/cycle 5)" = 10
+      - name: Direct LLVM IR compiler differential tests
+        env:
+          AXS_IR_REPORT: '${{ github.workspace }}/ir-results.json'
+        run: |
+          npm run test:ir
+          node src/axs.mjs build examples/loops.ts --entry cyclicLoop --out build/loop
+          node src/axs.mjs build examples/loops.ts --target wasm --out build/loops.wasm
+          test "$(./build/loop 5)" = 20
       - name: Reproduce finite-world research experiment
         run: |
           python3 research/ownerscript_frontier_experiment.py > research-ci.json
@@ -43,6 +51,8 @@ jobs:
           path: |
             build/
             bootstrap-results.json
+            ir-results.json
+            target/release/axs-compile
             research-ci.json
             target/release/axs-proof
   lean:

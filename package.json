@@ -1,1 +1,20 @@
-{"name":"axiomscript-bootstrap","version":"0.0.1","private":true,"type":"module","bin":{"axs":"./src/cli.mjs"},"scripts":{"test":"node tests/run.mjs"},"dependencies":{"typescript":"5.8.3"},"engines":{"node":">=20"}}
+{
+  "name": "axiomscript",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "axs": "./src/axs.mjs",
+    "axs-bootstrap": "./src/cli.mjs"
+  },
+  "scripts": {
+    "test": "node tests/run.mjs",
+    "test:ir": "node tests/ir.mjs"
+  },
+  "dependencies": {
+    "typescript": "5.8.3"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
