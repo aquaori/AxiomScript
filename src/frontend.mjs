@@ -141,16 +141,21 @@ export function extractHIR(file) {
     if(ts.isCallExpression(n))return node(n,{op:'eval',value:expr(n)});
     fail(n,'unsupported statement expression');
   }
-  function stmts(n){
-    if(ts.isBlock(n))return n.statements.flatMap(stmts);
+  function stmts(n,loop=null){
+    if(ts.isBlock(n))return n.statements.flatMap(x=>stmts(x,loop));
+    if(ts.isBreakStatement(n)||ts.isContinueStatement(n)){
+      if(!loop||n.label)fail(n,'only unlabeled loop exits supported');
+      if(ts.isBreakStatement(n))return [node(n,{op:'break'})];
+      return [...(loop.increment?[effect(loop.increment)]:[]),node(n,{op:'continue'})];
+    }
     if(ts.isVariableStatement(n))return declarations(n.declarationList);
     if(ts.isExpressionStatement(n))return [effect(n.expression)];
     if(ts.isReturnStatement(n)&&n.expression)return [node(n,{op:'return',value:expr(n.expression)})];
-    if(ts.isIfStatement(n))return [node(n,{op:'if',cond:expr(n.expression),yes:stmts(n.thenStatement),no:n.elseStatement?stmts(n.elseStatement):[]})];
-    if(ts.isWhileStatement(n))return [node(n,{op:'while',cond:expr(n.expression),body:stmts(n.statement)})];
+    if(ts.isIfStatement(n))return [node(n,{op:'if',cond:expr(n.expression),yes:stmts(n.thenStatement,loop),no:n.elseStatement?stmts(n.elseStatement,loop):[]})];
+    if(ts.isWhileStatement(n))return [node(n,{op:'while',cond:expr(n.expression),body:stmts(n.statement,{increment:null})})];
     if(ts.isForStatement(n)){
       const init=n.initializer?(ts.isVariableDeclarationList(n.initializer)?declarations(n.initializer):[effect(n.initializer)]):[];
-      const body=stmts(n.statement);
+      const body=stmts(n.statement,{increment:n.incrementor});
       if(n.incrementor)body.push(effect(n.incrementor));
       return [node(n,{op:'block',body:[...init,node(n,{op:'while',cond:n.condition?expr(n.condition):{op:'bool',value:true},body})]})];
     }

@@ -179,7 +179,7 @@ fn block(xs:&[Inst],s:&mut State,d:&mut Definitions,sigs:&Signatures,end:End<'_>
                 block(body,&mut hs,d,sigs,End::Continue(&s.heap))?;
                 // Body-local registers/objects cannot be used on loop exit.
             }
-            Inst::Continue=>{
+            Inst::Continue|Inst::Break=>{
                 if !tail||!matches!(end,End::Continue(expected) if cir::same_shape(&s.heap,expected)){return fail("invalid loop backedge or leaked object");}
                 return Ok(());
             }

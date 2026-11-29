@@ -49,8 +49,9 @@ export function interpret(module,name,args,{fuel=1000000,depthLimit=128}={}){
         case 'join':case 'if':{const r=block(scalar(x.cond)?x.yes:x.no);if(r)return r;break;}
         case 'slot_init':case 'slot_store':slots.set(x.slot,scalar(x.value));break;
         case 'slot_load':regs.set(x.dst.reg,get(slots,x.slot));break;
-        case 'loop':while(true){tick();if(block(x.header))throw Error('invalid loop header');if(!scalar(x.cond))break;const r=block(x.body);if(r?.kind!=='continue')throw Error('invalid loop backedge');}break;
+        case 'loop':while(true){tick();if(block(x.header))throw Error('invalid loop header');if(!scalar(x.cond))break;const r=block(x.body);if(r?.kind==='break')break;if(r?.kind!=='continue')throw Error('invalid loop backedge');}break;
         case 'continue':return {kind:'continue'};
+        case 'break':return {kind:'break'};
         case 'return':return {kind:'return',value:scalar(x.value)};
         default:throw Error('unsupported CIR opcode '+x.op);
       }}

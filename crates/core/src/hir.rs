@@ -32,5 +32,5 @@ pub enum Statement {
     Set{object:Expr,field:String,value:Expr}, SetIndex{object:Expr,index:u32,value:Expr}, SetDynamicIndex{object:Expr,index:Expr,value:Expr}, UpdateField{object:Expr,field:String,operator:String,value:Expr},
     If{cond:Expr,yes:Vec<Stmt>,no:Vec<Stmt>},
     While{cond:Expr,body:Vec<Stmt>},
-    Block{body:Vec<Stmt>}, Return{value:Expr}, Eval{value:Expr},
+    Block{body:Vec<Stmt>}, Return{value:Expr}, Eval{value:Expr}, Break, Continue,
 }

@@ -202,7 +202,7 @@ fn occupancy(xs:&[Inst],p:&FunctionPlan,active:&mut BTreeMap<usize,usize>,back:&
         Inst::Loop{header,body,..}=>{
             occupancy(header,p,&mut active.clone(),active)?;occupancy(body,p,&mut active.clone(),active)?;
         }
-        Inst::Continue=>if active!=back{return Err("region occupancy changes at loop backedge".into());},
+        Inst::Continue|Inst::Break=>if active!=back{return Err("region occupancy changes at loop backedge".into());},
         Inst::Return{..}=>if !active.is_empty(){return Err("region remains occupied at return".into());},
         _=>{}
     }}

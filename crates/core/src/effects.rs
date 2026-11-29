@@ -43,6 +43,7 @@ pub fn local(xs:&[Stmt])->Effect{
         Statement::If{cond,yes,no}=>{expr(cond,&mut e);e.merge(&local(yes));e.merge(&local(no));}
         Statement::While{cond,body}=>{expr(cond,&mut e);e.merge(&local(body));}
         Statement::Block{body}=>e.merge(&local(body)),
+        Statement::Break|Statement::Continue=>{},
     }}
     e
 }

@@ -86,7 +86,7 @@ impl<'a> Emitter<'a>{
             let t=self.fresh();self.line(format!("%t{t} = zext i1 %r{} to i32",v.reg));format!("i32 %t{t}")
         }
     }
-    fn block(&mut self,xs:&[Inst],back:Option<&str>){
+    fn block(&mut self,xs:&[Inst],back:Option<(&str,&str)>){
         for x in xs{match x{
             Inst::Number{dst,bits}=>self.line(format!("%r{dst} = select i1 true, double 0x{bits:016X}, double 0x{bits:016X}")),
             Inst::Boolean{dst,value}=>self.line(format!("%r{dst} = icmp eq i1 0, {}",if *value{0}else{1})),
@@ -256,9 +256,10 @@ impl<'a> Emitter<'a>{
                 let id=self.fresh();let h=format!("header{id}");let b=format!("body{id}");let e=format!("exit{id}");
                 self.line(format!("br label %{h}"));self.label(&h);self.block(header,None);
                 self.line(format!("br i1 %r{}, label %{b}, label %{e}",cond.reg));
-                self.label(&b);self.block(body,Some(&h));self.label(&e);
+                self.label(&b);self.block(body,Some((&h,&e)));self.label(&e);
             }
-            Inst::Continue=>self.line(format!("br label %{}",back.expect("verified backedge"))),
+            Inst::Continue=>self.line(format!("br label %{}",back.expect("verified backedge").0)),
+            Inst::Break=>self.line(format!("br label %{}",back.expect("verified loop exit").1)),
             Inst::Return{value}=>{let v=self.to_abi(*value);self.line(format!("ret {v}"));}
         }}
     }

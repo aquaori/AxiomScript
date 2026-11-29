@@ -49,9 +49,10 @@ fn collect_expr(e:&Expr,s:&mut BTreeSet<u32>){
 }
 fn falls_through(stmts:&[Stmt])->bool{
     stmts.iter().all(|st|match &st.node{
-        Statement::Return{..}=>false,
+        Statement::Return{..}|Statement::Break|Statement::Continue=>false,
         Statement::If{yes,no,..}=>falls_through(yes)&&falls_through(no),
-        Statement::Block{body}|Statement::While{body,..}=>falls_through(body),
+        Statement::Block{body}=>falls_through(body),
+        Statement::While{..}=>true,
         _=>true,
     })
 }
@@ -64,6 +65,7 @@ fn collect_stmts(stmts:&[Stmt],s:&mut BTreeSet<u32>){
         Statement::If{cond,yes,no}=>{collect_expr(cond,s);collect_stmts(yes,s);collect_stmts(no,s);}
         Statement::While{cond,body}=>{collect_expr(cond,s);collect_stmts(body,s);}
         Statement::Block{body}=>collect_stmts(body,s),
+        Statement::Break|Statement::Continue=>{},
     }}
 }
 fn assignment_edges<'a>(xs:&'a [Stmt],out:&mut Vec<(u32,&'a Expr)>){
@@ -721,6 +723,12 @@ impl Lower<'_>{
             Statement::SetDynamicIndex{object,index,value}=>self.dynamic_set(object,index,value,s,out)?,
             Statement::UpdateField{object,field,operator,value}=>self.update_field(object,field,operator,value,s,out)?,
             Statement::Eval{value}=>{self.expr(value,s,out)?;}
+            Statement::Break|Statement::Continue=>{
+                if !matches!(end,End::Loop(_)){return err("loop exit requires loop boundary");}
+                self.end(s,out,end)?;
+                if matches!(&st.node,Statement::Break){*out.last_mut().ok_or("missing loop terminator")?=Inst::Break;}
+                return Ok(true);
+            }
             Statement::Return{value}=>{
                 let End::Return(k)=end else{return err("return from loop requires future control-flow support");};
                 let v=scalar(self.expr(value,s,out)?)?;

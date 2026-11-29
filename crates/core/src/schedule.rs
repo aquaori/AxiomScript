@@ -28,7 +28,7 @@ fn score(c:&cir::Module,p:&ModulePlan)->Score{
 pub struct Report{pub baseline:Score,pub selected:Score,pub candidates:usize,pub rejected:usize,pub accepted:usize}
 #[derive(Clone)]
 struct Edit{function:usize,path:Vec<(usize,u8)>,at:usize,to:usize,split:Option<usize>}
-fn barrier(x:&Inst)->bool{matches!(x,Inst::If{..}|Inst::Join{..}|Inst::Loop{..}|Inst::Continue|Inst::Return{..})}
+fn barrier(x:&Inst)->bool{matches!(x,Inst::If{..}|Inst::Join{..}|Inst::Loop{..}|Inst::Continue|Inst::Break|Inst::Return{..})}
 fn accesses(x:&Inst,id:usize)->bool{
     match x{
         Inst::OwnedAlloc{object,..}|Inst::OwnedLength{object,..}|Inst::OwnedLoad{object,..}|Inst::OwnedStore{object,..}|Inst::Alloc{object}|Inst::Load{object,..}|Inst::ReadRef{object,..}|Inst::IndexLoad{object,..}|Inst::IndexStore{object,..}=>*object==id,

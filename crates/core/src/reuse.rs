@@ -46,6 +46,7 @@ fn scan(xs:&[Stmt],c:&Candidates,bad:&mut BTreeSet<u32>,assigned:&mut BTreeSet<u
         Statement::If{cond,yes,no}=>{expr(cond,bad);scan(yes,c,bad,assigned);scan(no,c,bad,assigned);}
         Statement::While{cond,body}=>{expr(cond,bad);scan(body,c,bad,assigned);}
         Statement::Block{body}=>scan(body,c,bad,assigned),
+        Statement::Break|Statement::Continue=>{},
     }}
 }
 pub fn analyze(xs:&[Stmt])->Candidates{

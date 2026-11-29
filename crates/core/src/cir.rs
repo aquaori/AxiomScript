@@ -37,7 +37,7 @@ pub enum Inst {
     If{cond:Scalar,yes:Vec<Inst>,no:Vec<Inst>},
     Join{cond:Scalar,yes:Vec<Inst>,no:Vec<Inst>},
     SlotInit{slot:Slot,value:Scalar}, SlotLoad{slot:Slot,dst:Scalar}, SlotStore{slot:Slot,value:Scalar},
-    Loop{header:Vec<Inst>,cond:Scalar,body:Vec<Inst>}, Continue,
+    Loop{header:Vec<Inst>,cond:Scalar,body:Vec<Inst>}, Continue, Break,
     Return{value:Scalar},
 }
 #[derive(Debug,Clone,Serialize,Deserialize)]
