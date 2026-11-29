@@ -41,6 +41,7 @@ jobs:
           node tests/pac.mjs
           node tests/memory.mjs
           node tests/explore.mjs
+          node tests/repair.mjs
           node tests/generated.mjs
           node tests/addon.mjs
           node src/axs.mjs build examples/loops.ts --target addon --out build/loops.node

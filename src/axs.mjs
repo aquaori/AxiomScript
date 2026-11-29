@@ -52,7 +52,7 @@ export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false}
 }
 async function main(){
   const [command,file,...args]=process.argv.slice(2);
-  if(!file||!['build','dev','check','emit','analyze','hir','verify','explore'].includes(command))throw Error('usage: axs build|dev|check|emit|analyze|hir|verify|explore FILE [--target native|wasm|addon] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3] [--cache PATH] [--memory auto|stack|scalar|heap] [--frame-budget N] [--plan PATH] [--agent on|off]');
+  if(!file||!['build','dev','check','emit','analyze','hir','verify','explore','repair'].includes(command))throw Error('usage: axs build|dev|check|emit|analyze|hir|verify|explore|repair FILE [--target native|wasm|addon] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3] [--cache PATH] [--memory auto|stack|scalar|heap] [--frame-budget N] [--plan PATH] [--agent on|off]');
   const opts={};
   for(let i=0;i<args.length;i+=2){if(!['--target','--out','--entry','--budget','--opt','--cache','--memory','--frame-budget','--plan','--agent'].includes(args[i])||!args[i+1])throw Error('invalid option '+args[i]);opts[args[i].slice(2)]=args[i+1];}
   if(command==='verify'){process.stdout.write(invoke(['--verify-cir'],fs.readFileSync(file,'utf8')));return;}
@@ -62,6 +62,10 @@ async function main(){
   const target=addon?'native':opts.target||'native';
   const buildTarget=async result=>addon?(await import('./addon.mjs')).linkAddon(result,opts.out||'out.node',{opt:opts.opt||(command==='dev'?'0':'2')}):linkIR(result,opts.out||(target==='wasm'?'out.wasm':process.platform==='win32'?'out.exe':'out'),{target,entry:opts.entry,opt:opts.opt||(command==='dev'?'0':'2')});
   if(opts.agent&&!['on','off'].includes(opts.agent))throw Error('invalid agent option');
+  if(command==='repair'){
+    if(opts.agent!=='on')throw Error('repair requires explicit --agent on; source and diagnostics are sent to configured endpoint');
+    const {repair}=await import('./repair.mjs');console.log(JSON.stringify(await repair(file,{out:opts.out,target}),null,2));return;
+  }
   if(command==='explore'){
     const {explore}=await import('./explore.mjs');
     const {result,report}=await explore(file,{target,budget:Number(opts.budget||256),frameBudget:Number(opts['frame-budget']||65536),cache:opts.cache,agent:opts.agent==='on'});

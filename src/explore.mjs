@@ -32,7 +32,7 @@ export function applyProposal(base,proposal){
 }
 const score=p=>[p.functions.reduce((n,f)=>n+f.heap_sites,0),p.functions.reduce((n,f)=>n+f.frame_bytes,0),p.functions.reduce((n,f)=>n+f.regions.length,0)];
 const better=(a,b)=>{for(let i=0;i<a.length;i++)if(a[i]!==b[i])return a[i]<b[i];return false;};
-export async function requestCandidate(context,env=process.env){
+export async function requestJSON(context,system,env=process.env){
   const endpoint=new URL(env.AXS_AGENT_ENDPOINT||'');
   if(endpoint.username||endpoint.password||!(endpoint.protocol==='https:'||(endpoint.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(endpoint.hostname))))throw Error('agent requires HTTPS or loopback HTTP endpoint');
   if(!env.AXS_AGENT_MODEL)throw Error('AXS_AGENT_MODEL is required');
@@ -40,13 +40,14 @@ export async function requestCandidate(context,env=process.env){
   if(env.AXS_AGENT_API_KEY)headers.authorization='Bearer '+env.AXS_AGENT_API_KEY;
   const prompt=JSON.stringify(context);
   if(prompt.length>256000)throw Error('agent input exceeds 256000 characters');
-  const r=await fetch(endpoint,{method:'POST',headers,redirect:'error',signal:AbortSignal.timeout(30000),body:JSON.stringify({model:env.AXS_AGENT_MODEL,messages:[{role:'system',content:'Suggest only a JSON object with version:1 and functions:[{name,scalar:[integer object IDs],heap:[integer object IDs],regions:[[integer object IDs]]}]. For each proposed function partition all nonempty object sites exactly once. Never group overlapping lifetimes. Omit functions to retain baseline. No code, commands or markdown. Objective: fewer heap sites, then fewer logical frame bytes.'},{role:'user',content:prompt}]})});
+  const r=await fetch(endpoint,{method:'POST',headers,redirect:'error',signal:AbortSignal.timeout(30000),body:JSON.stringify({model:env.AXS_AGENT_MODEL,messages:[{role:'system',content:system},{role:'user',content:prompt}]})});
   if(!r.ok)throw Error('agent HTTP status '+r.status);
   const reader=r.body.getReader();const chunks=[];let count=0;
   try{while(true){const {done,value}=await reader.read();if(done)break;count+=value.length;if(count>512000)throw Error('agent output too large');chunks.push(value);}}finally{await reader.cancel().catch(()=>{});}
   const envelope=JSON.parse(Buffer.concat(chunks).toString('utf8'));
   return envelope.proposal??JSON.parse(envelope.choices[0].message.content);
 }
+export const requestCandidate=(context,env=process.env)=>requestJSON(context,"Suggest only a JSON object with version:1 and functions:[{name,scalar:[integer object IDs],heap:[integer object IDs],regions:[[integer object IDs]]}]. For each proposed function partition all nonempty object sites exactly once. Never group overlapping lifetimes. Omit functions to retain baseline. No code, commands or markdown. Objective: fewer heap sites, then fewer logical frame bytes.",env);
 export async function explore(file,{target='native',budget=256,frameBudget=65536,cache,agent=false,provider=requestCandidate}={}){
   const opts={target,budget,frameBudget,cache};
   const base=compileIR(file,{...opts,memory:'auto'});
