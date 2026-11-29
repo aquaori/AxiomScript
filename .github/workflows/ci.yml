@@ -29,6 +29,7 @@ jobs:
           AXS_PROOF_CHECKER: '${{ github.workspace }}/target/release/axs-proof'
         run: |
           npm test
+          node tests/proof-protocol.mjs
           node src/cli.mjs build examples/graph.ts --entry cycle --out build/cycle
           node src/cli.mjs build examples/graph.ts --target wasm --out build/graph.wasm
           test "$(./build/cycle 5)" = 10
