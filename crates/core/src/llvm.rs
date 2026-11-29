@@ -1,6 +1,6 @@
 //! Direct textual LLVM lowering of independently checked CIR, for 64-bit
 //! native hosts and wasm32. No C bridge is used for function bodies.
-use crate::{cir::{Inst,Scalar,Function},cir_verify::Verified,hir::Kind};
+use crate::{cir::{Inst,Scalar,Function},cir_verify::Verified,hir::Kind,memory::{self,Place,ModulePlan,FunctionPlan,Mode}};
 use std::{collections::{BTreeMap,BTreeSet},fmt::Write};
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum Target{Native,Wasm}
@@ -18,15 +18,23 @@ fn scan(xs:&[Inst],fields:&mut BTreeSet<(String,Kind)>,objects:&mut BTreeSet<usi
         _=>{}
     }}
 }
-struct Emitter<'a>{out:String,target:Target,fields:&'a BTreeMap<(String,Kind),usize>,size:usize,seq:usize}
-impl Emitter<'_>{
+struct Emitter<'a>{out:String,target:Target,plan:Option<&'a FunctionPlan>,seq:usize}
+impl<'a> Emitter<'a>{
     fn fresh(&mut self)->usize{let x=self.seq;self.seq+=1;x}
     fn line(&mut self,s:impl AsRef<str>){self.out.push_str("  ");self.out.push_str(s.as_ref());self.out.push('\n');}
     fn label(&mut self,n:&str){let _=writeln!(self.out,"{n}:");}
     fn ptr(&mut self,object:usize,field:&str,k:Kind)->String{
-        let offset=self.fields[&(field.to_owned(),k)];let t=self.fresh();
+        let o=&self.plan.unwrap().objects[&object];
+        let (field_id,f)=o.fields.iter().enumerate().find(|(_,f)|f.name==field&&f.kind==k).expect("verified field layout");
+        let offset=f.offset;
+        let base=match o.place{
+            Place::Scalar=>return format!("%o{object}f{field_id}"),
+            Place::Stack{region}=>format!("%region{region}"),
+            Place::Heap=>format!("%o{object}"),Place::Elided=>unreachable!(),
+        };
+        let t=self.fresh();
         let index=if self.target==Target::Wasm{"i32"}else{"i64"};
-        self.line(format!("%t{t} = getelementptr i8, ptr %o{object}, {index} {offset}"));format!("%t{t}")
+        self.line(format!("%t{t} = getelementptr i8, ptr {base}, {index} {offset}"));format!("%t{t}")
     }
     fn to_abi(&mut self,v:Scalar)->String{
         if v.kind==Kind::Num{format!("double %r{}",v.reg)}else{
@@ -50,7 +58,7 @@ impl Emitter<'_>{
                 };
                 self.line(format!("%r{} = {op} {} %r{}, %r{}",dst.reg,ty(left.kind),left.reg,right.reg));
             }
-            Inst::Alloc{object}=>if self.target==Target::Native{self.line(format!("%o{object} = call ptr @axs_alloc(i64 {})",self.size));},
+            Inst::Alloc{object}=>{let o=&self.plan.unwrap().objects[object];if o.place==Place::Heap{self.line(format!("%o{object} = call ptr @axs_alloc(i64 {})",o.bytes));}},
             Inst::Store{object,field,value}=>if let Some(v)=value.scalar(){
                 let p=self.ptr(*object,field,v.kind);self.line(format!("store {} %r{}, ptr {p}, align {}",ty(v.kind),v.reg,alignment(v.kind)));
             },
@@ -58,7 +66,7 @@ impl Emitter<'_>{
                 let p=self.ptr(*object,field,dst.kind);self.line(format!("%r{} = load {}, ptr {p}, align {}",dst.reg,ty(dst.kind),alignment(dst.kind)));
             }
             Inst::ReadRef{..}=>{}, // reference identity and topology are static
-            Inst::Release{drop,..}=>if self.target==Target::Native{for id in drop{self.line(format!("call void @free(ptr %o{id})"));}},
+            Inst::Release{drop,..}=>for id in drop{if self.plan.unwrap().objects[id].place==Place::Heap{self.line(format!("call void @free(ptr %o{id})"));}},
             Inst::Call{dst,function,args}=>{
                 let args=args.iter().map(|v|self.to_abi(*v)).collect::<Vec<_>>().join(", ");
                 if dst.kind==Kind::Num{self.line(format!("%r{} = call double @axs_fn_{function}({args})",dst.reg));}
@@ -82,7 +90,8 @@ impl Emitter<'_>{
             Inst::Return{value}=>{let v=self.to_abi(*value);self.line(format!("ret {v}"));}
         }}
     }
-    fn function(&mut self,f:&Function,attr:Option<usize>){
+    fn function(&mut self,f:&Function,p:&'a FunctionPlan,attr:Option<usize>){
+        self.plan=Some(p);
         let params=f.params.iter().map(|v|format!("{} %{}{}",abi(v.kind),if v.kind==Kind::Num{"r"}else{"a"},v.reg)).collect::<Vec<_>>().join(", ");
         let linkage=if f.exported{""}else{"internal "};
         let attr=attr.map_or(String::new(),|a|format!(" #{a}"));
@@ -92,29 +101,24 @@ impl Emitter<'_>{
         let mut fields=BTreeSet::new();let mut objects=BTreeSet::new();let mut slots=BTreeMap::new();
         scan(&f.body,&mut fields,&mut objects,&mut slots);
         for (slot,k) in slots{self.line(format!("%s{slot} = alloca {}, align {}",ty(k),alignment(k)));}
-        if self.target==Target::Wasm{
-            // One fixed slot per allocation site, including loop-local sites.
-            // CIR proves no object crosses a loop backedge.
-            for id in objects{self.line(format!("%o{id} = alloca [{} x i8], align 8",self.size));}
-        }
+        for (region,r) in p.regions.iter().enumerate(){self.line(format!("%region{region} = alloca [{} x i8], align 8",r.bytes));}
+        for (&id,o) in &p.objects{if o.place==Place::Scalar{for (i,f) in o.fields.iter().enumerate(){self.line(format!("%o{id}f{i} = alloca {}, align {}",ty(f.kind),alignment(f.kind)));}}}
         self.block(&f.body,None);
         self.out.push_str("}\n\n");
     }
 }
-pub fn emit(m:Verified<'_>,target:Target)->String{
-    let m=m.module();let mut fields=BTreeSet::new();
-    for f in &m.functions{scan(&f.body,&mut fields,&mut BTreeSet::new(),&mut BTreeMap::new());}
-    let fields:BTreeMap<_,_>=fields.into_iter().enumerate().map(|(i,f)|(f,i*8)).collect();
-    let size=8*fields.len().max(1);
-    let mut e=Emitter{out:String::new(),target,fields:&fields,size,seq:0};
-    if target==Target::Native{
+pub fn emit(m:Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan)->Result<String,String>{
+    memory::verify(&m,target,mode,budget,p)?;
+    let m=m.module();
+    let mut e=Emitter{out:String::new(),target,plan:None,seq:0};
+    if p.functions.iter().any(|f|f.heap_sites>0){
         e.out.push_str("declare ptr @malloc(i64)\ndeclare void @free(ptr)\ndeclare void @abort() noreturn\ndefine internal ptr @axs_alloc(i64 %size) {\nentry:\n  %p = call ptr @malloc(i64 %size)\n  %bad = icmp eq ptr %p, null\n  br i1 %bad, label %oom, label %ok\noom:\n  call void @abort()\n  unreachable\nok:\n  ret ptr %p\n}\n\n");
     }
     let mut attrs=Vec::new();
-    for f in &m.functions{
+    for (f,plan) in m.functions.iter().zip(&p.functions){
         let attr=if target==Target::Wasm&&f.exported{let id=attrs.len();attrs.push((id,f.name.clone()));Some(id)}else{None};
-        e.function(f,attr);
+        e.function(f,plan,attr);
     }
     for (id,name) in attrs{let _=writeln!(e.out,"attributes #{id} = {{ \"wasm-export-name\"=\"{name}\" }}");}
-    e.out
+    Ok(e.out)
 }

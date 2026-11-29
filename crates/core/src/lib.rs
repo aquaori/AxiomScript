@@ -192,3 +192,5 @@ pub mod llvm;
 pub mod symbolic;
 
 pub mod pac;
+
+pub mod memory;
