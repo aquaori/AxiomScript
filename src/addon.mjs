@@ -1,0 +1,41 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+const ctype=k=>k==='num'?'double':'int';
+export function wrapper(exports){
+  const out=['#include <node_api.h>','#include <stdbool.h>','#define CHECK(x) do { if ((x)!=napi_ok) { napi_throw_error(env,0,"AXS N-API operation failed"); return NULL; } } while(0)'];
+  for(const f of exports){
+    if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name)||![f.ret,...f.params].every(k=>['num','bool'].includes(k)))throw Error('invalid addon signature');
+    out.push('extern '+ctype(f.ret)+' axs_fn_'+f.name+'('+ (f.params.map(ctype).join(', ')||'void')+');');
+    out.push('static napi_value wrap_'+f.name+'(napi_env env,napi_callback_info info){',
+      '  size_t argc='+ (f.params.length+1)+'; napi_value args['+(f.params.length+1)+'],result;',
+      '  CHECK(napi_get_cb_info(env,info,&argc,args,NULL,NULL));',
+      '  if(argc!='+f.params.length+'){napi_throw_type_error(env,0,"AXS argument count mismatch");return NULL;}');
+    for(const [i,k] of f.params.entries()){
+      out.push('  napi_valuetype t'+i+'; CHECK(napi_typeof(env,args['+i+'],&t'+i+'));',
+        '  if(t'+i+'!='+(k==='num'?'napi_number':'napi_boolean')+'){napi_throw_type_error(env,0,"AXS argument type mismatch");return NULL;}',
+        '  '+(k==='num'?'double':'bool')+' a'+i+'; CHECK('+(k==='num'?'napi_get_value_double':'napi_get_value_bool')+'(env,args['+i+'],&a'+i+'));');
+    }
+    out.push('  '+ctype(f.ret)+' v=axs_fn_'+f.name+'('+f.params.map((_,i)=>'a'+i).join(',')+');',
+      '  CHECK('+(f.ret==='num'?'napi_create_double':'napi_get_boolean')+'(env,v'+(f.ret==='bool'?'!=0':'')+',&result));return result;}');
+  }
+  out.push('static napi_value init(napi_env env,napi_value exports){');
+  for(const f of exports)out.push('  napi_value fn_'+f.name+';CHECK(napi_create_function(env,"'+f.name+'",NAPI_AUTO_LENGTH,wrap_'+f.name+',NULL,&fn_'+f.name+'));CHECK(napi_set_named_property(env,exports,"'+f.name+'",fn_'+f.name+'));');
+  out.push('  return exports;}','NAPI_MODULE(axs,init)');
+  return out.join('\n')+'\n';
+}
+export function linkAddon(result,out,{opt='2',include=process.env.AXS_NODE_INCLUDE}={}){
+  if(!['linux','darwin'].includes(process.platform)||!['x64','arm64'].includes(process.arch))throw Error('addon backend currently supports 64-bit Linux/macOS');
+  if(!/^[0-3]$/.test(String(opt)))throw Error('invalid optimization level');
+  const candidates=include?[include]:[path.resolve(path.dirname(process.execPath),'../include/node'),'/usr/include/node','/usr/local/include/node'];
+  const headers=candidates.find(d=>fs.existsSync(path.join(d,'node_api.h')));if(!headers)throw Error('Node-API headers missing; set AXS_NODE_INCLUDE');
+  out=path.resolve(out);if(!out.endsWith('.node'))throw Error('addon output must end in .node');
+  fs.mkdirSync(path.dirname(out),{recursive:true});
+  fs.writeFileSync(out+'.ll',result.llvm);fs.writeFileSync(out+'.wrapper.c',wrapper(result.exports));
+  fs.writeFileSync(out+'.plan.json',JSON.stringify(result.memory_plan,null,2));fs.writeFileSync(out+'.cir.json',JSON.stringify(result.cir,null,2));
+  const flags=['-O'+opt,'-fno-fast-math','-ffp-contract=off','-shared','-fPIC','-DNAPI_VERSION=8','-I',headers,out+'.ll',out+'.wrapper.c','-o',out];
+  if(process.platform==='darwin')flags.push('-undefined','dynamic_lookup');
+  const r=spawnSync(process.env.CLANG||'clang',flags,{encoding:'utf8',timeout:120000});
+  if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'addon link failed');
+  return out;
+}

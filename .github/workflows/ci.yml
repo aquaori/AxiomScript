@@ -42,6 +42,8 @@ jobs:
           node tests/memory.mjs
           node tests/explore.mjs
           node tests/generated.mjs
+          node tests/addon.mjs
+          node src/axs.mjs build examples/loops.ts --target addon --out build/loops.node
           node src/axs.mjs build examples/loops.ts --entry cyclicLoop --out build/loop
           node src/axs.mjs build examples/loops.ts --target wasm --out build/loops.wasm
           test "$(./build/loop 5)" = 20
@@ -72,3 +74,31 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/elan-init.sh
           sh /tmp/elan-init.sh -y --default-toolchain none
           "$HOME/.elan/bin/lean" Frontier.lean
+
+  windows-native:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Compile and exercise Windows x64 executable
+        shell: pwsh
+        run: |
+          clang --version
+          npm install --ignore-scripts --no-audit --no-fund
+          cargo build --release --bins
+          cargo test --release
+          node src/axs.mjs build examples/loops.ts --entry cyclicLoop --out build/loops.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $actual = & .\build\loops.exe 25
+          if ($LASTEXITCODE -ne 0 -or $actual -ne '350') { throw "Unexpected native result: $actual" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: axs-windows-native
+          path: |
+            build/
+            target/release/axs-compile.exe
+            target/release/axs-proof.exe

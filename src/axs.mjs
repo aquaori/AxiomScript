@@ -52,17 +52,20 @@ export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false}
 }
 async function main(){
   const [command,file,...args]=process.argv.slice(2);
-  if(!file||!['build','dev','check','emit','analyze','hir','verify','explore'].includes(command))throw Error('usage: axs build|dev|check|emit|analyze|hir|verify|explore FILE [--target native|wasm] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3] [--cache PATH] [--memory auto|stack|scalar|heap] [--frame-budget N] [--plan PATH] [--agent on|off]');
+  if(!file||!['build','dev','check','emit','analyze','hir','verify','explore'].includes(command))throw Error('usage: axs build|dev|check|emit|analyze|hir|verify|explore FILE [--target native|wasm|addon] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3] [--cache PATH] [--memory auto|stack|scalar|heap] [--frame-budget N] [--plan PATH] [--agent on|off]');
   const opts={};
   for(let i=0;i<args.length;i+=2){if(!['--target','--out','--entry','--budget','--opt','--cache','--memory','--frame-budget','--plan','--agent'].includes(args[i])||!args[i+1])throw Error('invalid option '+args[i]);opts[args[i].slice(2)]=args[i+1];}
   if(command==='verify'){process.stdout.write(invoke(['--verify-cir'],fs.readFileSync(file,'utf8')));return;}
   if(command==='hir'){console.log(JSON.stringify(extractHIR(file),null,2));return;}
-  const target=opts.target||'native';
+  const addon=opts.target==='addon';
+  if(addon&&!['build','dev','explore'].includes(command))throw Error('addon is a build target');
+  const target=addon?'native':opts.target||'native';
+  const buildTarget=async result=>addon?(await import('./addon.mjs')).linkAddon(result,opts.out||'out.node',{opt:opts.opt||(command==='dev'?'0':'2')}):linkIR(result,opts.out||(target==='wasm'?'out.wasm':process.platform==='win32'?'out.exe':'out'),{target,entry:opts.entry,opt:opts.opt||(command==='dev'?'0':'2')});
   if(opts.agent&&!['on','off'].includes(opts.agent))throw Error('invalid agent option');
   if(command==='explore'){
     const {explore}=await import('./explore.mjs');
     const {result,report}=await explore(file,{target,budget:Number(opts.budget||256),frameBudget:Number(opts['frame-budget']||65536),cache:opts.cache,agent:opts.agent==='on'});
-    const out=linkIR(result,opts.out||(target==='wasm'?'out.wasm':process.platform==='win32'?'out.exe':'out'),{target,entry:opts.entry,opt:opts.opt||'2'});
+    const out=await buildTarget(result);
     fs.writeFileSync(out+'.explore.json',JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));return;
   }
   const result=compileIR(file,{target,budget:Number(opts.budget||256),cache:opts.cache||(command==='dev'?'.axs/proofs.json':undefined),memory:opts.memory||'auto',frameBudget:Number(opts['frame-budget']||65536),plan:opts.plan});
@@ -70,8 +73,8 @@ async function main(){
   else if(command==='analyze')console.log(JSON.stringify(result.cir,null,2));
   else if(command==='check')console.log('AXS verified CIR for '+result.exports.length+' exports');
   else{
-    const out=linkIR(result,opts.out||(target==='wasm'?'out.wasm':process.platform==='win32'?'out.exe':'out'),{target,entry:opts.entry,opt:opts.opt||(command==='dev'?'0':'2')});
-    console.log('AXS '+target+': '+out+' · proof cache '+result.pac.hits+' hits / '+result.pac.misses+' misses');
+    const out=await buildTarget(result);
+    console.log('AXS '+(addon?'addon':target)+': '+out+' · proof cache '+result.pac.hits+' hits / '+result.pac.misses+' misses');
   }
 }
 if(process.argv[1]&&pathToFileURL(path.resolve(process.argv[1])).href===import.meta.url){
