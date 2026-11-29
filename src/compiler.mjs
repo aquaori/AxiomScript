@@ -2,6 +2,7 @@ import {createRequire} from 'node:module';
 import {execFileSync} from 'node:child_process';
 import path from 'node:path';
 import {synthesizeCertificate} from './certificate.mjs';
+import {verifyRust} from './rust-proof.mjs';
 const require = createRequire(import.meta.url);
 let ts; try { ts=require('typescript'); } catch { ts=require(path.join(execFileSync('npm',['root','-g'],{encoding:'utf8'}).trim(),'typescript')); }
 export {ts};
@@ -89,5 +90,6 @@ export function compile(file, {target='native',budget=256}={}) {
   const fields=[...fieldNames.values()].map(f=>`  ${ctype(f.kind)} ${f.name};`).join('\n')||'  unsigned char unused;';
   const pre=target==='native'?'#include <stdlib.h>\n':'';
   const c=pre+`typedef struct Obj Obj;\nstruct Obj {\n${fields}\n};\n`+(target==='native'?'static Obj *axs_alloc(void) { Obj *p = malloc(sizeof(Obj)); if (!p) abort(); return p; }\n':'')+functions.join('\n\n')+'\n';
+  verifyRust(certificates);
   return {c,certificates,stats,target,exports};
 }

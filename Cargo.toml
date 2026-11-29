@@ -1,0 +1,16 @@
+[package]
+name = "axs-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "Finite-world proof and memory planning kernel for AxiomScript"
+
+[lib]
+path = "crates/core/src/lib.rs"
+
+[[bin]]
+name = "axs-proof"
+path = "crates/core/src/main.rs"
+
+[profile.release]
+overflow-checks = true
