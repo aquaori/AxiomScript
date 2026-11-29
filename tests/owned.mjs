@@ -14,7 +14,7 @@ try{
    const exp=ref(n,k);assert(Object.is(a.f(n,k),exp));assert(Object.is(w.exports.f(n,k),exp));
    const v=interpret(wasm.cir,'f',[n,k]);assert(Object.is(v.value,exp));assert.equal(v.allocations,v.releases);checks++;
  }
- for(const n of [0,1,5,30]){const exp=n*(n-1)/2;assert.equal(a.repeat(n),exp);assert.equal(w.exports.repeat(n),exp);const v=interpret(wasm.cir,'repeat',[n]);assert.equal(v.value,exp);assert.equal(v.allocations,v.releases);checks++;}
+ for(const n of [0,1,5,30]){let exp=0;for(let i=0;i<n;i++)exp+=i;assert.equal(a.repeat(n),exp);assert.equal(w.exports.repeat(n),exp);const v=interpret(wasm.cir,'repeat',[n]);assert.equal(v.value,exp);assert.equal(v.allocations,v.releases);checks++;}
  assert.throws(()=>w.exports.f(-1,1),WebAssembly.RuntimeError);assert.throws(()=>w.exports.f(4097,1),WebAssembly.RuntimeError);
  assert.throws(()=>compileIR(p,{target:'wasm',frameBudget:1024}),/owned/);
  const forged=structuredClone(wasm.cir);forged.functions[0].body.find(x=>x.op==='owned_alloc').length.kind='bool';assert.throws(()=>invoke(['--verify-cir'],JSON.stringify(forged)));
