@@ -126,6 +126,9 @@ export function extractHIR(file) {
         if(ts.isPropertyAccessExpression(n.left)&&!n.left.questionDotToken)return node(n,{op:'set',object:expr(n.left.expression),field:name(n.left.name),value:expr(n.right)});
         fail(n,'unsupported assignment target');
       }
+      if(['+=','-=','*=','/='].includes(op)&&ts.isPropertyAccessExpression(n.left)&&!n.left.questionDotToken){
+        return node(n,{op:'update_field',object:expr(n.left.expression),field:name(n.left.name),operator:op[0],value:expr(n.right)});
+      }
       if(['+=','-=','*=','/='].includes(op)&&ts.isIdentifier(n.left)){
         return node(n,{op:'assign',id:id(n.left),value:{op:'binary',operator:op[0],left:expr(n.left),right:expr(n.right)}});
       }

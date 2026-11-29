@@ -28,7 +28,7 @@ pub struct Stmt {pub span:String,#[serde(flatten)]pub node:Statement}
 #[serde(tag="op",rename_all="snake_case")]
 pub enum Statement {
     Let{id:u32,mutable:bool,value:Expr}, Assign{id:u32,value:Expr},
-    Set{object:Expr,field:String,value:Expr}, SetIndex{object:Expr,index:u32,value:Expr}, SetDynamicIndex{object:Expr,index:Expr,value:Expr},
+    Set{object:Expr,field:String,value:Expr}, SetIndex{object:Expr,index:u32,value:Expr}, SetDynamicIndex{object:Expr,index:Expr,value:Expr}, UpdateField{object:Expr,field:String,operator:String,value:Expr},
     If{cond:Expr,yes:Vec<Stmt>,no:Vec<Stmt>},
     While{cond:Expr,body:Vec<Stmt>},
     Block{body:Vec<Stmt>}, Return{value:Expr}, Eval{value:Expr},

@@ -54,6 +54,7 @@ jobs:
           node tests/borrowed.mjs
           node tests/joint.mjs
           node tests/modules.mjs
+          node tests/loop-alias.mjs
           node src/axs.mjs build examples/loops.ts --target addon --out build/loops.node
           node src/axs.mjs build examples/loops.ts --entry cyclicLoop --out build/loop
           node src/axs.mjs build examples/loops.ts --target wasm --out build/loops.wasm
