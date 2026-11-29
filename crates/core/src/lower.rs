@@ -10,10 +10,10 @@ struct State {vars:BTreeMap<u32,Binding>,heap:BTreeMap<usize,BTreeMap<String,Val
 #[derive(Clone)]
 struct Carry{slots:Vec<(u32,Slot,Kind)>,refs:BTreeMap<u32,Value>,ref_slots:BTreeMap<u32,Slot>,ref_domains:BTreeMap<u32,BTreeSet<usize>>,heap:cir::Heap}
 #[derive(Clone)]
-enum End {Return(Kind),Loop(Carry),Join(Carry)}
+enum End {Return(Kind),Loop(Carry),Join(Carry),Inline(BTreeSet<u32>)}
 struct Lower<'a> {
     cache: &'a mut crate::pac::Cache,
-    inline:BTreeMap<String,hir::InlineFunction>, active:BTreeSet<String>, choices:Vec<BTreeSet<usize>>,
+    inline:BTreeMap<String,hir::InlineFunction>, active:BTreeSet<String>, choices:Vec<BTreeSet<usize>>, effects:BTreeMap<String,crate::effects::Effect>,
     signatures:BTreeMap<String,(Vec<Kind>,Kind)>, reg:usize,obj:usize,slot:usize,branches:usize,budget:usize,
 }
 fn scalar(v:Value)->Res<Scalar>{v.scalar().ok_or_else(||"scalar value required".into())}
@@ -69,15 +69,6 @@ fn assignment_edges<'a>(xs:&'a [Stmt],out:&mut Vec<(u32,&'a Expr)>){
         Statement::Let{id,value,..}|Statement::Assign{id,value}=>out.push((*id,value)),
         Statement::If{yes,no,..}=>{assignment_edges(yes,out);assignment_edges(no,out);}
         Statement::Block{body}|Statement::While{body,..}=>assignment_edges(body,out),
-        _=>{}
-    }}
-}
-fn written_fields(xs:&[Stmt],out:&mut BTreeSet<String>){
-    for st in xs{match &st.node{
-        Statement::Set{field,..}=>{out.insert(field.clone());}
-        Statement::SetIndex{index,..}=>{out.insert(format!("$axs${index}"));}
-        Statement::If{yes,no,..}=>{written_fields(yes,out);written_fields(no,out);}
-        Statement::Block{body}|Statement::While{body,..}=>written_fields(body,out),
         _=>{}
     }}
 }
@@ -393,28 +384,19 @@ impl Lower<'_>{
             }
         }
     }
-    // Inline straight-line reference helpers hygienically. Arguments are
-    // evaluated once, in order; heap identity remains in the caller. Reclaim
-    // only at caller statement boundaries, never from the isolated callee map.
+    // Pin caller objects, including temporary expression operands, across
+    // helper-local liveness analysis.
     fn inline_body(&mut self,body:&[Stmt],s:&mut State,out:&mut Vec<Inst>)->Res<Value>{
-        for (i,st) in body.iter().enumerate(){match &st.node{
-            Statement::Let{id,mutable,value}=>{
-                if s.vars.contains_key(id){return err("duplicate inline local");}
-                let v=self.expr(value,s,out)?;s.vars.insert(*id,Binding{value:v,mutable:*mutable});
-            }
-            Statement::Assign{id,value}=>{
-                if !s.vars.get(id).is_some_and(|b|b.mutable){return err("invalid inline assignment");}
-                let v=self.expr(value,s,out)?;s.vars.get_mut(id).unwrap().value=v;
-            }
-            Statement::Set{object,field,value}=>self.set_field(object,field,value,s,out)?,
-            Statement::SetIndex{object,index,value}=>self.set_field(object,&format!("$axs${index}"),value,s,out)?,
-            Statement::SetDynamicIndex{object,index,value}=>self.dynamic_set(object,index,value,s,out)?,
-            Statement::UpdateField{object,field,operator,value}=>self.update_field(object,field,operator,value,s,out)?,
-            Statement::Eval{value}=>{self.expr(value,s,out)?;}
-            Statement::Return{value} if i+1==body.len()=>return self.expr(value,s,out),
-            _=>return err("reference helper requires straight-line body with final return"),
-        }}
-        err("missing inline return")
+        let Some((last,prefix))=body.split_last() else{return err("missing inline return");};
+        let Statement::Return{value}=&last.node else{return err("reference helper requires final return");};
+        if !falls_through(prefix){return err("early return in reference helper unsupported");}
+        let previous=s.pinned.clone();s.pinned.extend(s.heap.keys().copied());
+        let mut needed=BTreeSet::new();collect_expr(value,&mut needed);
+        let result=(||{
+            self.list(prefix,s,out,&End::Inline(needed))?;
+            self.expr(value,s,out)
+        })();
+        s.pinned=previous;result
     }
     fn update_field(&mut self,object:&Expr,field:&str,operator:&str,value:&Expr,s:&mut State,out:&mut Vec<Inst>)->Res<()>{
         let target=self.expr(object,s,out)?;
@@ -540,6 +522,7 @@ impl Lower<'_>{
     fn end(&mut self,s:&mut State,out:&mut Vec<Inst>,end:&End)->Res<()>{
         match end{
             End::Return(_)=>err("reachable function exit without explicit return"),
+            End::Inline(needed)=>self.reclaim(s,needed,out),
             End::Loop(carry)|End::Join(carry)=>{
                 for (id,slot,k) in &carry.slots{
                     let v=scalar(s.vars.get(id).ok_or("missing loop-carried binding")?.value)?;
@@ -563,6 +546,7 @@ impl Lower<'_>{
     }
     fn needed(rest:&[Stmt],end:&End)->BTreeSet<u32>{
         let mut needed=BTreeSet::new();collect_stmts(rest,&mut needed);
+        if let End::Inline(ids)=end{needed.extend(ids.iter().copied());}
         if let End::Loop(c)|End::Join(c)=end{needed.extend(c.slots.iter().map(|(id,_,_)|*id));needed.extend(c.refs.keys().copied());}
         needed
     }
@@ -595,15 +579,16 @@ impl Lower<'_>{
                 // Non-escaping branch-local heaps and scalar live-outs use a
                 // shared continuation. The verifier checks both fallthrough heaps.
                 if falls_through(yes)&&falls_through(no){
-                    let mut fields=BTreeSet::new();written_fields(yes,&mut fields);written_fields(no,&mut fields);
-                    self.widen_edges(s,&fields,out)?;
+                    let mut fields=crate::effects::region(yes,&self.effects).writes;
+                    fields.extend(crate::effects::region(no,&self.effects).writes);
                     // Try the invariant-preserving join first; on failure use
                     // the existing path-specialized lowering. No speculative
                     // instructions are committed until both branches succeed.
                     let checkpoint=(self.reg,self.obj,self.slot,self.branches);let choices=self.choices.len();
                     let needed=Self::needed(rest,end);
                     let mut prefix=Vec::new();
-                    let mut carry=self.carry(s,&mut prefix);
+                    let mut base=s.clone();self.widen_edges(&mut base,&fields,&mut prefix)?;
+                    let mut carry=self.carry(&base,&mut prefix);
                     for (&id,&v) in &carry.refs{
                         if matches!(v,Value::Ref{..}|Value::Choice{..}){
                             let slot=self.slot;self.slot+=1;let value=self.tag(v,&mut prefix)?;
@@ -611,11 +596,11 @@ impl Lower<'_>{
                         }
                     }
                     let join=End::Join(carry.clone());
-                    let mut a=s.clone();let mut b=s.clone();
-                    a.pinned.extend(s.heap.keys().copied());b.pinned.extend(s.heap.keys().copied());
+                    let mut a=base.clone();let mut b=base.clone();
+                    a.pinned.extend(base.heap.keys().copied());b.pinned.extend(base.heap.keys().copied());
                     let mut ai=Vec::new();let mut bi=Vec::new();
                     if self.list(yes,&mut a,&mut ai,&join).is_ok()&&self.list(no,&mut b,&mut bi,&join).is_ok(){
-                        out.extend(prefix);out.push(Inst::Join{cond:c,yes:ai,no:bi});
+                        *s=base;out.extend(prefix);out.push(Inst::Join{cond:c,yes:ai,no:bi});
                         for (id,slot,k) in carry.slots{let dst=self.new_reg(k);out.push(Inst::SlotLoad{slot,dst});s.vars.get_mut(&id).unwrap().value=Value::from_scalar(dst);}
                         for (id,slot) in carry.ref_slots{
                             let av=a.vars[&id].value;let bv=b.vars[&id].value;
@@ -631,7 +616,7 @@ impl Lower<'_>{
                     }
                     (self.reg,self.obj,self.slot,self.branches)=checkpoint;self.choices.truncate(choices);
                 }
-                if matches!(end,End::Join(_)){return err("path-specialized terminator cannot enter a shared join");}
+                if matches!(end,End::Join(_)|End::Inline(_)){return err("path-specialized terminator cannot enter a shared continuation");}
                 self.branches+=1;if self.branches>self.budget{return err("path specialization budget exceeded");}
                 let mut a=s.clone();let mut b=s.clone();let mut ai=Vec::new();let mut bi=Vec::new();
                 let y:Vec<_>=yes.iter().chain(rest).cloned().collect();let n:Vec<_>=no.iter().chain(rest).cloned().collect();
@@ -641,7 +626,7 @@ impl Lower<'_>{
             Statement::While{cond,body}=>{
                 // Inductive shape invariant: identities, reference edges
                 // and field kinds are unchanged at the loop backedge.
-                let mut fields=BTreeSet::new();written_fields(body,&mut fields);
+                let fields=crate::effects::region(body,&self.effects).writes;
                 self.widen_edges(s,&fields,out)?;
                 let mut carry=self.carry(s,out);
                 carry.ref_domains=self.loop_domains(s,body)?;
@@ -709,7 +694,7 @@ pub fn lower_with_cache(m:&hir::Module,budget:usize,cache:&mut crate::pac::Cache
     }
     let mut inline=BTreeMap::new();
     for f in &m.inline_functions{if !valid_name(&f.name)||signatures.contains_key(&f.name)||inline.insert(f.name.clone(),f.clone()).is_some(){return err("invalid inline helper name");}}
-    let mut l=Lower{cache,inline,active:BTreeSet::new(),choices:Vec::new(),signatures,reg:0,obj:0,slot:0,branches:0,budget};
+    let mut l=Lower{cache,inline,active:BTreeSet::new(),choices:Vec::new(),effects:crate::effects::summarize(m)?,signatures,reg:0,obj:0,slot:0,branches:0,budget};
     let mut functions=Vec::new();
     for f in &m.functions{
         l.branches=1;

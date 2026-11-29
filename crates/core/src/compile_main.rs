@@ -30,6 +30,7 @@ fn run()->Result<(),String>{
     }
     let h:hir::Module=serde_json::from_str(&input).map_err(|e|e.to_string())?;
     let mut cache=match cache_path.as_deref(){Some(p)=>pac::Cache::load(p)?,None=>pac::Cache::default()};
+    let effects=axs_core::effects::summarize(&h)?;
     let c=lower::lower_with_cache(&h,budget,&mut cache)?;
     if joint&&plan_path.is_some(){return Err("joint search and external plan are mutually exclusive".into());}
     let (c,joint_plan,joint_report)=if joint{
@@ -46,7 +47,7 @@ fn run()->Result<(),String>{
     let mut code=llvm::emit(v,target,mode,frame_budget,&plan)?;code.push_str(&bulk_code);
     let exports=c.functions.iter().filter(|f|f.exported).map(|f|json!({"name":f.name,"ret":f.ret,"params":f.params.iter().map(|x|x.kind).collect::<Vec<_>>() })).collect::<Vec<_>>();
     if let Some(p)=cache_path.as_deref(){cache.save(p)?;}
-    println!("{}",json!({"version":1,"llvm":code,"cir":c,"exports":exports,"proof_audit":audit,"pac":cache.stats(),"memory_plan":plan,"batch_exports":batch_exports,"joint":joint_report}));
+    println!("{}",json!({"version":1,"llvm":code,"cir":c,"exports":exports,"proof_audit":audit,"pac":cache.stats(),"memory_plan":plan,"batch_exports":batch_exports,"joint":joint_report,"effects":effects}));
     Ok(())
 }
 fn main(){if let Err(e)=run(){eprintln!("AXS compile: {e}");std::process::exit(1);}}
