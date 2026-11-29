@@ -4,6 +4,7 @@ import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import {extractHIR} from './frontend.mjs';
+import {writeMetadata} from './metadata.mjs';
 export const compiler=()=>process.env.AXS_COMPILER||fileURLToPath(new URL('../target/release/axs-compile'+(process.platform==='win32'?'.exe':''),import.meta.url));
 export function invoke(args,input){
   const r=spawnSync(compiler(),args,{input,encoding:'utf8',maxBuffer:64*1024*1024,timeout:120000});
@@ -52,6 +53,7 @@ export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false}
   }
   const r=spawnSync(process.env.CLANG||'clang',[...flags,'-o',out],{encoding:'utf8',timeout:120000});
   if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'LLVM linking failed');
+  writeMetadata(result,out,target);
   return out;
 }
 async function main(){

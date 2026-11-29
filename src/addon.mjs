@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {writeMetadata} from './metadata.mjs';
 const ctype=k=>k==='num'?'double':'int';
 export function wrapper(exports,batches=[]){
   const out=['#include <node_api.h>','#include <stdbool.h>','#include <stdint.h>','#define CHECK(x) do { if ((x)!=napi_ok) { napi_throw_error(env,0,"AXS N-API operation failed"); return NULL; } } while(0)'];
@@ -60,5 +61,6 @@ export function linkAddon(result,out,{opt='2',include=process.env.AXS_NODE_INCLU
   if(process.platform==='darwin')flags.push('-undefined','dynamic_lookup');
   const r=spawnSync(process.env.CLANG||'clang',flags,{encoding:'utf8',timeout:120000});
   if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'addon link failed');
+  writeMetadata(result,out,'addon');
   return out;
 }

@@ -1,0 +1,21 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';import path from 'node:path';import os from 'node:os';
+import {createRequire} from 'node:module';import {compileIR,linkIR} from '../src/axs.mjs';import {linkAddon} from '../src/addon.mjs';import {createWasmHost} from '../src/wasm-host.mjs';
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'axs-modules-'));
+try{
+ const p=path.join(dir,'main.ts');
+ fs.writeFileSync(path.join(dir,'helpers.ts'),'export function twice(x:number):number{return 2*x;} export function read(a:Float64Array,i:number):number{return a[i]??0;}');
+ fs.writeFileSync(path.join(dir,'other.ts'),'export function twice(x:number):number{return 3*x;}');
+ fs.writeFileSync(p,'import {twice,read} from "./helpers"; import {twice as triple} from "./other"; export function run(a:Float64Array):number{let s=0;for(let i=0;i<a.length;i++){s+=twice(read(a,i))+triple(read(a,i));}return s;}');
+ const r=compileIR(p,{target:'wasm'});assert.equal(r.hir.dependencies.sources.length,3);assert.equal(r.exports.length,1);
+ const w=linkIR(r,path.join(dir,'modules.wasm'),{target:'wasm'});const {instance}=await WebAssembly.instantiate(fs.readFileSync(w));const host=createWasmHost(instance,r.exports);
+ const h=host.alloc(4);host.view(h).set([1,2,3,4]);assert.equal(host.call('run',h),50);
+ host.alloc(65536);assert.equal(host.call('run',h),50);assert.throws(()=>host.call('run',{offset:h.offset,length:h.length}),/foreign/);
+ const n=compileIR(p);const out=linkAddon(n,path.join(dir,'modules.node'));const mod=createRequire(import.meta.url)(out);assert.equal(mod.run(new Float64Array([1,2,3,4])),50);assert.match(fs.readFileSync(out+'.d.ts','utf8'),/Float64Array/);
+ assert.equal(JSON.parse(fs.readFileSync(out+'.manifest.json')).dependencies.sources.length,3);
+ fs.writeFileSync(path.join(dir,'other.ts'),'export function twice(x:number):number{return 4*x;}');
+ const edited=compileIR(p,{target:'wasm'});assert.notDeepEqual(edited.hir.dependencies.sources,r.hir.dependencies.sources);
+ assert.notEqual(edited.llvm,r.llvm);
+ fs.writeFileSync(path.join(dir,'other.ts'),'console.log("side effect");export function twice(x:number):number{return x;}');assert.throws(()=>compileIR(p));
+ console.log('three-module resolution, aliases, dependency hashes, native type declarations and checked WASM handles passed');
+}finally{fs.rmSync(dir,{recursive:true,force:true});}

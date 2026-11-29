@@ -1,16 +1,18 @@
 // TypeScript Compiler API frontend. The Rust compiler checks the resulting HIR
 // independently for supported value kinds, control-flow and memory invariants.
 import path from 'node:path';
+import {createHash} from 'node:crypto';
 import {ts} from './compiler.mjs';
 export function extractHIR(file) {
   file=path.resolve(file);
   const program=ts.createProgram([file],{strict:true,noEmit:true,target:ts.ScriptTarget.ES2022,types:[],skipLibCheck:true});
-  const sf=program.getSourceFile(file);
+  const entry=program.getSourceFile(file);
+  let sf=entry;
   if(!sf)throw Error('AXS frontend: file not found');
   const checker=program.getTypeChecker();
   const diagnostics=ts.getPreEmitDiagnostics(program);
   if(diagnostics.length)throw Error(ts.formatDiagnosticsWithColorAndContext(diagnostics,{getCanonicalFileName:f=>f,getCurrentDirectory:()=>process.cwd(),getNewLine:()=>'\n'}));
-  const span=n=>{const p=sf.getLineAndCharacterOfPosition(n.getStart(sf));return path.relative(process.cwd(),file)+':'+(p.line+1)+':'+(p.character+1);};
+  const span=n=>{const src=n.getSourceFile();const p=src.getLineAndCharacterOfPosition(n.getStart(src));return path.relative(process.cwd(),src.fileName)+':'+(p.line+1)+':'+(p.character+1);};
   const fail=(n,msg)=>{throw Error('AXS100 '+span(n)+': '+msg);};
   const syms=new Map(), funcs=new Map();let next=0;
   function id(n,shorthand=false) {
@@ -32,12 +34,29 @@ export function extractHIR(file) {
   const builtin=n=>checker.getSymbolAtLocation(n)?.declarations?.every(d=>program.isSourceFileDefaultLibrary(d.getSourceFile()));
   const bufferType=n=>!!n&&ts.isTypeReferenceNode(n)&&ts.isIdentifier(n.typeName)&&n.typeName.text==='Float64Array'&&!n.typeArguments&&builtin(n.typeName);
   const primitive=n=>[ts.SyntaxKind.NumberKeyword,ts.SyntaxKind.BooleanKeyword].includes(n?.kind)||bufferType(n);
-  for(const n of sf.statements) {
-    if(ts.isInterfaceDeclaration(n)||ts.isTypeAliasDeclaration(n))continue;
+  const modules=[],seen=new Set(),imports=[];
+  function visit(src){
+    if(seen.has(src))return;seen.add(src);modules.push(src);
+    for(const n of src.statements)if(ts.isImportDeclaration(n)){
+      if(!ts.isStringLiteral(n.moduleSpecifier)||!/^\.\.?\//.test(n.moduleSpecifier.text)||!n.importClause||n.importClause.name||!n.importClause.namedBindings||!ts.isNamedImports(n.importClause.namedBindings)||n.attributes)fail(n,'only named relative TS imports are supported');
+      const target=checker.getSymbolAtLocation(n.moduleSpecifier)?.declarations?.find(ts.isSourceFile);
+      if(!target||target.isDeclarationFile||!target.fileName.endsWith('.ts'))fail(n,'relative import must resolve to a TS source module');
+      imports.push({from:path.relative(process.cwd(),src.fileName),to:path.relative(process.cwd(),target.fileName)});
+      visit(target);
+    }
+  }
+  visit(entry);
+  const resolve=n=>{const sym=checker.getSymbolAtLocation(n);return sym&&(sym.flags&ts.SymbolFlags.Alias)?checker.getAliasedSymbol(sym):sym;};
+  for(const [moduleId,source] of modules.entries()){
+   sf=source;
+   for(const n of sf.statements) {
+    if(ts.isInterfaceDeclaration(n)||ts.isTypeAliasDeclaration(n)||ts.isImportDeclaration(n))continue;
     if(!ts.isFunctionDeclaration(n)||!n.name||!n.body||n.typeParameters||n.asteriskToken||n.modifiers?.some(m=>m.kind!==ts.SyntaxKind.ExportKeyword))fail(n,'only plain synchronous functions and type declarations are supported');
     const sym=checker.getSymbolAtLocation(n.name);
     if(!sym||funcs.has(sym))fail(n,'duplicate or unresolved function');
-    funcs.set(sym,n.name.text);
+    if(n.name.text.startsWith('__axs_mod_'))fail(n,'reserved function name');
+    funcs.set(sym,moduleId===0?n.name.text:'__axs_mod_'+moduleId+'_'+n.name.text);
+   }
   }
   function expr(n){
     if(ts.isParenthesizedExpression(n))return expr(n.expression);
@@ -80,7 +99,7 @@ export function extractHIR(file) {
       return {op:'binary',operator:n.expression.name.text,left:expr(n.arguments[0]),right:expr(n.arguments[1])};
     }
     if(ts.isCallExpression(n)&&ts.isIdentifier(n.expression)&&!n.questionDotToken&&!n.typeArguments){
-      const f=funcs.get(checker.getSymbolAtLocation(n.expression));
+      const f=funcs.get(resolve(n.expression));
       if(!f)fail(n,'only statically resolved local scalar function calls are supported');
       return {op:'call',function:f,args:n.arguments.map(expr)};
     }
@@ -133,18 +152,23 @@ export function extractHIR(file) {
     fail(n,'unsupported statement '+ts.SyntaxKind[n.kind]);
   }
   const functions=[],inline_functions=[];
-  for(const n of sf.statements){
+  for(const source of modules){
+   sf=source;
+   for(const n of sf.statements){
     if(!ts.isFunctionDeclaration(n))continue;
-    const exported=!!n.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword);
+    const exported=source===entry&&!!n.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword);
+    const functionName=funcs.get(checker.getSymbolAtLocation(n.name));
     if(!exported&&(!primitive(n.type)||n.parameters.some(p=>!primitive(p.type)))){
       const params=n.parameters.map(p=>{if(!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken)fail(p,'unsupported inline parameter');return id(p.name);});
-      inline_functions.push({name:n.name.text,params,body:stmts(n.body)});continue;
+      inline_functions.push({name:functionName,params,body:stmts(n.body)});continue;
     }
     const params=n.parameters.map(p=>{
       if(!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken)fail(p,'unsupported parameter');
       return {id:id(p.name),kind:kind(p.type)};
     });
-    functions.push({name:n.name.text,exported:!!n.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword),params,ret:kind(n.type),body:stmts(n.body)});
+    functions.push({name:functionName,exported,params,ret:kind(n.type),body:stmts(n.body)});
   }
-  return {version:1,functions,inline_functions};
+  }
+  const sources=modules.map(src=>({path:path.relative(process.cwd(),src.fileName),sha256:createHash('sha256').update(src.text).digest('hex')}));
+  return {version:1,functions,inline_functions,dependencies:{sources,imports}};
 }
