@@ -30,6 +30,13 @@ fn value(s:&State,v:Value)->Res<()>{
     if let Value::Ref{object}=v{if !s.heap.contains_key(&object){return fail("dangling object reference");}}
     Ok(())
 }
+fn indexed(s:&State,object:usize,len:usize,typed:bool)->Res<()>{
+    let f=s.heap.get(&object).ok_or("indexed access to dead array")?;
+    if len>4096||f.get("$axs$array")!=Some(&Value::Null)||typed&&f.get("$axs$typed64")!=Some(&Value::Null){return fail("invalid indexed array marker or length");}
+    let n=f.keys().filter(|k|k.starts_with("$axs$")&&k[5..].parse::<usize>().is_ok()).count();
+    if n!=len||(0..len).any(|i|f.get(&format!("$axs${i}")).and_then(|v|v.scalar()).map(|x|x.kind)!=Some(Kind::Num)){return fail("indexed array shape mismatch");}
+    Ok(())
+}
 fn release(s:&mut State,roots:&[usize],drop:&[usize])->Res<()>{
     let ids:Vec<_>=s.heap.keys().copied().collect();
     let ix:BTreeMap<_,_>=ids.iter().enumerate().map(|(i,&id)|(id,i)).collect();
@@ -88,6 +95,15 @@ fn block(xs:&[Inst],s:&mut State,d:&mut Definitions,sigs:&Signatures,end:End<'_>
             Inst::ReadRef{object,field,value:v}=>{
                 value(s,*v)?;
                 if v.scalar().is_some()||s.heap.get(object).and_then(|h|h.get(field))!=Some(v){return fail("incorrect reference read");}
+            }
+            Inst::IndexLoad{object,len,index,fallback,dst}=>{
+                indexed(s,*object,*len,false)?;scalar(s,*index)?;scalar(s,*fallback)?;
+                if [index.kind,fallback.kind,dst.kind]!=[Kind::Num;3]{return fail("invalid index load kinds");}
+                define(s,d,*dst)?;
+            }
+            Inst::IndexStore{object,len,index,value}=>{
+                indexed(s,*object,*len,true)?;scalar(s,*index)?;scalar(s,*value)?;
+                if index.kind!=Kind::Num||value.kind!=Kind::Num{return fail("invalid index store kinds");}
             }
             Inst::Release{roots,drop}=>release(s,roots,drop)?,
             Inst::Call{dst,function,args}=>{

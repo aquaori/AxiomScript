@@ -50,6 +50,7 @@ jobs:
           node tests/invariants.mjs
           node tests/references.mjs
           node tests/aliases.mjs
+          node tests/indexed.mjs
           node src/axs.mjs build examples/loops.ts --target addon --out build/loops.node
           node src/axs.mjs build examples/loops.ts --entry cyclicLoop --out build/loop
           node src/axs.mjs build examples/loops.ts --target wasm --out build/loops.wasm

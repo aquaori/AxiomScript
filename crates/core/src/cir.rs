@@ -26,6 +26,8 @@ pub enum Inst {
     Alloc{object:Obj}, Store{object:Obj,field:String,value:Value},
     Load{object:Obj,field:String,dst:Scalar},
     ReadRef{object:Obj,field:String,value:Value},
+    IndexLoad{object:Obj,len:usize,index:Scalar,fallback:Scalar,dst:Scalar},
+    IndexStore{object:Obj,len:usize,index:Scalar,value:Scalar},
     Release{roots:Vec<Obj>,drop:Vec<Obj>},
     Call{dst:Scalar,function:String,args:Vec<Scalar>},
     If{cond:Scalar,yes:Vec<Inst>,no:Vec<Inst>},

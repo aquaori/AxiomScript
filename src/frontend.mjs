@@ -27,6 +27,8 @@ export function extractHIR(file) {
   };
   const name=n=>{if(ts.isIdentifier(n)||ts.isStringLiteral(n)){if(n.text.startsWith('$axs$'))fail(n,'reserved internal field');return n.text;}fail(n,'fixed field name required');};
   const index=n=>{if(!ts.isNumericLiteral(n)||!Number.isSafeInteger(Number(n.text))||Number(n.text)<0||Number(n.text)>4095)fail(n,'fixed array index must be an integer literal in 0..4095');return Number(n.text);};
+  const fixedIndex=n=>ts.isNumericLiteral(n)&&Number.isSafeInteger(Number(n.text))&&Number(n.text)>=0&&Number(n.text)<=4095;
+  const builtin=n=>checker.getSymbolAtLocation(n)?.declarations?.every(d=>program.isSourceFileDefaultLibrary(d.getSourceFile()));
   const primitive=n=>[ts.SyntaxKind.NumberKeyword,ts.SyntaxKind.BooleanKeyword].includes(n?.kind);
   for(const n of sf.statements) {
     if(ts.isInterfaceDeclaration(n)||ts.isTypeAliasDeclaration(n))continue;
@@ -41,6 +43,12 @@ export function extractHIR(file) {
     if(n.kind===ts.SyntaxKind.TrueKeyword||n.kind===ts.SyntaxKind.FalseKeyword)return {op:'bool',value:n.kind===ts.SyntaxKind.TrueKeyword};
     if(n.kind===ts.SyntaxKind.NullKeyword)return {op:'null'};
     if(ts.isIdentifier(n))return {op:'var',id:id(n)};
+    if(ts.isNewExpression(n)&&ts.isIdentifier(n.expression)&&n.expression.text==='Float64Array'&&builtin(n.expression)&&!n.typeArguments&&n.arguments?.length===1){
+      const arg=n.arguments[0];
+      if(fixedIndex(arg))return {op:'typed_array',items:[],length:Number(arg.text)};
+      if(ts.isArrayLiteralExpression(arg)&&arg.elements.length<=4096&&!arg.elements.some(e=>ts.isOmittedExpression(e)||ts.isSpreadElement(e)))return {op:'typed_array',items:arg.elements.map(expr),length:null};
+      fail(n,'Float64Array requires a fixed literal length or dense literal initializer');
+    }
     if(ts.isArrayLiteralExpression(n)){if(n.elements.length>4096||n.elements.some(e=>ts.isOmittedExpression(e)||ts.isSpreadElement(e)))fail(n,'only dense fixed arrays');return {op:'array',items:n.elements.map(expr)};}
     if(ts.isElementAccessExpression(n)&&!n.questionDotToken)return {op:'get_index',object:expr(n.expression),index:index(n.argumentExpression)};
     if(ts.isObjectLiteralExpression(n)){
@@ -55,6 +63,11 @@ export function extractHIR(file) {
       return {op:'unary',operator:n.operator===ts.SyntaxKind.MinusToken?'-':'!',value:expr(n.operand)};
     if(ts.isBinaryExpression(n)){
       const op=n.operatorToken.getText(sf);
+      if(op==='??'){
+        let left=n.left;while(ts.isParenthesizedExpression(left))left=left.expression;
+        if(!ts.isElementAccessExpression(left)||left.questionDotToken)fail(n,'nullish fallback currently requires a local indexed numeric array');
+        return {op:'index_or',object:expr(left.expression),index:expr(left.argumentExpression),fallback:expr(n.right)};
+      }
       if(op==='**'&&(!ts.isNumericLiteral(n.right)||Number(n.right.text)!==2))fail(n,'only exponent 2 supported');
       if(!['+','-','*','/','<','>','<=','>=','===','!==','&&','||','**'].includes(op))fail(n,'unsupported expression operator '+op);
       return {op:'binary',operator:op,left:expr(n.left),right:expr(n.right)};
@@ -84,7 +97,11 @@ export function extractHIR(file) {
       const op=n.operatorToken.getText(sf);
       if(op==='='){
         if(ts.isIdentifier(n.left))return node(n,{op:'assign',id:id(n.left),value:expr(n.right)});
-        if(ts.isElementAccessExpression(n.left)&&!n.left.questionDotToken)return node(n,{op:'set_index',object:expr(n.left.expression),index:index(n.left.argumentExpression),value:expr(n.right)});
+        if(ts.isElementAccessExpression(n.left)&&!n.left.questionDotToken){
+          const a=n.left.argumentExpression;
+          if(fixedIndex(a))return node(n,{op:'set_index',object:expr(n.left.expression),index:index(a),value:expr(n.right)});
+          return node(n,{op:'set_dynamic_index',object:expr(n.left.expression),index:expr(a),value:expr(n.right)});
+        }
         if(ts.isPropertyAccessExpression(n.left)&&!n.left.questionDotToken)return node(n,{op:'set',object:expr(n.left.expression),field:name(n.left.name),value:expr(n.right)});
         fail(n,'unsupported assignment target');
       }

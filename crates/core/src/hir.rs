@@ -17,7 +17,7 @@ pub struct Field {pub name:String,pub value:Expr}
 #[serde(tag="op",rename_all="snake_case")]
 pub enum Expr {
     Num{bits:String}, Bool{value:bool}, Null, Var{id:u32},
-    Object{fields:Vec<Field>}, Array{items:Vec<Expr>}, Get{object:Box<Expr>,field:String}, GetIndex{object:Box<Expr>,index:u32},
+    Object{fields:Vec<Field>}, Array{items:Vec<Expr>}, TypedArray{items:Vec<Expr>,length:Option<u32>}, IndexOr{object:Box<Expr>,index:Box<Expr>,fallback:Box<Expr>}, Get{object:Box<Expr>,field:String}, GetIndex{object:Box<Expr>,index:u32},
     Unary{operator:String,value:Box<Expr>},
     Binary{operator:String,left:Box<Expr>,right:Box<Expr>},
     Call{function:String,args:Vec<Expr>},
@@ -28,7 +28,7 @@ pub struct Stmt {pub span:String,#[serde(flatten)]pub node:Statement}
 #[serde(tag="op",rename_all="snake_case")]
 pub enum Statement {
     Let{id:u32,mutable:bool,value:Expr}, Assign{id:u32,value:Expr},
-    Set{object:Expr,field:String,value:Expr}, SetIndex{object:Expr,index:u32,value:Expr},
+    Set{object:Expr,field:String,value:Expr}, SetIndex{object:Expr,index:u32,value:Expr}, SetDynamicIndex{object:Expr,index:Expr,value:Expr},
     If{cond:Expr,yes:Vec<Stmt>,no:Vec<Stmt>},
     While{cond:Expr,body:Vec<Stmt>},
     Block{body:Vec<Stmt>}, Return{value:Expr}, Eval{value:Expr},

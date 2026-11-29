@@ -36,6 +36,26 @@ impl<'a> Emitter<'a>{
         let index=if self.target==Target::Wasm{"i32"}else{"i64"};
         self.line(format!("%t{t} = getelementptr i8, ptr {base}, {index} {offset}"));format!("%t{t}")
     }
+    fn safe_index(&mut self,index:Scalar,len:usize)->(usize,usize){
+        let i=index.reg;let lo=self.fresh();let hi=self.fresh();let range=self.fresh();let safe=self.fresh();
+        let int=self.fresh();let back=self.fresh();let exact=self.fresh();let valid=self.fresh();
+        self.line(format!("%t{lo} = fcmp oge double %r{i}, 0.000000e+00"));
+        self.line(format!("%t{hi} = fcmp olt double %r{i}, 0x{:016X}",(len as f64).to_bits()));
+        self.line(format!("%t{range} = and i1 %t{lo}, %t{hi}"));
+        self.line(format!("%t{safe} = select i1 %t{range}, double %r{i}, double 0.000000e+00"));
+        self.line(format!("%t{int} = fptoui double %t{safe} to i32"));
+        self.line(format!("%t{back} = uitofp i32 %t{int} to double"));
+        self.line(format!("%t{exact} = fcmp oeq double %t{back}, %r{i}"));
+        self.line(format!("%t{valid} = and i1 %t{range}, %t{exact}"));
+        (int,valid)
+    }
+    fn index_ptr(&mut self,object:usize,i:usize)->String{
+        let base=match self.plan.unwrap().objects[&object].place{
+            Place::Stack{region}=>format!("%region{region}"),Place::Heap=>format!("%o{object}"),_=>unreachable!()
+        };
+        let t=self.fresh();
+        self.line(format!("%t{t} = getelementptr double, ptr {base}, i32 %t{i}"));format!("%t{t}")
+    }
     fn to_abi(&mut self,v:Scalar)->String{
         if v.kind==Kind::Num{format!("double %r{}",v.reg)}else{
             let t=self.fresh();self.line(format!("%t{t} = zext i1 %r{} to i32",v.reg));format!("i32 %t{t}")
@@ -84,6 +104,41 @@ impl<'a> Emitter<'a>{
             },
             Inst::Load{object,field,dst}=>{
                 let p=self.ptr(*object,field,dst.kind);self.line(format!("%r{} = load {}, ptr {p}, align {}",dst.reg,ty(dst.kind),alignment(dst.kind)));
+            }
+            Inst::IndexLoad{object,len,index,fallback,dst}=>{
+                let r=dst.reg;let default=fallback.reg;
+                if *len==0{self.line(format!("%r{r} = select i1 true, double %r{default}, double %r{default}"));continue;}
+                if self.plan.unwrap().objects[object].place==Place::Scalar{
+                    let mut previous=format!("%r{default}");
+                    for i in 0..*len{
+                        let p=self.ptr(*object,&format!("$axs${i}"),Kind::Num);let val=self.fresh();let cond=self.fresh();let sel=self.fresh();
+                        self.line(format!("%t{val} = load double, ptr {p}, align 8"));
+                        self.line(format!("%t{cond} = fcmp oeq double %r{}, 0x{:016X}",index.reg,(i as f64).to_bits()));
+                        let name=if i+1==*len{format!("%r{r}")}else{format!("%t{sel}")};
+                        self.line(format!("{name} = select i1 %t{cond}, double %t{val}, double {previous}"));previous=name;
+                    }
+                }else{
+                    let (i,valid)=self.safe_index(*index,*len);let p=self.index_ptr(*object,i);let val=self.fresh();
+                    self.line(format!("%t{val} = load double, ptr {p}, align 8"));
+                    self.line(format!("%r{r} = select i1 %t{valid}, double %t{val}, double %r{default}"));
+                }
+            }
+            Inst::IndexStore{object,len,index,value}=>{
+                if *len==0{continue;}
+                if self.plan.unwrap().objects[object].place==Place::Scalar{
+                    for i in 0..*len{
+                        let p=self.ptr(*object,&format!("$axs${i}"),Kind::Num);let old=self.fresh();let cond=self.fresh();let sel=self.fresh();
+                        self.line(format!("%t{old} = load double, ptr {p}, align 8"));
+                        self.line(format!("%t{cond} = fcmp oeq double %r{}, 0x{:016X}",index.reg,(i as f64).to_bits()));
+                        self.line(format!("%t{sel} = select i1 %t{cond}, double %r{}, double %t{old}",value.reg));
+                        self.line(format!("store double %t{sel}, ptr {p}, align 8"));
+                    }
+                }else{
+                    let (i,valid)=self.safe_index(*index,*len);let p=self.index_ptr(*object,i);let id=self.fresh();
+                    self.line(format!("br i1 %t{valid}, label %idx_store{id}, label %idx_end{id}"));self.label(&format!("idx_store{id}"));
+                    self.line(format!("store double %r{}, ptr {p}, align 8",value.reg));
+                    self.line(format!("br label %idx_end{id}"));self.label(&format!("idx_end{id}"));
+                }
             }
             Inst::ReadRef{..}=>{}, // reference identity and topology are static
             Inst::Release{drop,..}=>for id in drop{if self.plan.unwrap().objects[id].place==Place::Heap{self.line(format!("call void @free(ptr %o{id})"));}},

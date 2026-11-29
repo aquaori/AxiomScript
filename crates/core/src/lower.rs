@@ -33,7 +33,8 @@ fn collect_expr(e:&Expr,s:&mut BTreeSet<u32>){
     match e{
         Expr::Var{id}=>{s.insert(*id);}
         Expr::Object{fields}=>for f in fields{collect_expr(&f.value,s)},
-        Expr::Array{items}=>for e in items{collect_expr(e,s)},
+        Expr::Array{items}|Expr::TypedArray{items,..}=>for e in items{collect_expr(e,s)},
+        Expr::IndexOr{object,index,fallback}=>{collect_expr(object,s);collect_expr(index,s);collect_expr(fallback,s);}
         Expr::GetIndex{object,..}=>collect_expr(object,s),
         Expr::Get{object,..}=>collect_expr(object,s),
         Expr::Unary{value,..}=>collect_expr(value,s),
@@ -55,6 +56,7 @@ fn collect_stmts(stmts:&[Stmt],s:&mut BTreeSet<u32>){
         Statement::Let{value,..}|Statement::Return{value}|Statement::Eval{value}=>collect_expr(value,s),
         Statement::Assign{id,value}=>{s.insert(*id);collect_expr(value,s);}
         Statement::Set{object,value,..}|Statement::SetIndex{object,value,..}=>{collect_expr(object,s);collect_expr(value,s);}
+        Statement::SetDynamicIndex{object,index,value}=>{collect_expr(object,s);collect_expr(index,s);collect_expr(value,s);}
         Statement::If{cond,yes,no}=>{collect_expr(cond,s);collect_stmts(yes,s);collect_stmts(no,s);}
         Statement::While{cond,body}=>{collect_expr(cond,s);collect_stmts(body,s);}
         Statement::Block{body}=>collect_stmts(body,s),
@@ -81,6 +83,21 @@ impl Lower<'_>{
             Value::Choice{reg,..}=>Ok(Scalar{reg,kind:Kind::Num}),
             _=>err("non-null reference required"),
         }
+    }
+    fn array_info(&self,s:&State,object:usize,typed:bool)->Res<usize>{
+        let f=s.heap.get(&object).ok_or("dead array")?;
+        if !f.contains_key("$axs$array")||typed&&!f.contains_key("$axs$typed64"){return err("numeric dense array required; dynamic writes require Float64Array");}
+        let len=f.keys().filter(|k|k.starts_with("$axs$")&&k[5..].parse::<usize>().is_ok()).count();
+        if len>4096||(0..len).any(|i|f.get(&format!("$axs${i}")).and_then(|v|v.scalar()).map(|x|x.kind)!=Some(Kind::Num)){return err("indexed array must be dense and numeric");}
+        Ok(len)
+    }
+    fn dynamic_set(&mut self,object:&Expr,index:&Expr,value:&Expr,s:&mut State,out:&mut Vec<Inst>)->Res<()>{
+        let Value::Ref{object}=self.expr(object,s,out)? else{return err("dynamic write requires known array identity");};
+        let index=scalar(self.expr(index,s,out)?)?;
+        let value=scalar(self.expr(value,s,out)?)?;
+        if index.kind!=Kind::Num||value.kind!=Kind::Num{return err("Float64Array write requires number");}
+        let len=self.array_info(s,object,true)?;
+        out.push(Inst::IndexStore{object,len,index,value});Ok(())
     }
     fn get_field(&mut self,v:Value,field:&str,s:&State,out:&mut Vec<Inst>)->Res<Value>{
         if let Value::Ref{object}=v{
@@ -149,6 +166,24 @@ impl Lower<'_>{
                     out.push(Inst::Store{object,field,value});
                 }
                 Ok(Value::Ref{object})
+            }
+            Expr::TypedArray{items,length}=>{
+                let zero=Expr::Num{bits:"0000000000000000".into()};
+                let actual=if let Some(n)=length{if *n>4096||!items.is_empty(){return err("invalid fixed typed array length");}vec![zero;*n as usize]}else{items.clone()};
+                let v=self.expr(&Expr::Array{items:actual},s,out)?;
+                let Value::Ref{object}=v else{return err("invalid typed array");};
+                self.array_info(s,object,false)?;
+                s.heap.get_mut(&object).unwrap().insert("$axs$typed64".into(),Value::Null);
+                out.push(Inst::Store{object,field:"$axs$typed64".into(),value:Value::Null});Ok(v)
+            }
+            Expr::IndexOr{object,index,fallback}=>{
+                let Value::Ref{object}=self.expr(object,s,out)? else{return err("indexed read requires known array identity");};
+                let index=scalar(self.expr(index,s,out)?)?;
+                if !pure(fallback,s){return err("index fallback must be total and side-effect-free");}
+                let fallback=scalar(self.expr(fallback,s,out)?)?;
+                if index.kind!=Kind::Num||fallback.kind!=Kind::Num{return err("numeric index and fallback required");}
+                let len=self.array_info(s,object,false)?;
+                let dst=self.new_reg(Kind::Num);out.push(Inst::IndexLoad{object,len,index,fallback,dst});Ok(Value::from_scalar(dst))
             }
             Expr::GetIndex{object,index}=>{
                 self.expr(&Expr::Get{object:object.clone(),field:format!("$axs${index}")},s,out)
@@ -244,6 +279,7 @@ impl Lower<'_>{
             }
             Statement::Set{object,field,value}=>self.set_field(object,field,value,s,out)?,
             Statement::SetIndex{object,index,value}=>self.set_field(object,&format!("$axs${index}"),value,s,out)?,
+            Statement::SetDynamicIndex{object,index,value}=>self.dynamic_set(object,index,value,s,out)?,
             Statement::Eval{value}=>{self.expr(value,s,out)?;}
             Statement::Return{value} if i+1==body.len()=>return self.expr(value,s,out),
             _=>return err("reference helper requires straight-line body with final return"),
@@ -259,6 +295,7 @@ impl Lower<'_>{
             if field=="length"&&f.contains_key("$axs$array"){return err("fixed array length mutation unsupported");}
         }
         let v=self.expr(value,s,out)?;
+        if field.starts_with("$axs$")&&ids.iter().any(|id|s.heap[id].contains_key("$axs$typed64"))&&v.scalar().map(|x|x.kind)!=Some(Kind::Num){return err("Float64Array write requires number");}
         if matches!(v,Value::Choice{..}){return err("guarded reference fields are unsupported");}
         if let Value::Ref{object}=target{
             s.heap.get_mut(&object).unwrap().insert(field.to_owned(),v);
@@ -426,6 +463,7 @@ impl Lower<'_>{
             }
             Statement::Set{object,field,value}=>self.set_field(object,field,value,s,out)?,
             Statement::SetIndex{object,index,value}=>self.set_field(object,&format!("$axs${index}"),value,s,out)?,
+            Statement::SetDynamicIndex{object,index,value}=>self.dynamic_set(object,index,value,s,out)?,
             Statement::Eval{value}=>{self.expr(value,s,out)?;}
             Statement::Return{value}=>{
                 let End::Return(k)=end else{return err("return from loop requires future control-flow support");};

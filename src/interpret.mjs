@@ -27,6 +27,8 @@ export function interpret(module,name,args,{fuel=1000000,depthLimit=128}={}){
         case 'alloc':if(heap.has(x.object))throw Error('double allocation');heap.set(x.object,new Map());allocations++;live++;peak=Math.max(peak,live);break;
         case 'store':get(heap,x.object).set(x.field,val(x.value));break;
         case 'load':regs.set(x.dst.reg,get(get(heap,x.object),x.field));break;
+        case 'index_load':{const i=scalar(x.index),f=get(heap,x.object);regs.set(x.dst.reg,Number.isInteger(i)&&i>=0&&i<x.len?get(f,'$axs$'+i):scalar(x.fallback));break;}
+        case 'index_store':{const i=scalar(x.index);if(Number.isInteger(i)&&i>=0&&i<x.len)get(heap,x.object).set('$axs$'+i,scalar(x.value));break;}
         case 'read_ref':if(get(get(heap,x.object),x.field)!==val(x.value))throw Error('reference identity mismatch');break;
         case 'release':{
           const dropped=new Set(x.drop.map(id=>get(heap,id)));

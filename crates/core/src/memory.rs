@@ -29,7 +29,7 @@ pub struct FunctionPlan{
 #[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
 pub struct ModulePlan{pub version:u32,pub mode:Mode,pub frame_budget:usize,pub functions:Vec<FunctionPlan>}
 #[derive(Default)]
-struct Facts{fields:BTreeMap<usize,BTreeSet<(String,Kind)>>,conflicts:BTreeSet<(usize,usize)>}
+struct Facts{fields:BTreeMap<usize,BTreeSet<(String,Kind)>>,conflicts:BTreeSet<(usize,usize)>,indexed:BTreeMap<usize,usize>}
 fn pair(a:usize,b:usize)->(usize,usize){(a.min(b),a.max(b))}
 fn scan(xs:&[Inst],live:&mut BTreeSet<usize>,f:&mut Facts){
     for x in xs{match x{
@@ -40,6 +40,7 @@ fn scan(xs:&[Inst],live:&mut BTreeSet<usize>,f:&mut Facts){
         }
         Inst::Store{object,field,value}=>if let Some(v)=value.scalar(){f.fields.entry(*object).or_default().insert((field.clone(),v.kind));},
         Inst::Load{object,field,dst}=>{f.fields.entry(*object).or_default().insert((field.clone(),dst.kind));}
+        Inst::IndexLoad{object,len,..}|Inst::IndexStore{object,len,..}=>{let n=f.indexed.entry(*object).or_default();*n=(*n).max(*len);}
         Inst::Release{drop,..}=>for id in drop{live.remove(id);},
         Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{scan(yes,&mut live.clone(),f);scan(no,&mut live.clone(),f);}
         Inst::Loop{header,body,..}=>{scan(header,&mut live.clone(),f);scan(body,&mut live.clone(),f);}
@@ -51,7 +52,12 @@ pub fn width(k:Kind)->usize{if k==Kind::Num{8}else{1}}
 fn align(x:usize,a:usize)->usize{(x+a-1)/a*a}
 fn layout(fields:&BTreeSet<(String,Kind)>)->Object{
     let mut sorted:Vec<_>=fields.iter().cloned().collect();
-    sorted.sort_by(|a,b|width(b.1).cmp(&width(a.1)).then_with(||a.cmp(b)));
+    // Dense numeric elements precede metadata and follow numeric index order.
+    fn key(x:&(String,Kind))->(usize,usize,usize,&str,Kind){
+        let index=x.0.strip_prefix("$axs$").and_then(|s|s.parse::<usize>().ok());
+        (8-width(x.1),usize::from(index.is_none()),index.unwrap_or(0),&x.0,x.1)
+    }
+    sorted.sort_by(|a,b|key(a).cmp(&key(b)));
     let mut end=0;let mut fs=Vec::new();
     for (name,kind) in sorted{let offset=align(end,width(kind));fs.push(Field{name,kind,offset});end=offset+width(kind);}
     Object{fields:fs,bytes:align(end,8),place:Place::Elided}
@@ -189,6 +195,13 @@ pub fn verify(m:&Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan
             }
             ranges.sort();if ranges.windows(2).any(|w|w[0].1>w[1].0){return Err("overlapping layout fields".into());}
             if (o.place==Place::Elided)!=o.fields.is_empty()||o.fields.is_empty()&&o.bytes!=0{return Err("invalid elided object".into());}
+            if let Some(&len)=fact.indexed.get(&id){
+                if !matches!(o.place,Place::Scalar){
+                    for i in 0..len{
+                        if !o.fields.iter().any(|f|f.name==format!("$axs${i}")&&f.kind==Kind::Num&&f.offset==i*8){return Err("indexed elements must be contiguous".into());}
+                    }
+                }
+            }
             if o.place==Place::Heap&&target==Target::Wasm{return Err("wasm cannot use heap plan".into());}
             if o.place!=Place::Elided&&match mode{Mode::Scalar=>o.place!=Place::Scalar,Mode::Heap=>o.place!=Place::Heap,Mode::Auto|Mode::Stack=>false}{return Err("placement violates memory mode".into());}
         }
