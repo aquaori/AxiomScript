@@ -15,7 +15,7 @@ struct Carry{slots:Vec<(u32,Slot,Kind)>,refs:BTreeMap<u32,Value>,ref_slots:BTree
 enum End {Return(Kind),Loop(Carry),Join(Carry),Inline(BTreeSet<u32>)}
 struct Lower<'a> {
     cache: &'a mut crate::pac::Cache, query_scope:String, query_index:usize,
-    inline:BTreeMap<String,hir::InlineFunction>, active:BTreeSet<String>, choices:Vec<BTreeSet<usize>>, effects:BTreeMap<String,crate::effects::Effect>,
+    inline:BTreeMap<String,hir::InlineFunction>, active:BTreeSet<String>, choices:Vec<BTreeSet<usize>>, effects:BTreeMap<String,crate::effects::Effect>,reuse:crate::reuse::Candidates,
     signatures:BTreeMap<String,(Vec<Kind>,Kind)>, reg:usize,obj:usize,slot:usize,branches:usize,budget:usize,
 }
 fn scalar(v:Value)->Res<Scalar>{v.scalar().ok_or_else(||"scalar value required".into())}
@@ -383,8 +383,9 @@ impl Lower<'_>{
                     }
                     let saved=std::mem::replace(&mut s.vars,vars);
                     self.active.insert(function.clone());
+                    let previous_reuse=std::mem::replace(&mut self.reuse,crate::reuse::analyze(&f.body));
                     let result=self.inline_body(&f.body,s,out);
-                    self.active.remove(function);s.vars=saved;
+                    self.reuse=previous_reuse;self.active.remove(function);s.vars=saved;
                     return result;
                 }
                 let (params,ret)=self.signatures.get(function).cloned().ok_or("unsupported call target")?;
@@ -521,7 +522,7 @@ impl Lower<'_>{
             if !changed{stable=true;break;}
         }
         if !stable{return err("loop alias fixed point budget exceeded");}
-        env.retain(|id,ids|assigned.contains(id)&&!ids.is_empty()&&s.vars.get(id).is_some_and(|b|self.candidates(b.value).is_ok()));
+        env.retain(|id,ids|!self.reuse.contains_key(id)&&assigned.contains(id)&&!ids.is_empty()&&s.vars.get(id).is_some_and(|b|self.candidates(b.value).is_ok()));
         Ok(env)
     }
     fn carry(&mut self,s:&State,out:&mut Vec<Inst>)->Carry{
@@ -698,7 +699,22 @@ impl Lower<'_>{
             }
             Statement::Assign{id,value}=>{
                 if !s.vars.get(id).is_some_and(|b|b.mutable){return err("assignment to unknown or immutable local");}
-                let v=self.expr(value,s,out)?;s.vars.get_mut(id).unwrap().value=v;
+                if self.reuse.contains_key(id){
+                    let Value::Ref{object}=s.vars[id].value else{return err("identity-erased record must have static identity");};
+                    let Expr::Object{fields}=value else{return err("invalid identity-erased assignment");};
+                    let old=s.heap.get(&object).ok_or("dead reused record")?;
+                    if old.len()!=fields.len()||old.values().any(|v|v.scalar().is_none()){return err("identity erasure requires scalar record shape");}
+                    let mut vals=Vec::new();
+                    // Evaluate all initializer expressions before touching the old record.
+                    for f in fields{
+                        let v=self.expr(&f.value,s,out)?;
+                        if v.scalar().is_none()||s.heap[&object].get(&f.name).and_then(|v|v.scalar()).map(|x|x.kind)!=v.scalar().map(|x|x.kind){return err("identity-erased field kind changed");}
+                        vals.push((f.name.clone(),v));
+                    }
+                    for (field,value) in vals{s.heap.get_mut(&object).unwrap().insert(field.clone(),value);out.push(Inst::Store{object,field,value});}
+                }else{
+                    let v=self.expr(value,s,out)?;s.vars.get_mut(id).unwrap().value=v;
+                }
             }
             Statement::Set{object,field,value}=>self.set_field(object,field,value,s,out)?,
             Statement::SetIndex{object,index,value}=>self.set_field(object,&format!("$axs${index}"),value,s,out)?,
@@ -732,10 +748,10 @@ pub fn lower_with_cache(m:&hir::Module,budget:usize,cache:&mut crate::pac::Cache
     }
     let mut inline=BTreeMap::new();
     for f in &m.inline_functions{if !valid_name(&f.name)||signatures.contains_key(&f.name)||inline.insert(f.name.clone(),f.clone()).is_some(){return err("invalid inline helper name");}}
-    let mut l=Lower{cache,query_scope:String::new(),query_index:0,inline,active:BTreeSet::new(),choices:Vec::new(),effects:crate::effects::summarize(m)?,signatures,reg:0,obj:0,slot:0,branches:0,budget};
+    let mut l=Lower{cache,query_scope:String::new(),query_index:0,inline,active:BTreeSet::new(),choices:Vec::new(),effects:crate::effects::summarize(m)?,reuse:BTreeMap::new(),signatures,reg:0,obj:0,slot:0,branches:0,budget};
     let mut functions=Vec::new();
     for f in &m.functions{
-        l.branches=1;l.query_scope=f.name.clone();l.query_index=0;
+        l.branches=1;l.query_scope=f.name.clone();l.query_index=0;l.reuse=crate::reuse::analyze(&f.body);
         let mut s=State::default();let mut params=Vec::new();
         for p in &f.params{
             let v=l.new_reg(p.kind);
