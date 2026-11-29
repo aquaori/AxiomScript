@@ -162,3 +162,42 @@ theorem index_byte_bound (i n : Nat) (h : i < n) :
   simpa [Nat.mul_succ] using p
 
 end AXSModel
+
+
+/- A conservative union of finite reference domains cannot lose concrete reachability. -/
+theorem reach_mono
+    {r₁ r₂ : V → Prop} {e₁ e₂ : V → V → Prop}
+    (roots : ∀ v, r₁ v → r₂ v)
+    (edges : ∀ a b, e₁ a b → e₂ a b)
+    {v : V} (h : Reach r₁ e₁ v) : Reach r₂ e₂ v := by
+  induction h with
+  | root h => exact Reach.root (roots _ h)
+  | step _ h ih => exact Reach.step ih (edges _ _ h)
+
+theorem may_edge_cut_sound
+    {r₁ r₂ : V → Prop} {e₁ e₂ : V → V → Prop}
+    {keep drop : V → Prop}
+    (roots : ∀ v, r₁ v → r₂ v)
+    (edges : ∀ a b, e₁ a b → e₂ a b)
+    (roots_kept : ∀ v, r₂ v → keep v)
+    (closed : ∀ a b, keep a → e₂ a b → keep b)
+    (disjoint : ∀ v, keep v → ¬ drop v)
+    {v : V} (h : Reach r₁ e₁ v) : ¬ drop v :=
+  cut_sound roots_kept closed disjoint (reach_mono roots edges h)
+
+theorem tag_dispatch_exact {A : Type} (tag : V → Nat)
+    (inj : ∀ a b, tag a = tag b → a = b)
+    (field : V → A) (a b : V) (fallback : A) :
+    (if tag a = tag b then field b else fallback) =
+    (if tag a = tag b then field a else fallback) := by
+  by_cases h : tag a = tag b
+  · have eq := inj a b h
+    subst b
+    simp
+  · simp [h]
+
+theorem nonnull_guard (r : Option V) (h : r ≠ none) :
+    ∃ v, r = some v := by
+  cases r with
+  | none => exact False.elim (h rfl)
+  | some v => exact ⟨v, rfl⟩
