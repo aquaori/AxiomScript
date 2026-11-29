@@ -50,11 +50,30 @@ impl<'a> Emitter<'a>{
                 else{self.line(format!("%r{} = xor i1 %r{}, true",dst.reg,value.reg));}
             }
             Inst::Binary{dst,operator,left,right}=>{
+                if matches!(operator.as_str(),"min"|"max"){
+                    // JS Math.min/max propagate NaN and distinguish signed zero.
+                    // For equal numeric operands, OR selects -0 for min and AND +0 for max.
+                    let a=left.reg;let b=right.reg;
+                    let unordered=self.fresh();let equal=self.fresh();let cmp=self.fresh();
+                    let ai=self.fresh();let bi=self.fresh();let tie=self.fresh();let tied=self.fresh();
+                    let ordered=self.fresh();let merged=self.fresh();
+                    self.line(format!("%t{unordered} = fcmp uno double %r{a}, %r{b}"));
+                    self.line(format!("%t{equal} = fcmp oeq double %r{a}, %r{b}"));
+                    self.line(format!("%t{cmp} = fcmp {} double %r{a}, %r{b}",if operator=="min"{"olt"}else{"ogt"}));
+                    self.line(format!("%t{ai} = bitcast double %r{a} to i64"));
+                    self.line(format!("%t{bi} = bitcast double %r{b} to i64"));
+                    self.line(format!("%t{tie} = {} i64 %t{ai}, %t{bi}",if operator=="min"{"or"}else{"and"}));
+                    self.line(format!("%t{tied} = bitcast i64 %t{tie} to double"));
+                    self.line(format!("%t{ordered} = select i1 %t{cmp}, double %r{a}, double %r{b}"));
+                    self.line(format!("%t{merged} = select i1 %t{equal}, double %t{tied}, double %t{ordered}"));
+                    self.line(format!("%r{} = select i1 %t{unordered}, double 0x7FF8000000000000, double %t{merged}",dst.reg));
+                    continue;
+                }
                 let op=match (operator.as_str(),left.kind){
                     ("+",_)=>"fadd",("-",_)=>"fsub",("*",_)=>"fmul",("/",_)=>"fdiv",
                     ("<",_)=>"fcmp olt",(">",_)=>"fcmp ogt",("<=",_)=>"fcmp ole",(">=",_)=>"fcmp oge",
                     ("===",Kind::Num)=>"fcmp oeq",("!==",Kind::Num)=>"fcmp une",
-                    ("===",Kind::Bool)=>"icmp eq",("!==",Kind::Bool)=>"icmp ne",_=>unreachable!(),
+                    ("&&",Kind::Bool)=>"and",("||",Kind::Bool)=>"or",("===",Kind::Bool)=>"icmp eq",("!==",Kind::Bool)=>"icmp ne",_=>unreachable!(),
                 };
                 self.line(format!("%r{} = {op} {} %r{}, %r{}",dst.reg,ty(left.kind),left.reg,right.reg));
             }

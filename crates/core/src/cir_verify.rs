@@ -61,7 +61,8 @@ fn block(xs:&[Inst],s:&mut State,d:&mut Definitions,sigs:&Signatures,end:End)->R
                 scalar(s,*left)?;scalar(s,*right)?;
                 if left.kind!=right.kind{return fail("binary operand mismatch");}
                 let k=match (operator.as_str(),left.kind){
-                    ("+"|"-"|"*"|"/",Kind::Num)=>Kind::Num,
+                    ("+"|"-"|"*"|"/"|"min"|"max",Kind::Num)=>Kind::Num,
+                    ("&&"|"||",Kind::Bool)=>Kind::Bool,
                     ("<"|">"|"<="|">=",Kind::Num)|("==="|"!==",_)=>Kind::Bool,
                     _=>return fail("invalid binary instruction"),
                 };

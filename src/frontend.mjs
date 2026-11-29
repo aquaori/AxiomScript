@@ -51,8 +51,14 @@ export function extractHIR(file) {
       return {op:'unary',operator:n.operator===ts.SyntaxKind.MinusToken?'-':'!',value:expr(n.operand)};
     if(ts.isBinaryExpression(n)){
       const op=n.operatorToken.getText(sf);
-      if(!['+','-','*','/','<','>','<=','>=','===','!=='].includes(op))fail(n,'unsupported expression operator '+op);
+      if(op==='**'&&(!ts.isNumericLiteral(n.right)||Number(n.right.text)!==2))fail(n,'only exponent 2 supported');
+      if(!['+','-','*','/','<','>','<=','>=','===','!==','&&','||','**'].includes(op))fail(n,'unsupported expression operator '+op);
       return {op:'binary',operator:op,left:expr(n.left),right:expr(n.right)};
+    }
+    if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)&&n.expression.expression.text==='Math'&&['min','max'].includes(n.expression.name.text)&&n.arguments.length===2&&!n.questionDotToken&&!n.expression.questionDotToken&&!n.typeArguments){
+      const sym=checker.getSymbolAtLocation(n.expression.expression);
+      if(!sym?.declarations?.every(d=>program.isSourceFileDefaultLibrary(d.getSourceFile())))fail(n,'Math must resolve to the standard library');
+      return {op:'binary',operator:n.expression.name.text,left:expr(n.arguments[0]),right:expr(n.arguments[1])};
     }
     if(ts.isCallExpression(n)&&ts.isIdentifier(n.expression)&&!n.questionDotToken&&!n.typeArguments){
       const f=funcs.get(checker.getSymbolAtLocation(n.expression));

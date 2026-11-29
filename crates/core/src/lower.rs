@@ -15,6 +15,17 @@ struct Lower<'a> {
 }
 fn scalar(v:Value)->Res<Scalar>{v.scalar().ok_or_else(||"scalar value required".into())}
 fn err<T>(s:&str)->Res<T>{Err(s.to_owned())}
+// Eager boolean lowering is legal only for total, side-effect-free expressions
+// over primitive locals. Calls, allocation and property access are excluded.
+fn pure(e:&Expr,s:&State)->bool{
+    match e{
+        Expr::Num{..}|Expr::Bool{..}|Expr::Null=>true,
+        Expr::Var{id}=>s.vars.get(id).is_some_and(|b|b.value.scalar().is_some()||matches!(b.value,Value::Null)),
+        Expr::Unary{value,..}=>pure(value,s),
+        Expr::Binary{left,right,..}=>pure(left,s)&&pure(right,s),
+        _=>false,
+    }
+}
 fn collect_expr(e:&Expr,s:&mut BTreeSet<u32>){
     match e{
         Expr::Var{id}=>{s.insert(*id);}
@@ -85,8 +96,17 @@ impl Lower<'_>{
                 if let Value::Bool{constant:Some(b),..}=v{Ok(Value::Bool{reg:dst.reg,constant:Some(!b)})}else{Ok(Value::from_scalar(dst))}
             }
             Expr::Binary{operator,left,right}=>{
-                let a=self.expr(left,s,out)?;let b=self.expr(right,s,out)?;
                 let op=operator.as_str();
+                if matches!(op,"&&"|"||")&&!pure(right,s){return err("short-circuit RHS must be total and side-effect-free in this subset");}
+                if op=="**"{
+                    if !matches!(right.as_ref(),Expr::Num{bits} if bits=="4000000000000000"){return err("only exponent 2 supported");}
+                    let a=scalar(self.expr(left,s,out)?)?;
+                    if a.kind!=Kind::Num{return err("square requires number");}
+                    let dst=self.new_reg(Kind::Num);
+                    out.push(Inst::Binary{dst,operator:"*".into(),left:a,right:a});
+                    return Ok(Value::from_scalar(dst));
+                }
+                let a=self.expr(left,s,out)?;let b=self.expr(right,s,out)?;
                 if op=="==="||op=="!=="{
                     match (a.scalar(),b.scalar()){
                         (Some(x),Some(y)) if x.kind==y.kind=>{},
@@ -99,7 +119,8 @@ impl Lower<'_>{
                 let a=scalar(a)?;let b=scalar(b)?;
                 if a.kind!=b.kind{return err("binary type mismatch");}
                 let k=match (op,a.kind){
-                    ("+"|"-"|"*"|"/",Kind::Num)=>Kind::Num,
+                    ("+"|"-"|"*"|"/"|"min"|"max",Kind::Num)=>Kind::Num,
+                    ("&&"|"||",Kind::Bool)=>Kind::Bool,
                     ("<"|">"|"<="|">=",Kind::Num)=>Kind::Bool,
                     ("==="|"!==",_)=>Kind::Bool,
                     _=>return err("unsupported binary operation"),
