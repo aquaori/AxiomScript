@@ -1,0 +1,15 @@
+{
+  "state_pairs": 262144,
+  "world_object_slots": 1572864,
+  "exact_dead_slots": 393216,
+  "union_dead_slots": 54528,
+  "guarded_dead_slots": 393216,
+  "extra_unconditional_pair_object_slots": 21888,
+  "pairs_with_unconditional_gain": 18048,
+  "unsafe_guarded_frees": 0,
+  "mincut_queries": 384,
+  "all_absent_edge_facts": 2232,
+  "minimum_cut_edge_facts": 1200,
+  "individual_graph_states": 512,
+  "reachable_object_claims_rejected_for_all_candidate_sets": 1152
+}
