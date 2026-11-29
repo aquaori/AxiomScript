@@ -14,7 +14,7 @@ try{
    assert(Object.is(interpret(r.cir,name,args).value,exp),name+' interpreter');
    assert(Object.is(instance.exports[name](...args),typeof exp==='boolean'?Number(exp):exp),name+' wasm');count++;
  }
- for(const code of ['function g(x:number):boolean{return g(x);} export function f(x:number):boolean{return x===0 && g(x);}','export function f(x:number):number{return x**3;}']){
+ for(const code of ['export function f(x:number):number{return x**3;}']){
    const p=path.join(dir,'bad.ts');fs.writeFileSync(p,code);assert.throws(()=>compileIR(p));
  }
  console.log('AXS math: '+count+' edge-case pairs checked');

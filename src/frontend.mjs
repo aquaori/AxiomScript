@@ -82,6 +82,7 @@ export function extractHIR(file) {
     if(ts.isPropertyAccessExpression(n)&&!n.questionDotToken)return {op:'get',object:expr(n.expression),field:name(n.name)};
     if(ts.isPrefixUnaryExpression(n)&&[ts.SyntaxKind.MinusToken,ts.SyntaxKind.ExclamationToken].includes(n.operator))
       return {op:'unary',operator:n.operator===ts.SyntaxKind.MinusToken?'-':'!',value:expr(n.operand)};
+    if(ts.isConditionalExpression(n))return {op:'conditional',cond:expr(n.condition),yes:expr(n.whenTrue),no:expr(n.whenFalse)};
     if(ts.isBinaryExpression(n)){
       const op=n.operatorToken.getText(sf);
       if(op==='??'){

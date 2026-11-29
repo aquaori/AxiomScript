@@ -18,6 +18,7 @@ pub struct Field {pub name:String,pub value:Expr}
 pub enum Expr {
     Num{bits:String}, Bool{value:bool}, Null, Var{id:u32},
     Object{fields:Vec<Field>}, Array{items:Vec<Expr>}, TypedArray{items:Vec<Expr>,length:Option<u32>}, IndexOr{object:Box<Expr>,index:Box<Expr>,fallback:Box<Expr>}, Get{object:Box<Expr>,field:String}, GetIndex{object:Box<Expr>,index:u32},
+    Conditional{cond:Box<Expr>,yes:Box<Expr>,no:Box<Expr>},
     Unary{operator:String,value:Box<Expr>},
     Binary{operator:String,left:Box<Expr>,right:Box<Expr>},
     Call{function:String,args:Vec<Expr>},

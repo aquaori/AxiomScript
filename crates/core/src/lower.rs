@@ -37,6 +37,7 @@ fn collect_expr(e:&Expr,s:&mut BTreeSet<u32>){
         Expr::IndexOr{object,index,fallback}=>{collect_expr(object,s);collect_expr(index,s);collect_expr(fallback,s);}
         Expr::GetIndex{object,..}=>collect_expr(object,s),
         Expr::Get{object,..}=>collect_expr(object,s),
+        Expr::Conditional{cond,yes,no}=>{collect_expr(cond,s);collect_expr(yes,s);collect_expr(no,s);}
         Expr::Unary{value,..}=>collect_expr(value,s),
         Expr::Binary{left,right,..}=>{collect_expr(left,s);collect_expr(right,s);}
         Expr::Call{args,..}=>for a in args{collect_expr(a,s)},
@@ -146,6 +147,26 @@ impl Lower<'_>{
         }
         Ok(Value::from_scalar(result))
     }
+    fn conditional(&mut self,condition:Value,yes:&Expr,no:&Expr,s:&mut State,out:&mut Vec<Inst>)->Res<Value>{
+        let cond=scalar(condition)?;
+        if cond.kind!=Kind::Bool{return err("conditional requires boolean");}
+        if let Value::Bool{constant:Some(b),..}=condition{return self.expr(if b{yes}else{no},s,out);}
+        let mut a=s.clone();let mut b=s.clone();
+        a.pinned.extend(s.heap.keys().copied());b.pinned.extend(s.heap.keys().copied());
+        let mut ai=Vec::new();let mut bi=Vec::new();
+        let av=scalar(self.expr(yes,&mut a,&mut ai)?)?;
+        let bv=scalar(self.expr(no,&mut b,&mut bi)?)?;
+        if av.kind!=bv.kind||av.kind==Kind::Buffer{return err("conditional result must have one scalar kind");}
+        let needed=s.vars.keys().copied().collect();
+        self.reclaim(&mut a,&needed,&mut ai)?;self.reclaim(&mut b,&needed,&mut bi)?;
+        if !cir::same_shape(&a.heap,&s.heap)||!cir::same_shape(&b.heap,&s.heap){return err("conditional expression changes reference topology");}
+        let slot=self.slot;self.slot+=1;
+        let initial=if av.kind==Kind::Num{self.number(0.0,out)}else{scalar(self.boolean(false,out))?};
+        out.push(Inst::SlotInit{slot,value:initial});
+        ai.push(Inst::SlotStore{slot,value:av});bi.push(Inst::SlotStore{slot,value:bv});
+        out.push(Inst::Join{cond,yes:ai,no:bi});
+        let dst=self.new_reg(av.kind);out.push(Inst::SlotLoad{slot,dst});Ok(Value::from_scalar(dst))
+    }
     fn boolean(&mut self,v:bool,out:&mut Vec<Inst>)->Value{
         let dst=self.new_reg(Kind::Bool).reg;out.push(Inst::Boolean{dst,value:v});Value::Bool{reg:dst,constant:Some(v)}
     }
@@ -218,6 +239,9 @@ impl Lower<'_>{
             Expr::Get{object,field}=>{
                 let v=self.expr(object,s,out)?;self.get_field(v,field,s,out)
             }
+            Expr::Conditional{cond,yes,no}=>{
+                let condition=self.expr(cond,s,out)?;self.conditional(condition,yes,no,s,out)
+            }
             Expr::Unary{operator,value}=>{
                 let v=self.expr(value,s,out)?;
                 let a=scalar(v)?;
@@ -231,7 +255,13 @@ impl Lower<'_>{
             }
             Expr::Binary{operator,left,right}=>{
                 let op=operator.as_str();
-                if matches!(op,"&&"|"||")&&!pure(right,s){return err("short-circuit RHS must be total and side-effect-free in this subset");}
+                if matches!(op,"&&"|"||")&&!pure(right,s){
+                    let condition=self.expr(left,s,out)?;
+                    let literal=Expr::Bool{value:op=="||"};
+                    let value=if op=="&&"{self.conditional(condition,right,&literal,s,out)?}else{self.conditional(condition,&literal,right,s,out)?};
+                    if scalar(value)?.kind!=Kind::Bool{return err("logical expression requires boolean operands");}
+                    return Ok(value);
+                }
                 if op=="**"{
                     if !matches!(right.as_ref(),Expr::Num{bits} if bits=="4000000000000000"){return err("only exponent 2 supported");}
                     let a=scalar(self.expr(left,s,out)?)?;
@@ -501,6 +531,7 @@ impl Lower<'_>{
                     }
                     (self.reg,self.obj,self.slot,self.branches)=checkpoint;self.choices.truncate(choices);
                 }
+                if matches!(end,End::Join(_)){return err("path-specialized terminator cannot enter a shared join");}
                 self.branches+=1;if self.branches>self.budget{return err("path specialization budget exceeded");}
                 let mut a=s.clone();let mut b=s.clone();let mut ai=Vec::new();let mut bi=Vec::new();
                 let y:Vec<_>=yes.iter().chain(rest).cloned().collect();let n:Vec<_>=no.iter().chain(rest).cloned().collect();
