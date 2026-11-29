@@ -23,6 +23,7 @@ export function interpret(module,name,args,{fuel=1000000,depthLimit=128}={}){
           if(!Object.hasOwn(ops,x.operator))throw Error('invalid binary operation');
           regs.set(x.dst.reg,ops[x.operator]());break;
         }
+        case 'select':regs.set(x.dst.reg,scalar(x.cond)?scalar(x.yes):scalar(x.no));break;
         case 'alloc':if(heap.has(x.object))throw Error('double allocation');heap.set(x.object,new Map());allocations++;live++;peak=Math.max(peak,live);break;
         case 'store':get(heap,x.object).set(x.field,val(x.value));break;
         case 'load':regs.set(x.dst.reg,get(get(heap,x.object),x.field));break;

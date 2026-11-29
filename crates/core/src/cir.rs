@@ -9,7 +9,7 @@ pub type Slot=usize;
 pub struct Scalar {pub reg:Reg,pub kind:Kind}
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(tag="kind",rename_all="snake_case")]
-pub enum Value { Num{reg:Reg}, Bool{reg:Reg,constant:Option<bool>}, Ref{object:Obj}, Null }
+pub enum Value { Num{reg:Reg}, Bool{reg:Reg,constant:Option<bool>}, Ref{object:Obj}, Null, #[serde(skip)] Choice{reg:Reg,set:usize} }
 impl Value {
     pub fn scalar(self)->Option<Scalar>{
         match self {Self::Num{reg}=>Some(Scalar{reg,kind:Kind::Num}),Self::Bool{reg,..}=>Some(Scalar{reg,kind:Kind::Bool}),_=>None}
@@ -22,6 +22,7 @@ pub enum Inst {
     Number{dst:Reg,#[serde(with="hex_bits")] bits:u64}, Boolean{dst:Reg,value:bool},
     Unary{dst:Scalar,operator:String,value:Scalar},
     Binary{dst:Scalar,operator:String,left:Scalar,right:Scalar},
+    Select{dst:Scalar,cond:Scalar,yes:Scalar,no:Scalar},
     Alloc{object:Obj}, Store{object:Obj,field:String,value:Value},
     Load{object:Obj,field:String,dst:Scalar},
     ReadRef{object:Obj,field:String,value:Value},

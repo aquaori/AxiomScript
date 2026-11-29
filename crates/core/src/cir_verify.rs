@@ -25,6 +25,7 @@ fn scalar(s:&State,v:Scalar)->Res<()>{
     Ok(())
 }
 fn value(s:&State,v:Value)->Res<()>{
+    if matches!(v,Value::Choice{..}){return fail("internal guarded alias escaped lowering");}
     if let Some(x)=v.scalar(){return scalar(s,x);}
     if let Value::Ref{object}=v{if !s.heap.contains_key(&object){return fail("dangling object reference");}}
     Ok(())
@@ -67,6 +68,11 @@ fn block(xs:&[Inst],s:&mut State,d:&mut Definitions,sigs:&Signatures,end:End<'_>
                     _=>return fail("invalid binary instruction"),
                 };
                 if dst.kind!=k{return fail("binary result mismatch");}define(s,d,*dst)?;
+            }
+            Inst::Select{dst,cond,yes,no}=>{
+                scalar(s,*cond)?;scalar(s,*yes)?;scalar(s,*no)?;
+                if cond.kind!=Kind::Bool||yes.kind!=no.kind||dst.kind!=yes.kind{return fail("invalid select kinds");}
+                define(s,d,*dst)?;
             }
             Inst::Alloc{object}=>{
                 if !d.objects.insert(*object)||s.heap.insert(*object,BTreeMap::new()).is_some(){return fail("duplicate allocation site");}

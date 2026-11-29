@@ -77,6 +77,7 @@ impl<'a> Emitter<'a>{
                 };
                 self.line(format!("%r{} = {op} {} %r{}, %r{}",dst.reg,ty(left.kind),left.reg,right.reg));
             }
+            Inst::Select{dst,cond,yes,no}=>self.line(format!("%r{} = select i1 %r{}, {} %r{}, {} %r{}",dst.reg,cond.reg,ty(dst.kind),yes.reg,ty(dst.kind),no.reg)),
             Inst::Alloc{object}=>{let o=&self.plan.unwrap().objects[object];if o.place==Place::Heap{self.line(format!("%o{object} = call ptr @axs_alloc(i64 {})",o.bytes));}},
             Inst::Store{object,field,value}=>if let Some(v)=value.scalar(){
                 let p=self.ptr(*object,field,v.kind);self.line(format!("store {} %r{}, ptr {p}, align {}",ty(v.kind),v.reg,alignment(v.kind)));

@@ -6,14 +6,14 @@ type Res<T>=Result<T,String>;
 #[derive(Debug,Clone)]
 struct Binding {value:Value,mutable:bool}
 #[derive(Debug,Clone,Default)]
-struct State {vars:BTreeMap<u32,Binding>,heap:BTreeMap<usize,BTreeMap<String,Value>>}
+struct State {vars:BTreeMap<u32,Binding>,heap:BTreeMap<usize,BTreeMap<String,Value>>,pinned:BTreeSet<usize>}
 #[derive(Clone)]
-struct Carry{slots:Vec<(u32,Slot,Kind)>,refs:BTreeMap<u32,Value>,heap:cir::Heap}
+struct Carry{slots:Vec<(u32,Slot,Kind)>,refs:BTreeMap<u32,Value>,ref_slots:BTreeMap<u32,Slot>,heap:cir::Heap}
 #[derive(Clone)]
 enum End {Return(Kind),Loop(Carry),Join(Carry)}
 struct Lower<'a> {
     cache: &'a mut crate::pac::Cache,
-    inline:BTreeMap<String,hir::InlineFunction>, active:BTreeSet<String>,
+    inline:BTreeMap<String,hir::InlineFunction>, active:BTreeSet<String>, choices:Vec<BTreeSet<usize>>,
     signatures:BTreeMap<String,(Vec<Kind>,Kind)>, reg:usize,obj:usize,slot:usize,branches:usize,budget:usize,
 }
 fn scalar(v:Value)->Res<Scalar>{v.scalar().ok_or_else(||"scalar value required".into())}
@@ -62,6 +62,49 @@ fn collect_stmts(stmts:&[Stmt],s:&mut BTreeSet<u32>){
 }
 impl Lower<'_>{
     fn new_reg(&mut self,k:Kind)->Scalar{let reg=self.reg;self.reg+=1;Scalar{reg,kind:k}}
+    fn number(&mut self,v:f64,out:&mut Vec<Inst>)->Scalar{
+        let dst=self.new_reg(Kind::Num);out.push(Inst::Number{dst:dst.reg,bits:v.to_bits()});dst
+    }
+    fn binary(&mut self,operator:&str,left:Scalar,right:Scalar,kind:Kind,out:&mut Vec<Inst>)->Scalar{
+        let dst=self.new_reg(kind);out.push(Inst::Binary{dst,operator:operator.into(),left,right});dst
+    }
+    fn candidates(&self,v:Value)->Res<BTreeSet<usize>>{
+        match v{
+            Value::Ref{object}=>Ok(BTreeSet::from([object])),
+            Value::Choice{set,..}=>self.choices.get(set).cloned().ok_or("unknown alias set".into()),
+            _=>err("non-null reference required"),
+        }
+    }
+    fn tag(&mut self,v:Value,out:&mut Vec<Inst>)->Res<Scalar>{
+        match v{
+            Value::Ref{object}=>Ok(self.number(object as f64,out)),
+            Value::Choice{reg,..}=>Ok(Scalar{reg,kind:Kind::Num}),
+            _=>err("non-null reference required"),
+        }
+    }
+    fn get_field(&mut self,v:Value,field:&str,s:&State,out:&mut Vec<Inst>)->Res<Value>{
+        if let Value::Ref{object}=v{
+            let value=*s.heap.get(&object).and_then(|h|h.get(field)).ok_or("unknown property or dead object")?;
+            if let Some(a)=value.scalar(){
+                let dst=self.new_reg(a.kind);out.push(Inst::Load{object,field:field.into(),dst});return Ok(Value::from_scalar(dst));
+            }
+            out.push(Inst::ReadRef{object,field:field.into(),value});return Ok(value);
+        }
+        let ids=self.candidates(v)?;
+        let tag=self.tag(v,out)?;
+        let mut options=Vec::new();
+        for object in ids{
+            let a=s.heap.get(&object).and_then(|h|h.get(field)).and_then(|v|v.scalar()).ok_or("guarded alias field must be initialized scalar")?;
+            let dst=self.new_reg(a.kind);out.push(Inst::Load{object,field:field.into(),dst});options.push((object,dst));
+        }
+        let (_,mut result)=options.pop().ok_or("empty alias set")?;
+        for (id,value) in options{
+            if value.kind!=result.kind{return err("guarded alias field types disagree");}
+            let key=self.number(id as f64,out);let cond=self.binary("===",tag,key,Kind::Bool,out);
+            let dst=self.new_reg(result.kind);out.push(Inst::Select{dst,cond,yes:value,no:result});result=dst;
+        }
+        Ok(Value::from_scalar(result))
+    }
     fn boolean(&mut self,v:bool,out:&mut Vec<Inst>)->Value{
         let dst=self.new_reg(Kind::Bool).reg;out.push(Inst::Boolean{dst,value:v});Value::Bool{reg:dst,constant:Some(v)}
     }
@@ -82,7 +125,7 @@ impl Lower<'_>{
                 out.push(Inst::Alloc{object});s.heap.insert(object,BTreeMap::new());
                 for f in fields{
                     if f.name=="__proto__"||f.name.starts_with("$axs$")||s.heap[&object].contains_key(&f.name){return err("invalid object field");}
-                    let value=self.expr(&f.value,s,out)?;
+                    let value=self.expr(&f.value,s,out)?;if matches!(value,Value::Choice{..}){return err("guarded reference fields are unsupported");}
                     s.heap.get_mut(&object).unwrap().insert(f.name.clone(),value);
                     out.push(Inst::Store{object,field:f.name.clone(),value});
                 }
@@ -101,7 +144,7 @@ impl Lower<'_>{
                 out.push(Inst::Store{object,field:"$axs$array".into(),value:Value::Null});
                 out.push(Inst::Store{object,field:"length".into(),value:length});
                 for (i,e) in items.iter().enumerate(){
-                    let field=format!("$axs${i}");let value=self.expr(e,s,out)?;
+                    let field=format!("$axs${i}");let value=self.expr(e,s,out)?;if matches!(value,Value::Choice{..}){return err("guarded reference fields are unsupported");}
                     s.heap.get_mut(&object).unwrap().insert(field.clone(),value);
                     out.push(Inst::Store{object,field,value});
                 }
@@ -111,13 +154,7 @@ impl Lower<'_>{
                 self.expr(&Expr::Get{object:object.clone(),field:format!("$axs${index}")},s,out)
             }
             Expr::Get{object,field}=>{
-                let Value::Ref{object}=self.expr(object,s,out)? else{return err("property access requires known reference");};
-                let value=*s.heap.get(&object).and_then(|h|h.get(field)).ok_or("unknown property or dead object")?;
-                if let Some(v)=value.scalar(){
-                    let dst=self.new_reg(v.kind);out.push(Inst::Load{object,field:field.clone(),dst});Ok(Value::from_scalar(dst))
-                }else{
-                    out.push(Inst::ReadRef{object,field:field.clone(),value});Ok(value)
-                }
+                let v=self.expr(object,s,out)?;self.get_field(v,field,s,out)
             }
             Expr::Unary{operator,value}=>{
                 let v=self.expr(value,s,out)?;
@@ -143,6 +180,13 @@ impl Lower<'_>{
                 }
                 let a=self.expr(left,s,out)?;let b=self.expr(right,s,out)?;
                 if op=="==="||op=="!=="{
+                    if matches!(a,Value::Choice{..})||matches!(b,Value::Choice{..}){
+                        if self.candidates(a).is_ok()&&self.candidates(b).is_ok(){
+                            let left=self.tag(a,out)?;let right=self.tag(b,out)?;
+                            return Ok(Value::from_scalar(self.binary(op,left,right,Kind::Bool,out)));
+                        }
+                        return Ok(self.boolean(op=="!==",out));
+                    }
                     match (a.scalar(),b.scalar()){
                         (Some(x),Some(y)) if x.kind==y.kind=>{},
                         _=>{
@@ -207,20 +251,39 @@ impl Lower<'_>{
         err("missing inline return")
     }
     fn set_field(&mut self,object:&Expr,field:&str,value:&Expr,s:&mut State,out:&mut Vec<Inst>)->Res<()>{
-        let Value::Ref{object}=self.expr(object,s,out)? else{return err("field assignment requires reference");};
-        let f=s.heap.get(&object).ok_or("dead object")?;
-        if !f.contains_key(field){return err("dynamic field creation or out-of-bounds fixed index unsupported");}
-        if field=="length"&&f.contains_key("$axs$array"){return err("fixed array length mutation unsupported");}
-        let v=self.expr(value,s,out)?;s.heap.get_mut(&object).unwrap().insert(field.to_owned(),v);
-        out.push(Inst::Store{object,field:field.to_owned(),value:v});Ok(())
+        let target=self.expr(object,s,out)?;
+        let ids=self.candidates(target)?;
+        for id in &ids{
+            let f=s.heap.get(id).ok_or("dead object")?;
+            if !f.contains_key(field){return err("dynamic field creation or out-of-bounds fixed index unsupported");}
+            if field=="length"&&f.contains_key("$axs$array"){return err("fixed array length mutation unsupported");}
+        }
+        let v=self.expr(value,s,out)?;
+        if matches!(v,Value::Choice{..}){return err("guarded reference fields are unsupported");}
+        if let Value::Ref{object}=target{
+            s.heap.get_mut(&object).unwrap().insert(field.to_owned(),v);
+            out.push(Inst::Store{object,field:field.to_owned(),value:v});return Ok(());
+        }
+        let a=scalar(v)?;let tag=self.tag(target,out)?;
+        for object in ids{
+            if s.heap.get(&object).and_then(|f|f.get(field)).and_then(|v|v.scalar()).map(|x|x.kind)!=Some(a.kind){return err("guarded write requires unchanged scalar field kind");}
+            let key=self.number(object as f64,out);let cond=self.binary("===",tag,key,Kind::Bool,out);
+            out.push(Inst::Join{cond,yes:vec![Inst::Store{object,field:field.into(),value:v}],no:vec![]});
+        }
+        Ok(())
     }
     fn reclaim(&mut self,s:&mut State,needed:&BTreeSet<u32>,out:&mut Vec<Inst>)->Res<()>{
         let ids:Vec<_>=s.heap.keys().copied().collect();
         let index:BTreeMap<_,_>=ids.iter().enumerate().map(|(i,&id)|(id,i)).collect();
         let mut roots=vec![0;ids.len()];
-        for (id,b) in &s.vars{if needed.contains(id){if let Value::Ref{object}=b.value{
-            let i=*index.get(&object).ok_or("live binding points to dead object")?;roots[i]=1;
-        }}}
+        for object in &s.pinned{roots[*index.get(object).ok_or("pinned object is dead")?]=1;}
+        for (id,b) in &s.vars{if needed.contains(id){
+            if matches!(b.value,Value::Ref{..}|Value::Choice{..}){
+                for object in self.candidates(b.value)?{
+                    let i=*index.get(&object).ok_or("live binding points to dead object")?;roots[i]=1;
+                }
+            }
+        }}
         let mut edges=Vec::new();
         for (&id,fields) in &s.heap{for v in fields.values(){if let Value::Ref{object}=v{
             edges.push(Edge{from:index[&id],to:*index.get(object).ok_or("dangling heap edge")?,when:1});
@@ -243,7 +306,7 @@ impl Lower<'_>{
                 let slot=self.slot;self.slot+=1;out.push(Inst::SlotInit{slot,value:v});slots.push((id,slot,v.kind));
             }else{refs.insert(id,b.value);}
         }
-        Carry{slots,refs,heap:s.heap.clone()}
+        Carry{slots,refs,ref_slots:BTreeMap::new(),heap:s.heap.clone()}
     }
     fn end(&mut self,s:&mut State,out:&mut Vec<Inst>,end:&End)->Res<()>{
         match end{
@@ -255,7 +318,11 @@ impl Lower<'_>{
                     out.push(Inst::SlotStore{slot:*slot,value:v});
                 }
                 for (id,v) in &carry.refs{
-                    if s.vars.get(id).map(|b|b.value)!=Some(*v){return err("reference identity changes across control-flow boundary");}
+                    let actual=s.vars.get(id).ok_or("missing carried reference")?.value;
+                    if let Some(slot)=carry.ref_slots.get(id){
+                        if self.candidates(actual)?.iter().any(|i|!carry.heap.contains_key(i)){return err("branch-local reference escapes guarded join");}
+                        let value=self.tag(actual,out)?;out.push(Inst::SlotStore{slot:*slot,value});
+                    }else if actual!=*v{return err("reference identity changes across control-flow boundary");}
                 }
                 self.reclaim(s,&carry.refs.keys().copied().collect(),out)?;
                 if !cir::same_shape(&s.heap,&carry.heap){return err("heap topology changes across control-flow boundary");}
@@ -300,20 +367,36 @@ impl Lower<'_>{
                     // Try the invariant-preserving join first; on failure use
                     // the existing path-specialized lowering. No speculative
                     // instructions are committed until both branches succeed.
-                    let checkpoint=(self.reg,self.obj,self.slot,self.branches);
+                    let checkpoint=(self.reg,self.obj,self.slot,self.branches);let choices=self.choices.len();
                     let needed=Self::needed(rest,end);
                     let mut prefix=Vec::new();
-                    let carry=self.carry(s,&mut prefix);
+                    let mut carry=self.carry(s,&mut prefix);
+                    for (&id,&v) in &carry.refs{
+                        if matches!(v,Value::Ref{..}|Value::Choice{..}){
+                            let slot=self.slot;self.slot+=1;let value=self.tag(v,&mut prefix)?;
+                            prefix.push(Inst::SlotInit{slot,value});carry.ref_slots.insert(id,slot);
+                        }
+                    }
                     let join=End::Join(carry.clone());
                     let mut a=s.clone();let mut b=s.clone();
+                    a.pinned.extend(s.heap.keys().copied());b.pinned.extend(s.heap.keys().copied());
                     let mut ai=Vec::new();let mut bi=Vec::new();
                     if self.list(yes,&mut a,&mut ai,&join).is_ok()&&self.list(no,&mut b,&mut bi,&join).is_ok(){
                         out.extend(prefix);out.push(Inst::Join{cond:c,yes:ai,no:bi});
                         for (id,slot,k) in carry.slots{let dst=self.new_reg(k);out.push(Inst::SlotLoad{slot,dst});s.vars.get_mut(&id).unwrap().value=Value::from_scalar(dst);}
+                        for (id,slot) in carry.ref_slots{
+                            let av=a.vars[&id].value;let bv=b.vars[&id].value;
+                            let mut candidates=self.candidates(av)?;candidates.extend(self.candidates(bv)?);
+                            let value=if candidates.len()==1{Value::Ref{object:*candidates.iter().next().unwrap()}}else{
+                                let dst=self.new_reg(Kind::Num);out.push(Inst::SlotLoad{slot,dst});
+                                let set=self.choices.len();self.choices.push(candidates);Value::Choice{reg:dst.reg,set}
+                            };
+                            s.vars.get_mut(&id).unwrap().value=value;
+                        }
                         self.reclaim(s,&needed,out)?;
                         return Ok(false);
                     }
-                    (self.reg,self.obj,self.slot,self.branches)=checkpoint;
+                    (self.reg,self.obj,self.slot,self.branches)=checkpoint;self.choices.truncate(choices);
                 }
                 self.branches+=1;if self.branches>self.budget{return err("path specialization budget exceeded");}
                 let mut a=s.clone();let mut b=s.clone();let mut ai=Vec::new();let mut bi=Vec::new();
@@ -370,7 +453,7 @@ pub fn lower_with_cache(m:&hir::Module,budget:usize,cache:&mut crate::pac::Cache
     }
     let mut inline=BTreeMap::new();
     for f in &m.inline_functions{if !valid_name(&f.name)||signatures.contains_key(&f.name)||inline.insert(f.name.clone(),f.clone()).is_some(){return err("invalid inline helper name");}}
-    let mut l=Lower{cache,inline,active:BTreeSet::new(),signatures,reg:0,obj:0,slot:0,branches:0,budget};
+    let mut l=Lower{cache,inline,active:BTreeSet::new(),choices:Vec::new(),signatures,reg:0,obj:0,slot:0,branches:0,budget};
     let mut functions=Vec::new();
     for f in &m.functions{
         l.branches=1;
