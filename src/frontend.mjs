@@ -141,6 +141,18 @@ export function extractHIR(file) {
     if(ts.isCallExpression(n))return node(n,{op:'eval',value:expr(n)});
     fail(n,'unsupported statement expression');
   }
+  // Lower scalar early returns to an ordinary verified loop exit and
+  // propagate the return flag through enclosing loops. No hidden heap exit.
+  let early=null;
+  function loopReturn(n,depth=0){
+    if(ts.isReturnStatement(n))return depth>0;
+    const d=depth+(ts.isForStatement(n)||ts.isWhileStatement(n)?1:0);
+    return !!ts.forEachChild(n,x=>loopReturn(x,d)||undefined);
+  }
+  function afterLoop(n,outer){
+    if(!early||!loopReturn(n))return [];
+    return [node(n,{op:'if',cond:{op:'var',id:early.flag},yes:[outer?node(n,{op:'break'}):node(n,{op:'return',value:{op:'var',id:early.result}})],no:[]})];
+  }
   function stmts(n,loop=null){
     if(ts.isBlock(n))return n.statements.flatMap(x=>stmts(x,loop));
     if(ts.isBreakStatement(n)||ts.isContinueStatement(n)){
@@ -150,14 +162,17 @@ export function extractHIR(file) {
     }
     if(ts.isVariableStatement(n))return declarations(n.declarationList);
     if(ts.isExpressionStatement(n))return [effect(n.expression)];
-    if(ts.isReturnStatement(n)&&n.expression)return [node(n,{op:'return',value:expr(n.expression)})];
+    if(ts.isReturnStatement(n)&&n.expression){
+      if(loop&&early)return [node(n,{op:'assign',id:early.result,value:expr(n.expression)}),node(n,{op:'assign',id:early.flag,value:{op:'bool',value:true}}),node(n,{op:'break'})];
+      return [node(n,{op:'return',value:expr(n.expression)})];
+    }
     if(ts.isIfStatement(n))return [node(n,{op:'if',cond:expr(n.expression),yes:stmts(n.thenStatement,loop),no:n.elseStatement?stmts(n.elseStatement,loop):[]})];
-    if(ts.isWhileStatement(n))return [node(n,{op:'while',cond:expr(n.expression),body:stmts(n.statement,{increment:null})})];
+    if(ts.isWhileStatement(n))return [node(n,{op:'while',cond:expr(n.expression),body:stmts(n.statement,{increment:null})}),...afterLoop(n,loop)];
     if(ts.isForStatement(n)){
       const init=n.initializer?(ts.isVariableDeclarationList(n.initializer)?declarations(n.initializer):[effect(n.initializer)]):[];
       const body=stmts(n.statement,{increment:n.incrementor});
       if(n.incrementor)body.push(effect(n.incrementor));
-      return [node(n,{op:'block',body:[...init,node(n,{op:'while',cond:n.condition?expr(n.condition):{op:'bool',value:true},body})]})];
+      return [node(n,{op:'block',body:[...init,node(n,{op:'while',cond:n.condition?expr(n.condition):{op:'bool',value:true},body}),...afterLoop(n,loop)]})];
     }
     fail(n,'unsupported statement '+ts.SyntaxKind[n.kind]);
   }
@@ -176,7 +191,12 @@ export function extractHIR(file) {
       if(!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken)fail(p,'unsupported parameter');
       return {id:id(p.name),kind:kind(p.type)};
     });
-    functions.push({name:functionName,exported,params,ret:kind(n.type),body:stmts(n.body)});
+    const ret=kind(n.type);
+    if(loopReturn(n.body)&&(ret==='num'||ret==='bool')){
+      early={flag:next++,result:next++};
+      const prefix=[node(n,{op:'let',id:early.flag,mutable:true,value:{op:'bool',value:false}}),node(n,{op:'let',id:early.result,mutable:true,value:ret==='num'?num(0):{op:'bool',value:false}})];
+      try{functions.push({name:functionName,exported,params,ret,body:[...prefix,...stmts(n.body)]});}finally{early=null;}
+    }else functions.push({name:functionName,exported,params,ret,body:stmts(n.body)});
   }
   }
   const sources=modules.map(src=>({path:path.relative(process.cwd(),src.fileName),sha256:createHash('sha256').update(src.text).digest('hex')}));
