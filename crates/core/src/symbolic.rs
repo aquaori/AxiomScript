@@ -137,7 +137,7 @@ struct Coverage{alloc:BTreeMap<usize,Id>,release:BTreeMap<usize,Id>,next:u16}
 fn walk(xs:&[Inst],guard:Id,m:&mut Bdd,c:&mut Coverage,a:&mut Audit)->Result<()>{
     for x in xs{
         match x{
-            Inst::Alloc{object}=>{
+            Inst::Alloc{object}|Inst::OwnedAlloc{object,..}=>{
                 if c.alloc.insert(*object,guard).is_some(){return Err("duplicate symbolic allocation site");}
             }
             Inst::Release{drop,..}=>for object in drop{

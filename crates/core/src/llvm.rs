@@ -75,6 +75,11 @@ impl<'a> Emitter<'a>{
         self.line(format!("%t{exact} = fcmp oeq double %t{back}, %r{}",index.reg));
         self.line(format!("%t{valid} = and i1 %t{ok}, %t{exact}"));(i,valid)
     }
+    fn owned_parts(&mut self,object:usize)->(usize,usize){
+        let p=self.fresh();let n=self.fresh();
+        self.line(format!("%t{p} = load ptr, ptr %owned_p{object}, align 8"));
+        self.line(format!("%t{n} = load i32, ptr %owned_n{object}, align 4"));(p,n)
+    }
     fn to_abi(&mut self,v:Scalar)->String{
         if v.kind==Kind::Buffer{let (p,n)=self.buffer_parts(v);return format!("ptr %t{p}, i32 %t{n}");}
         if v.kind==Kind::Num{format!("double %r{}",v.reg)}else{
@@ -118,6 +123,51 @@ impl<'a> Emitter<'a>{
                 self.line(format!("%r{} = {op} {} %r{}, %r{}",dst.reg,ty(left.kind),left.reg,right.reg));
             }
             Inst::Select{dst,cond,yes,no}=>self.line(format!("%r{} = select i1 %r{}, {} %r{}, {} %r{}",dst.reg,cond.reg,ty(dst.kind),yes.reg,ty(dst.kind),no.reg)),
+            Inst::OwnedAlloc{object,length}=>{
+                let r=length.reg;let id=self.fresh();let nan=self.fresh();let lo=self.fresh();let hi=self.fresh();let range=self.fresh();let valid=self.fresh();
+                self.line(format!("%t{nan} = fcmp uno double %r{r}, %r{r}"));
+                self.line(format!("%t{lo} = fcmp ogt double %r{r}, -1.000000e+00"));
+                self.line(format!("%t{hi} = fcmp olt double %r{r}, 0x{:016X}",((crate::cir::OWNED_CAP+1) as f64).to_bits()));
+                self.line(format!("%t{range} = and i1 %t{lo}, %t{hi}"));
+                self.line(format!("%t{valid} = or i1 %t{nan}, %t{range}"));
+                self.line(format!("br i1 %t{valid}, label %owned_ok{id}, label %owned_bad{id}"));
+                self.label(&format!("owned_bad{id}"));self.line("call void @llvm.trap()");self.line("unreachable");
+                self.label(&format!("owned_ok{id}"));
+                let pos=self.fresh();let safe=self.fresh();let n=self.fresh();
+                self.line(format!("%t{pos} = fcmp ogt double %r{r}, 0.000000e+00"));
+                self.line(format!("%t{safe} = select i1 %t{pos}, double %r{r}, double 0.000000e+00"));
+                self.line(format!("%t{n} = fptoui double %t{safe} to i32"));
+                self.line(format!("store i32 %t{n}, ptr %owned_n{object}, align 4"));
+                let ptr=if self.target==Target::Native{
+                    let wide=self.fresh();let bytes=self.fresh();let size=self.fresh();let empty=self.fresh();let p=self.fresh();
+                    self.line(format!("%t{wide} = zext i32 %t{n} to i64"));self.line(format!("%t{bytes} = mul i64 %t{wide}, 8"));
+                    self.line(format!("%t{empty} = icmp eq i64 %t{bytes}, 0"));self.line(format!("%t{size} = select i1 %t{empty}, i64 8, i64 %t{bytes}"));
+                    self.line(format!("%t{p} = call ptr @axs_alloc(i64 %t{size})"));format!("%t{p}")
+                }else{format!("%owned_data{object}")};
+                self.line(format!("store ptr {ptr}, ptr %owned_p{object}, align 8"));
+                self.line(format!("br label %owned_zero{id}"));self.label(&format!("owned_zero{id}"));
+                let i=self.fresh();let next=self.fresh();let more=self.fresh();let p=self.fresh();
+                self.line(format!("%t{i} = phi i32 [ 0, %owned_ok{id} ], [ %t{next}, %owned_body{id} ]"));
+                self.line(format!("%t{more} = icmp ult i32 %t{i}, %t{n}"));self.line(format!("br i1 %t{more}, label %owned_body{id}, label %owned_end{id}"));
+                self.label(&format!("owned_body{id}"));self.line(format!("%t{p} = getelementptr double, ptr {ptr}, i32 %t{i}"));
+                self.line(format!("store volatile double 0.000000e+00, ptr %t{p}, align 8"));
+                self.line(format!("%t{next} = add i32 %t{i}, 1"));self.line(format!("br label %owned_zero{id}"));self.label(&format!("owned_end{id}"));
+            }
+            Inst::OwnedLength{object,dst}=>{
+                let (_,n)=self.owned_parts(*object);self.line(format!("%r{} = uitofp i32 %t{n} to double",dst.reg));
+            }
+            Inst::OwnedLoad{object,index,fallback,dst}=>{
+                let (p,n)=self.owned_parts(*object);let (i,valid)=self.buffer_index(*index,n);let id=self.fresh();let ptr=self.fresh();let val=self.fresh();
+                self.line(format!("br i1 %t{valid}, label %own_load{id}, label %own_default{id}"));self.label(&format!("own_load{id}"));
+                self.line(format!("%t{ptr} = getelementptr double, ptr %t{p}, i32 %t{i}"));self.line(format!("%t{val} = load double, ptr %t{ptr}, align 8"));self.line(format!("br label %own_end{id}"));
+                self.label(&format!("own_default{id}"));self.line(format!("br label %own_end{id}"));self.label(&format!("own_end{id}"));
+                self.line(format!("%r{} = phi double [ %t{val}, %own_load{id} ], [ %r{}, %own_default{id} ]",dst.reg,fallback.reg));
+            }
+            Inst::OwnedStore{object,index,value}=>{
+                let (p,n)=self.owned_parts(*object);let (i,valid)=self.buffer_index(*index,n);let id=self.fresh();let ptr=self.fresh();
+                self.line(format!("br i1 %t{valid}, label %own_store{id}, label %own_end{id}"));self.label(&format!("own_store{id}"));
+                self.line(format!("%t{ptr} = getelementptr double, ptr %t{p}, i32 %t{i}"));self.line(format!("store double %r{}, ptr %t{ptr}, align 8",value.reg));self.line(format!("br label %own_end{id}"));self.label(&format!("own_end{id}"));
+            }
             Inst::Alloc{object}=>{let o=&self.plan.unwrap().objects[object];if o.place==Place::Heap{self.line(format!("%o{object} = call ptr @axs_alloc(i64 {})",o.bytes));}},
             Inst::Store{object,field,value}=>if let Some(v)=value.scalar(){
                 let p=self.ptr(*object,field,v.kind);self.line(format!("store {} %r{}, ptr {p}, align {}",ty(v.kind),v.reg,alignment(v.kind)));
@@ -178,7 +228,10 @@ impl<'a> Emitter<'a>{
                 self.line(format!("store double %r{}, ptr %t{ptr}, align 8",value.reg));self.line(format!("br label %buf_end{id}"));self.label(&format!("buf_end{id}"));
             }
             Inst::ReadRef{..}=>{}, // reference identity and topology are static
-            Inst::Release{drop,..}=>for id in drop{if self.plan.unwrap().objects[id].place==Place::Heap{self.line(format!("call void @free(ptr %o{id})"));}},
+            Inst::Release{drop,..}=>for id in drop{
+                if self.plan.unwrap().owned_sites.contains(id)&&self.target==Target::Native{let (p,_)=self.owned_parts(*id);self.line(format!("call void @free(ptr %t{p})"));}
+                else if self.plan.unwrap().objects[id].place==Place::Heap{self.line(format!("call void @free(ptr %o{id})"));}
+            },
             Inst::Call{dst,function,args}=>{
                 let args=args.iter().map(|v|self.to_abi(*v)).collect::<Vec<_>>().join(", ");
                 if dst.kind==Kind::Num{self.line(format!("%r{} = call double @axs_fn_{function}({args})",dst.reg));}
@@ -225,6 +278,10 @@ impl<'a> Emitter<'a>{
         }
         let mut fields=BTreeSet::new();let mut objects=BTreeSet::new();let mut slots=BTreeMap::new();
         scan(&f.body,&mut fields,&mut objects,&mut slots);
+        for id in &p.owned_sites{
+            self.line(format!("%owned_p{id} = alloca ptr, align 8"));self.line(format!("%owned_n{id} = alloca i32, align 4"));
+            if self.target==Target::Wasm{self.line(format!("%owned_data{id} = alloca [{} x double], align 8",crate::cir::OWNED_CAP));}
+        }
         for (slot,k) in slots{self.line(format!("%s{slot} = alloca {}, align {}",ty(k),alignment(k)));}
         for (region,r) in p.regions.iter().enumerate(){self.line(format!("%region{region} = alloca [{} x i8], align 8",r.bytes));}
         for (&id,o) in &p.objects{if o.place==Place::Scalar{for (i,f) in o.fields.iter().enumerate(){self.line(format!("%o{id}f{i} = alloca {}, align {}",ty(f.kind),alignment(f.kind)));}}}
@@ -236,6 +293,7 @@ pub fn emit(m:Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan)->
     memory::verify(&m,target,mode,budget,p)?;
     let m=m.module();
     let mut e=Emitter{out:String::new(),target,plan:None,seq:0};
+    if p.functions.iter().any(|f|!f.owned_sites.is_empty()){e.out.push_str("declare void @llvm.trap()\n");}
     if p.functions.iter().any(|f|f.heap_sites>0){
         e.out.push_str("declare ptr @malloc(i64)\ndeclare void @free(ptr)\ndeclare void @abort() noreturn\ndefine internal ptr @axs_alloc(i64 %size) {\nentry:\n  %p = call ptr @malloc(i64 %size)\n  %bad = icmp eq ptr %p, null\n  br i1 %bad, label %oom, label %ok\noom:\n  call void @abort()\n  unreachable\nok:\n  ret ptr %p\n}\n\n");
     }

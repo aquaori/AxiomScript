@@ -30,6 +30,9 @@ fn value(s:&State,v:Value)->Res<()>{
     if let Value::Ref{object}=v{if !s.heap.contains_key(&object){return fail("dangling object reference");}}
     Ok(())
 }
+fn owned(s:&State,object:usize)->Res<()>{
+    if s.heap.get(&object).is_some_and(|h|h.len()==1&&h.get("$axs$owned64")==Some(&Value::Null)){Ok(())}else{fail("not a live owned numeric array")}
+}
 fn indexed(s:&State,object:usize,len:usize,typed:bool)->Res<()>{
     let f=s.heap.get(&object).ok_or("indexed access to dead array")?;
     if len>4096||f.get("$axs$array")!=Some(&Value::Null)||typed&&f.get("$axs$typed64")!=Some(&Value::Null){return fail("invalid indexed array marker or length");}
@@ -81,10 +84,26 @@ fn block(xs:&[Inst],s:&mut State,d:&mut Definitions,sigs:&Signatures,end:End<'_>
                 if cond.kind!=Kind::Bool||yes.kind==Kind::Buffer||yes.kind!=no.kind||dst.kind!=yes.kind{return fail("invalid select kinds");}
                 define(s,d,*dst)?;
             }
+            Inst::OwnedAlloc{object,length}=>{
+                scalar(s,*length)?;if length.kind!=Kind::Num{return fail("invalid owned length");}
+                if !d.objects.insert(*object)||s.heap.insert(*object,BTreeMap::from([("$axs$owned64".into(),Value::Null)])).is_some(){return fail("duplicate owned site");}
+            }
+            Inst::OwnedLength{object,dst}=>{
+                owned(s,*object)?;if dst.kind!=Kind::Num{return fail("invalid owned length result");}define(s,d,*dst)?;
+            }
+            Inst::OwnedLoad{object,index,fallback,dst}=>{
+                owned(s,*object)?;scalar(s,*index)?;scalar(s,*fallback)?;
+                if [index.kind,fallback.kind,dst.kind]!=[Kind::Num;3]{return fail("invalid owned load");}define(s,d,*dst)?;
+            }
+            Inst::OwnedStore{object,index,value}=>{
+                owned(s,*object)?;scalar(s,*index)?;scalar(s,*value)?;
+                if index.kind!=Kind::Num||value.kind!=Kind::Num{return fail("invalid owned store");}
+            }
             Inst::Alloc{object}=>{
                 if !d.objects.insert(*object)||s.heap.insert(*object,BTreeMap::new()).is_some(){return fail("duplicate allocation site");}
             }
             Inst::Store{object,field,value:v}=>{
+                if field=="$axs$owned64"||owned(s,*object).is_ok(){return fail("ordinary field store to owned buffer or forged marker");}
                 value(s,*v)?;s.heap.get_mut(object).ok_or("store to dead object")?.insert(field.clone(),*v);
             }
             Inst::Load{object,field,dst}=>{
@@ -94,6 +113,7 @@ fn block(xs:&[Inst],s:&mut State,d:&mut Definitions,sigs:&Signatures,end:End<'_>
             }
             Inst::ReadRef{object,field,value:v}=>{
                 value(s,*v)?;
+                if owned(s,*object).is_ok(){return fail("ordinary reference read from owned buffer");}
                 if v.scalar().is_some()||s.heap.get(object).and_then(|h|h.get(field))!=Some(v){return fail("incorrect reference read");}
             }
             Inst::IndexLoad{object,len,index,fallback,dst}=>{

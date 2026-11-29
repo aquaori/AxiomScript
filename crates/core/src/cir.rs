@@ -5,6 +5,7 @@ use serde::{Serialize,Deserialize};
 pub type Reg=usize;
 pub type Obj=usize;
 pub type Slot=usize;
+pub const OWNED_CAP:usize=4096;
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
 pub struct Scalar {pub reg:Reg,pub kind:Kind}
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
@@ -23,6 +24,8 @@ pub enum Inst {
     Unary{dst:Scalar,operator:String,value:Scalar},
     Binary{dst:Scalar,operator:String,left:Scalar,right:Scalar},
     Select{dst:Scalar,cond:Scalar,yes:Scalar,no:Scalar},
+    OwnedAlloc{object:Obj,length:Scalar}, OwnedLength{object:Obj,dst:Scalar},
+    OwnedLoad{object:Obj,index:Scalar,fallback:Scalar,dst:Scalar}, OwnedStore{object:Obj,index:Scalar,value:Scalar},
     Alloc{object:Obj}, Store{object:Obj,field:String,value:Value},
     Load{object:Obj,field:String,dst:Scalar},
     ReadRef{object:Obj,field:String,value:Value},

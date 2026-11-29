@@ -33,6 +33,7 @@ fn collect_expr(e:&Expr,s:&mut BTreeSet<u32>){
     match e{
         Expr::Var{id}=>{s.insert(*id);}
         Expr::Object{fields}=>for f in fields{collect_expr(&f.value,s)},
+        Expr::OwnedArray{length}=>collect_expr(length,s),
         Expr::Array{items}|Expr::TypedArray{items,..}=>for e in items{collect_expr(e,s)},
         Expr::IndexOr{object,index,fallback}=>{collect_expr(object,s);collect_expr(index,s);collect_expr(fallback,s);}
         Expr::GetIndex{object,..}=>collect_expr(object,s),
@@ -130,6 +131,7 @@ impl Lower<'_>{
         if index.kind!=Kind::Num||value.kind!=Kind::Num{return err("Float64Array write requires number");}
         if let Value::Buffer{reg}=target{out.push(Inst::BufferStore{buffer:Scalar{reg,kind:Kind::Buffer},index,value});return Ok(());}
         let Value::Ref{object}=target else{return err("dynamic write requires known array identity");};
+        if s.heap.get(&object).is_some_and(|h|h.contains_key("$axs$owned64")){out.push(Inst::OwnedStore{object,index,value});return Ok(());}
         let len=self.array_info(s,object,true)?;
         out.push(Inst::IndexStore{object,len,index,value});Ok(())
     }
@@ -173,6 +175,10 @@ impl Lower<'_>{
             let dst=self.new_reg(Kind::Num);out.push(Inst::BufferLength{buffer:Scalar{reg,kind:Kind::Buffer},dst});return Ok(Value::from_scalar(dst));
         }
         if let Value::Ref{object}=v{
+            if s.heap.get(&object).is_some_and(|h|h.contains_key("$axs$owned64")){
+                if field!="length"{return err("owned buffer reads require explicit indexed fallback");}
+                let dst=self.new_reg(Kind::Num);out.push(Inst::OwnedLength{object,dst});return Ok(Value::from_scalar(dst));
+            }
             if let Some(domain)=s.dynamic.get(&(object,field.to_owned())){
                 let dst=self.new_reg(Kind::Num);out.push(Inst::Load{object,field:field.into(),dst});
                 let set=self.choices.len();self.choices.push(domain.clone());
@@ -268,6 +274,14 @@ impl Lower<'_>{
                 }
                 Ok(Value::Ref{object})
             }
+            Expr::OwnedArray{length}=>{
+                let length=scalar(self.expr(length,s,out)?)?;
+                if length.kind!=Kind::Num{return err("owned array length must be numeric");}
+                let object=self.obj;self.obj+=1;
+                if self.obj>100_000{return err("object site budget exceeded");}
+                s.heap.insert(object,BTreeMap::from([("$axs$owned64".into(),Value::Null)]));
+                out.push(Inst::OwnedAlloc{object,length});Ok(Value::Ref{object})
+            }
             Expr::TypedArray{items,length}=>{
                 let zero=Expr::Num{bits:"0000000000000000".into()};
                 let actual=if let Some(n)=length{if *n>4096||!items.is_empty(){return err("invalid fixed typed array length");}vec![zero;*n as usize]}else{items.clone()};
@@ -286,6 +300,7 @@ impl Lower<'_>{
                 let dst=self.new_reg(Kind::Num);
                 if let Value::Buffer{reg}=target{out.push(Inst::BufferLoad{buffer:Scalar{reg,kind:Kind::Buffer},index,fallback,dst});return Ok(Value::from_scalar(dst));}
                 let Value::Ref{object}=target else{return err("indexed read requires known array identity");};
+                if s.heap.get(&object).is_some_and(|h|h.contains_key("$axs$owned64")){out.push(Inst::OwnedLoad{object,index,fallback,dst});return Ok(Value::from_scalar(dst));}
                 let len=self.array_info(s,object,false)?;
                 out.push(Inst::IndexLoad{object,len,index,fallback,dst});Ok(Value::from_scalar(dst))
             }
@@ -420,6 +435,14 @@ impl Lower<'_>{
             let index=self.number(i as f64,out);let value=scalar(v)?;
             if value.kind!=Kind::Num{return err("borrowed buffer requires numeric store");}
             out.push(Inst::BufferStore{buffer:Scalar{reg,kind:Kind::Buffer},index,value});return Ok(());
+        }
+        if let Value::Ref{object}=target{
+            if s.heap.get(&object).is_some_and(|h|h.contains_key("$axs$owned64")){
+                let i=field.strip_prefix("$axs$").and_then(|s|s.parse::<usize>().ok()).ok_or("owned buffer supports indexed writes only")?;
+                let index=self.number(i as f64,out);let value=scalar(v)?;
+                if value.kind!=Kind::Num{return err("owned buffer store requires number");}
+                out.push(Inst::OwnedStore{object,index,value});return Ok(());
+            }
         }
         let ids=self.candidates(target)?;
         for id in &ids{

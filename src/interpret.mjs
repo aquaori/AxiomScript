@@ -24,6 +24,13 @@ export function interpret(module,name,args,{fuel=1000000,depthLimit=128}={}){
           regs.set(x.dst.reg,ops[x.operator]());break;
         }
         case 'select':regs.set(x.dst.reg,scalar(x.cond)?scalar(x.yes):scalar(x.no));break;
+        case 'owned_alloc':{
+          const n=Math.trunc(scalar(x.length)||0);if(n<0||n>4096)throw RangeError('AXS owned length contract');
+          if(heap.has(x.object))throw Error('double allocation');heap.set(x.object,new Map([['$axs$owned64',new Float64Array(n)]]));allocations++;live++;peak=Math.max(peak,live);break;
+        }
+        case 'owned_length':regs.set(x.dst.reg,get(get(heap,x.object),'$axs$owned64').length);break;
+        case 'owned_load':regs.set(x.dst.reg,get(get(heap,x.object),'$axs$owned64')[scalar(x.index)]??scalar(x.fallback));break;
+        case 'owned_store':get(get(heap,x.object),'$axs$owned64')[scalar(x.index)]=scalar(x.value);break;
         case 'alloc':if(heap.has(x.object))throw Error('double allocation');heap.set(x.object,new Map());allocations++;live++;peak=Math.max(peak,live);break;
         case 'store':get(heap,x.object).set(x.field,val(x.value));break;
         case 'load':regs.set(x.dst.reg,get(get(heap,x.object),x.field));break;

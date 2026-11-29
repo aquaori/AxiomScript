@@ -10,7 +10,7 @@ pub struct Score{pub heap_sites:usize,pub frame_bytes:usize,pub retained_site_st
 fn area(xs:&[Inst],live:&mut BTreeSet<usize>,steps:&mut u128,releases:&mut usize){
     for x in xs{
         match x{
-            Inst::Alloc{object}=>{live.insert(*object);}
+            Inst::Alloc{object}|Inst::OwnedAlloc{object,..}=>{live.insert(*object);}
             Inst::Release{drop,..}=>{for id in drop{live.remove(id);}*releases+=1;}
             Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{area(yes,&mut live.clone(),steps,releases);area(no,&mut live.clone(),steps,releases);}
             Inst::Loop{header,body,..}=>{area(header,&mut live.clone(),steps,releases);area(body,&mut live.clone(),steps,releases);}
@@ -31,7 +31,7 @@ struct Edit{function:usize,path:Vec<(usize,u8)>,at:usize,to:usize,split:Option<u
 fn barrier(x:&Inst)->bool{matches!(x,Inst::If{..}|Inst::Join{..}|Inst::Loop{..}|Inst::Continue|Inst::Return{..})}
 fn accesses(x:&Inst,id:usize)->bool{
     match x{
-        Inst::Alloc{object}|Inst::Load{object,..}|Inst::ReadRef{object,..}|Inst::IndexLoad{object,..}|Inst::IndexStore{object,..}=>*object==id,
+        Inst::OwnedAlloc{object,..}|Inst::OwnedLength{object,..}|Inst::OwnedLoad{object,..}|Inst::OwnedStore{object,..}|Inst::Alloc{object}|Inst::Load{object,..}|Inst::ReadRef{object,..}|Inst::IndexLoad{object,..}|Inst::IndexStore{object,..}=>*object==id,
         Inst::Store{object,value,..}=>*object==id||matches!(value,cir::Value::Ref{object} if *object==id),
         Inst::Release{roots,drop}=>roots.contains(&id)||drop.contains(&id),
         _=>false,

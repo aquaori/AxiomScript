@@ -68,7 +68,8 @@ export function extractHIR(file) {
       const arg=n.arguments[0];
       if(fixedIndex(arg))return {op:'typed_array',items:[],length:Number(arg.text)};
       if(ts.isArrayLiteralExpression(arg)&&arg.elements.length<=4096&&!arg.elements.some(e=>ts.isOmittedExpression(e)||ts.isSpreadElement(e)))return {op:'typed_array',items:arg.elements.map(expr),length:null};
-      fail(n,'Float64Array requires a fixed literal length or dense literal initializer');
+      if(checker.getTypeAtLocation(arg).flags&ts.TypeFlags.NumberLike)return {op:'owned_array',length:expr(arg)};
+      fail(n,'Float64Array requires a numeric length or dense literal initializer');
     }
     if(ts.isArrayLiteralExpression(n)){if(n.elements.length>4096||n.elements.some(e=>ts.isOmittedExpression(e)||ts.isSpreadElement(e)))fail(n,'only dense fixed arrays');return {op:'array',items:n.elements.map(expr)};}
     if(ts.isElementAccessExpression(n)&&!n.questionDotToken)return {op:'get_index',object:expr(n.expression),index:index(n.argumentExpression)};

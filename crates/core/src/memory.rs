@@ -25,14 +25,16 @@ pub struct FunctionPlan{
     pub name:String,pub objects:BTreeMap<usize,Object>,pub regions:Vec<Region>,
     pub frame_bytes:usize,pub unshared_bytes:usize,pub heap_sites:usize,pub elided_sites:usize,
     pub strategy:String,
+    #[serde(default)]pub owned_sites:Vec<usize>, #[serde(default)]pub owned_frame_bytes:usize,
 }
 #[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
 pub struct ModulePlan{pub version:u32,pub mode:Mode,pub frame_budget:usize,pub functions:Vec<FunctionPlan>}
 #[derive(Default)]
-struct Facts{fields:BTreeMap<usize,BTreeSet<(String,Kind)>>,conflicts:BTreeSet<(usize,usize)>,indexed:BTreeMap<usize,usize>}
+struct Facts{fields:BTreeMap<usize,BTreeSet<(String,Kind)>>,conflicts:BTreeSet<(usize,usize)>,indexed:BTreeMap<usize,usize>,owned:BTreeSet<usize>}
 fn pair(a:usize,b:usize)->(usize,usize){(a.min(b),a.max(b))}
 fn scan(xs:&[Inst],live:&mut BTreeSet<usize>,f:&mut Facts){
     for x in xs{match x{
+        Inst::OwnedAlloc{object,..}=>{f.owned.insert(*object);f.fields.entry(*object).or_default();live.insert(*object);}
         Inst::Alloc{object}=>{
             f.fields.entry(*object).or_default();
             for &id in live.iter(){f.conflicts.insert(pair(id,*object));}
@@ -103,14 +105,16 @@ fn greedy_groups(ids:&[usize],objects:&BTreeMap<usize,Object>,f:&Facts)->Vec<Reg
 }
 fn calculate(p:&mut FunctionPlan){
     p.unshared_bytes=p.objects.values().map(|o|o.bytes).sum();
-    p.frame_bytes=p.regions.iter().map(|r|r.bytes).sum::<usize>()+p.objects.values().filter(|o|o.place==Place::Scalar).map(|o|o.fields.len()*8).sum::<usize>();
-    p.heap_sites=p.objects.values().filter(|o|o.place==Place::Heap).count();
-    p.elided_sites=p.objects.values().filter(|o|o.place==Place::Elided).count();
+    p.frame_bytes=p.owned_frame_bytes+p.regions.iter().map(|r|r.bytes).sum::<usize>()+p.objects.values().filter(|o|o.place==Place::Scalar).map(|o|o.fields.len()*8).sum::<usize>();
+    p.heap_sites=p.objects.values().filter(|o|o.place==Place::Heap).count()+if p.owned_frame_bytes==0{p.owned_sites.len()}else{0};
+    p.elided_sites=p.objects.values().filter(|o|o.place==Place::Elided).count()-p.owned_sites.len();
 }
 fn plan_function(f:&cir::Function,mode:Mode,target:Target,budget:usize)->Res<FunctionPlan>{
     let fct=facts(f);
+    let owned_frame_bytes=if target==Target::Wasm{fct.owned.len().checked_mul(cir::OWNED_CAP*8).ok_or("owned frame overflow")?}else{0};
+    let budget=budget.checked_sub(owned_frame_bytes).ok_or("owned WASM arrays exceed frame budget")?;
     let mut p=FunctionPlan{name:f.name.clone(),objects:fct.fields.iter().map(|(&id,fs)|(id,layout(fs))).collect(),
-        regions:Vec::new(),frame_bytes:0,unshared_bytes:0,heap_sites:0,elided_sites:0,strategy:String::new()};
+        regions:Vec::new(),frame_bytes:0,unshared_bytes:0,heap_sites:0,elided_sites:0,strategy:String::new(),owned_sites:fct.owned.iter().copied().collect(),owned_frame_bytes};
     let ids:Vec<_>=p.objects.iter().filter(|(_,o)|o.bytes>0).map(|(&id,_)|id).collect();
     let exact=ids.len()<=14;
     let mut groups=if exact{exact_groups(&ids,&p.objects,&fct)}else{greedy_groups(&ids,&p.objects,&fct)};
@@ -180,6 +184,8 @@ pub fn verify(m:&Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan
     if p.version!=1||p.mode!=mode||p.frame_budget!=budget||budget>64*1024*1024||p.functions.len()!=m.module().functions.len(){return Err("memory plan version, mode or function count mismatch".into());}
     for (f,plan) in m.module().functions.iter().zip(&p.functions){
         let fact=facts(f);
+        let owned_frame_bytes=if target==Target::Wasm{fact.owned.len().checked_mul(cir::OWNED_CAP*8).ok_or("owned frame overflow")?}else{0};
+        if plan.owned_sites!=fact.owned.iter().copied().collect::<Vec<_>>()||plan.owned_frame_bytes!=owned_frame_bytes||owned_frame_bytes>budget{return Err("invalid owned array storage accounting".into());}
         if f.name!=plan.name||plan.objects.len()!=fact.fields.len(){return Err("memory plan object set mismatch".into());}
         for (&id,expected) in &fact.fields{
             let o=plan.objects.get(&id).ok_or("missing object layout")?;
