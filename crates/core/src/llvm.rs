@@ -1,6 +1,6 @@
 //! Direct textual LLVM lowering of independently checked CIR, for 64-bit
 //! native hosts and wasm32. No C bridge is used for function bodies.
-use crate::{cir::{Inst,Scalar,Value,Function},cir_verify::Verified,hir::Kind};
+use crate::{cir::{Inst,Scalar,Function},cir_verify::Verified,hir::Kind};
 use std::{collections::{BTreeMap,BTreeSet},fmt::Write};
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum Target{Native,Wasm}

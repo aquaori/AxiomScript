@@ -13,7 +13,7 @@ export function cyclicLoop(n:number):number {
   let i=0;
   while(i<n){
     const a:Link={x:i,next:null};
-    const b:Link={x:2,next:a};
+    const b={x:2,next:a};
     a.next=b;
     result=result+a.next.x+b.next.x;
     i=i+1;
