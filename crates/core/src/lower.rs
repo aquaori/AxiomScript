@@ -97,6 +97,8 @@ impl Lower<'_>{
                 out.push(Inst::Number{dst:len.reg,bits:(items.len() as f64).to_bits()});
                 let length=Value::from_scalar(len);
                 s.heap.get_mut(&object).unwrap().insert("length".into(),length);
+                s.heap.get_mut(&object).unwrap().insert("$axs$array".into(),Value::Null);
+                out.push(Inst::Store{object,field:"$axs$array".into(),value:Value::Null});
                 out.push(Inst::Store{object,field:"length".into(),value:length});
                 for (i,e) in items.iter().enumerate(){
                     let field=format!("$axs${i}");let value=self.expr(e,s,out)?;
@@ -208,7 +210,7 @@ impl Lower<'_>{
         let Value::Ref{object}=self.expr(object,s,out)? else{return err("field assignment requires reference");};
         let f=s.heap.get(&object).ok_or("dead object")?;
         if !f.contains_key(field){return err("dynamic field creation or out-of-bounds fixed index unsupported");}
-        if field=="length"&&f.keys().any(|k|k.starts_with("$axs$")){return err("fixed array length mutation unsupported");}
+        if field=="length"&&f.contains_key("$axs$array"){return err("fixed array length mutation unsupported");}
         let v=self.expr(value,s,out)?;s.heap.get_mut(&object).unwrap().insert(field.to_owned(),v);
         out.push(Inst::Store{object,field:field.to_owned(),value:v});Ok(())
     }
