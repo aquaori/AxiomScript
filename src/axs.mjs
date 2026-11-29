@@ -26,6 +26,7 @@ const ctype=k=>k==='num'?'double':'int';
 export function nativeDispatch(exports,entry){
   const candidates=entry?exports.filter(f=>f.name===entry):exports;
   if(!candidates.length)throw Error('unknown entry');
+  if(candidates.some(f=>f.params.includes('buffer')))throw Error('buffer arguments require addon or WASM target, not native CLI');
   const prototypes=candidates.map(f=>'extern '+ctype(f.ret)+' axs_fn_'+f.name+'('+ (f.params.map(ctype).join(', ')||'void')+');');
   const cases=candidates.map(f=>{
     const start=entry?1:2;
@@ -41,7 +42,7 @@ export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false}
   fs.writeFileSync(out+'.plan.json',JSON.stringify(result.memory_plan,null,2));
   fs.writeFileSync(out+'.ll',result.llvm);fs.writeFileSync(out+'.cir.json',JSON.stringify(result.cir,null,2));
   const flags=['-O'+opt,'-fno-fast-math','-ffp-contract=off'];
-  if(target==='wasm'){flags.push('--target=wasm32','-nostdlib','-Wl,--no-entry',out+'.ll');if(result.batch_exports?.length)flags.push('-Wl,--export=__heap_base');}
+  if(target==='wasm'){flags.push('--target=wasm32','-nostdlib','-Wl,--no-entry',out+'.ll');if(result.batch_exports?.length||result.exports.some(f=>f.params.includes('buffer')))flags.push('-Wl,--export=__heap_base');}
   else{
     const wrapper=out+'.wrapper.c';
     fs.writeFileSync(wrapper,nativeDispatch(result.exports,dispatch?null:entry||result.exports[0].name));

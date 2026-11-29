@@ -2,7 +2,7 @@
 use serde::{Deserialize,Serialize};
 #[derive(Debug,Clone,Copy,PartialEq,Eq,PartialOrd,Ord,Serialize,Deserialize)]
 #[serde(rename_all="snake_case")]
-pub enum Kind { Num, Bool }
+pub enum Kind { Num, Bool, Buffer }
 #[derive(Debug,Clone,Serialize,Deserialize)]
 pub struct Module {pub version:u32,pub functions:Vec<Function>,#[serde(default)]pub inline_functions:Vec<InlineFunction>}
 #[derive(Debug,Clone,Serialize,Deserialize)]

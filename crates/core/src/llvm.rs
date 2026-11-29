@@ -4,9 +4,9 @@ use crate::{cir::{Inst,Scalar,Function},cir_verify::Verified,hir::Kind,memory::{
 use std::{collections::{BTreeMap,BTreeSet},fmt::Write};
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum Target{Native,Wasm}
-fn ty(k:Kind)->&'static str{match k{Kind::Num=>"double",Kind::Bool=>"i1"}}
-fn abi(k:Kind)->&'static str{match k{Kind::Num=>"double",Kind::Bool=>"i32"}}
-fn alignment(k:Kind)->usize{match k{Kind::Num=>8,Kind::Bool=>1}}
+fn ty(k:Kind)->&'static str{match k{Kind::Num=>"double",Kind::Bool=>"i1",Kind::Buffer=>"{ ptr, i32 }"}}
+fn abi(k:Kind)->&'static str{match k{Kind::Num=>"double",Kind::Bool=>"i32",Kind::Buffer=>unreachable!("buffer ABI is flattened")}}
+fn alignment(k:Kind)->usize{match k{Kind::Num=>8,Kind::Bool=>1,Kind::Buffer=>8}}
 fn scan(xs:&[Inst],fields:&mut BTreeSet<(String,Kind)>,objects:&mut BTreeSet<usize>,slots:&mut BTreeMap<usize,Kind>){
     for x in xs{match x{
         Inst::Alloc{object}=>{objects.insert(*object);}
@@ -56,7 +56,27 @@ impl<'a> Emitter<'a>{
         let t=self.fresh();
         self.line(format!("%t{t} = getelementptr double, ptr {base}, i32 %t{i}"));format!("%t{t}")
     }
+    fn buffer_parts(&mut self,b:Scalar)->(usize,usize){
+        let p=self.fresh();let n=self.fresh();
+        self.line(format!("%t{p} = extractvalue {{ ptr, i32 }} %r{}, 0",b.reg));
+        self.line(format!("%t{n} = extractvalue {{ ptr, i32 }} %r{}, 1",b.reg));(p,n)
+    }
+    fn buffer_index(&mut self,index:Scalar,n:usize)->(usize,usize){
+        let cap=self.fresh();let len=self.fresh();let lo=self.fresh();let hi=self.fresh();let range=self.fresh();let ok=self.fresh();let safe=self.fresh();let i=self.fresh();let back=self.fresh();let exact=self.fresh();let valid=self.fresh();
+        self.line(format!("%t{cap} = icmp ule i32 %t{n}, 10000000"));
+        self.line(format!("%t{len} = uitofp i32 %t{n} to double"));
+        self.line(format!("%t{lo} = fcmp oge double %r{}, 0.000000e+00",index.reg));
+        self.line(format!("%t{hi} = fcmp olt double %r{}, %t{len}",index.reg));
+        self.line(format!("%t{range} = and i1 %t{lo}, %t{hi}"));
+        self.line(format!("%t{ok} = and i1 %t{range}, %t{cap}"));
+        self.line(format!("%t{safe} = select i1 %t{ok}, double %r{}, double 0.000000e+00",index.reg));
+        self.line(format!("%t{i} = fptoui double %t{safe} to i32"));
+        self.line(format!("%t{back} = uitofp i32 %t{i} to double"));
+        self.line(format!("%t{exact} = fcmp oeq double %t{back}, %r{}",index.reg));
+        self.line(format!("%t{valid} = and i1 %t{ok}, %t{exact}"));(i,valid)
+    }
     fn to_abi(&mut self,v:Scalar)->String{
+        if v.kind==Kind::Buffer{let (p,n)=self.buffer_parts(v);return format!("ptr %t{p}, i32 %t{n}");}
         if v.kind==Kind::Num{format!("double %r{}",v.reg)}else{
             let t=self.fresh();self.line(format!("%t{t} = zext i1 %r{} to i32",v.reg));format!("i32 %t{t}")
         }
@@ -140,6 +160,23 @@ impl<'a> Emitter<'a>{
                     self.line(format!("br label %idx_end{id}"));self.label(&format!("idx_end{id}"));
                 }
             }
+            Inst::BufferLength{buffer,dst}=>{
+                let (_,n)=self.buffer_parts(*buffer);self.line(format!("%r{} = uitofp i32 %t{n} to double",dst.reg));
+            }
+            Inst::BufferLoad{buffer,index,fallback,dst}=>{
+                let (p,n)=self.buffer_parts(*buffer);let (i,valid)=self.buffer_index(*index,n);let id=self.fresh();let ptr=self.fresh();let val=self.fresh();
+                self.line(format!("br i1 %t{valid}, label %buf_load{id}, label %buf_default{id}"));
+                self.label(&format!("buf_load{id}"));self.line(format!("%t{ptr} = getelementptr double, ptr %t{p}, i32 %t{i}"));
+                self.line(format!("%t{val} = load double, ptr %t{ptr}, align 8"));self.line(format!("br label %buf_end{id}"));
+                self.label(&format!("buf_default{id}"));self.line(format!("br label %buf_end{id}"));
+                self.label(&format!("buf_end{id}"));self.line(format!("%r{} = phi double [ %t{val}, %buf_load{id} ], [ %r{}, %buf_default{id} ]",dst.reg,fallback.reg));
+            }
+            Inst::BufferStore{buffer,index,value}=>{
+                let (p,n)=self.buffer_parts(*buffer);let (i,valid)=self.buffer_index(*index,n);let id=self.fresh();let ptr=self.fresh();
+                self.line(format!("br i1 %t{valid}, label %buf_store{id}, label %buf_end{id}"));
+                self.label(&format!("buf_store{id}"));self.line(format!("%t{ptr} = getelementptr double, ptr %t{p}, i32 %t{i}"));
+                self.line(format!("store double %r{}, ptr %t{ptr}, align 8",value.reg));self.line(format!("br label %buf_end{id}"));self.label(&format!("buf_end{id}"));
+            }
             Inst::ReadRef{..}=>{}, // reference identity and topology are static
             Inst::Release{drop,..}=>for id in drop{if self.plan.unwrap().objects[id].place==Place::Heap{self.line(format!("call void @free(ptr %o{id})"));}},
             Inst::Call{dst,function,args}=>{
@@ -174,12 +211,18 @@ impl<'a> Emitter<'a>{
     }
     fn function(&mut self,f:&Function,p:&'a FunctionPlan,attr:Option<usize>){
         self.plan=Some(p);
-        let params=f.params.iter().map(|v|format!("{} %{}{}",abi(v.kind),if v.kind==Kind::Num{"r"}else{"a"},v.reg)).collect::<Vec<_>>().join(", ");
+        let params=f.params.iter().map(|v|if v.kind==Kind::Buffer{format!("ptr %p{}, i32 %n{}",v.reg,v.reg)}else{format!("{} %{}{}",abi(v.kind),if v.kind==Kind::Num{"r"}else{"a"},v.reg)}).collect::<Vec<_>>().join(", ");
         let linkage=if f.exported{""}else{"internal "};
         let attr=attr.map_or(String::new(),|a|format!(" #{a}"));
         let _=writeln!(self.out,"define {linkage}{} @axs_fn_{}({params}){attr} {{",abi(f.ret),f.name);
         self.label("entry");
-        for p in &f.params{if p.kind==Kind::Bool{self.line(format!("%r{} = icmp ne i32 %a{}, 0",p.reg,p.reg));}}
+        for p in &f.params{
+            if p.kind==Kind::Bool{self.line(format!("%r{} = icmp ne i32 %a{}, 0",p.reg,p.reg));}
+            if p.kind==Kind::Buffer{
+                let t=self.fresh();self.line(format!("%t{t} = insertvalue {{ ptr, i32 }} poison, ptr %p{}, 0",p.reg));
+                self.line(format!("%r{} = insertvalue {{ ptr, i32 }} %t{t}, i32 %n{}, 1",p.reg,p.reg));
+            }
+        }
         let mut fields=BTreeSet::new();let mut objects=BTreeSet::new();let mut slots=BTreeMap::new();
         scan(&f.body,&mut fields,&mut objects,&mut slots);
         for (slot,k) in slots{self.line(format!("%s{slot} = alloca {}, align {}",ty(k),alignment(k)));}

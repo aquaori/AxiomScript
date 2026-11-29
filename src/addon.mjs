@@ -4,22 +4,27 @@ import {spawnSync} from 'node:child_process';
 const ctype=k=>k==='num'?'double':'int';
 export function wrapper(exports,batches=[]){
   const out=['#include <node_api.h>','#include <stdbool.h>','#include <stdint.h>','#define CHECK(x) do { if ((x)!=napi_ok) { napi_throw_error(env,0,"AXS N-API operation failed"); return NULL; } } while(0)'];
+  out.push('static int buffer(napi_env,napi_value,double**,size_t*);');
   for(const f of exports){
-    if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name)||![f.ret,...f.params].every(k=>['num','bool'].includes(k)))throw Error('invalid addon signature');
-    out.push('extern '+ctype(f.ret)+' axs_fn_'+f.name+'('+ (f.params.map(ctype).join(', ')||'void')+');');
+    if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name)||!['num','bool'].includes(f.ret)||!f.params.every(k=>['num','bool','buffer'].includes(k)))throw Error('invalid addon signature');
+    out.push('extern '+ctype(f.ret)+' axs_fn_'+f.name+'('+ (f.params.flatMap(k=>k==='buffer'?['double*','uint32_t']:[ctype(k)]).join(', ')||'void')+');');
     out.push('static napi_value wrap_'+f.name+'(napi_env env,napi_callback_info info){',
       '  size_t argc='+ (f.params.length+1)+'; napi_value args['+(f.params.length+1)+'],result;',
       '  CHECK(napi_get_cb_info(env,info,&argc,args,NULL,NULL));',
       '  if(argc!='+f.params.length+'){napi_throw_type_error(env,0,"AXS argument count mismatch");return NULL;}');
     for(const [i,k] of f.params.entries()){
+      if(k==='buffer'){
+        out.push('  double *a'+i+'=NULL; size_t n'+i+'=0; if(!buffer(env,args['+i+'],&a'+i+',&n'+i+')||n'+i+'>10000000){napi_throw_type_error(env,0,"AXS borrowed Float64Array required");return NULL;}');
+        continue;
+      }
       out.push('  napi_valuetype t'+i+'; CHECK(napi_typeof(env,args['+i+'],&t'+i+'));',
         '  if(t'+i+'!='+(k==='num'?'napi_number':'napi_boolean')+'){napi_throw_type_error(env,0,"AXS argument type mismatch");return NULL;}',
         '  '+(k==='num'?'double':'bool')+' a'+i+'; CHECK('+(k==='num'?'napi_get_value_double':'napi_get_value_bool')+'(env,args['+i+'],&a'+i+'));');
     }
-    out.push('  '+ctype(f.ret)+' v=axs_fn_'+f.name+'('+f.params.map((_,i)=>'a'+i).join(',')+');',
+    out.push('  '+ctype(f.ret)+' v=axs_fn_'+f.name+'('+f.params.flatMap((k,i)=>k==='buffer'?['a'+i,'(uint32_t)n'+i]:['a'+i]).join(',')+');',
       '  CHECK('+(f.ret==='num'?'napi_create_double':'napi_get_boolean')+'(env,v'+(f.ret==='bool'?'!=0':'')+',&result));return result;}');
   }
-  if(batches.length){
+  if(batches.length||exports.some(f=>f.params.includes('buffer'))){
     out.push('static int buffer(napi_env env,napi_value v,double **data,size_t *len){napi_typedarray_type kind; napi_value ab;size_t off;bool typed=false,regular=false,detached=false;void *ptr=NULL;',
       'if(napi_is_typedarray(env,v,&typed)!=napi_ok||!typed)return 0;',
       'if(napi_get_typedarray_info(env,v,&kind,len,&ptr,&ab,&off)!=napi_ok||kind!=napi_float64_array)return 0;',

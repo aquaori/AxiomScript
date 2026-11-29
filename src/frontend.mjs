@@ -23,13 +23,15 @@ export function extractHIR(file) {
   const kind=n=>{
     if(n?.kind===ts.SyntaxKind.NumberKeyword)return 'num';
     if(n?.kind===ts.SyntaxKind.BooleanKeyword)return 'bool';
+    if(bufferType(n))return 'buffer';
     fail(n||sf,'explicit number or boolean signature required');
   };
   const name=n=>{if(ts.isIdentifier(n)||ts.isStringLiteral(n)){if(n.text.startsWith('$axs$'))fail(n,'reserved internal field');return n.text;}fail(n,'fixed field name required');};
   const index=n=>{if(!ts.isNumericLiteral(n)||!Number.isSafeInteger(Number(n.text))||Number(n.text)<0||Number(n.text)>4095)fail(n,'fixed array index must be an integer literal in 0..4095');return Number(n.text);};
   const fixedIndex=n=>ts.isNumericLiteral(n)&&Number.isSafeInteger(Number(n.text))&&Number(n.text)>=0&&Number(n.text)<=4095;
   const builtin=n=>checker.getSymbolAtLocation(n)?.declarations?.every(d=>program.isSourceFileDefaultLibrary(d.getSourceFile()));
-  const primitive=n=>[ts.SyntaxKind.NumberKeyword,ts.SyntaxKind.BooleanKeyword].includes(n?.kind);
+  const bufferType=n=>!!n&&ts.isTypeReferenceNode(n)&&ts.isIdentifier(n.typeName)&&n.typeName.text==='Float64Array'&&!n.typeArguments&&builtin(n.typeName);
+  const primitive=n=>[ts.SyntaxKind.NumberKeyword,ts.SyntaxKind.BooleanKeyword].includes(n?.kind)||bufferType(n);
   for(const n of sf.statements) {
     if(ts.isInterfaceDeclaration(n)||ts.isTypeAliasDeclaration(n))continue;
     if(!ts.isFunctionDeclaration(n)||!n.name||!n.body||n.typeParameters||n.asteriskToken||n.modifiers?.some(m=>m.kind!==ts.SyntaxKind.ExportKeyword))fail(n,'only plain synchronous functions and type declarations are supported');

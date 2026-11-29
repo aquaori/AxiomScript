@@ -11,7 +11,7 @@ export function interpret(module,name,args,{fuel=1000000,depthLimit=128}={}){
     const get=(map,k)=>{if(!map.has(k))throw Error('missing runtime value '+k);return map.get(k);};
     const scalar=s=>get(regs,s.reg);
     const val=v=>v.kind==='ref'?get(heap,v.object):v.kind==='null'?null:scalar(v);
-    for(let i=0;i<args.length;i++){const p=f.params[i];if(typeof args[i]!== (p.kind==='num'?'number':'boolean'))throw Error('argument kind mismatch');regs.set(p.reg,args[i]);}
+    for(let i=0;i<args.length;i++){const p=f.params[i];if(p.kind==='buffer'?!(args[i] instanceof Float64Array)||!(args[i].buffer instanceof ArrayBuffer)||args[i].length>10000000:typeof args[i]!== (p.kind==='num'?'number':'boolean'))throw Error('argument kind mismatch');regs.set(p.reg,args[i]);}
     function block(xs){
       for(const x of xs){tick();switch(x.op){
         case 'number':regs.set(x.dst,Buffer.from(x.bits,'hex').readDoubleBE());break;
@@ -29,6 +29,9 @@ export function interpret(module,name,args,{fuel=1000000,depthLimit=128}={}){
         case 'load':regs.set(x.dst.reg,get(get(heap,x.object),x.field));break;
         case 'index_load':{const i=scalar(x.index),f=get(heap,x.object);regs.set(x.dst.reg,Number.isInteger(i)&&i>=0&&i<x.len?get(f,'$axs$'+i):scalar(x.fallback));break;}
         case 'index_store':{const i=scalar(x.index);if(Number.isInteger(i)&&i>=0&&i<x.len)get(heap,x.object).set('$axs$'+i,scalar(x.value));break;}
+        case 'buffer_length':regs.set(x.dst.reg,scalar(x.buffer).length);break;
+        case 'buffer_load':regs.set(x.dst.reg,scalar(x.buffer)[scalar(x.index)]??scalar(x.fallback));break;
+        case 'buffer_store':scalar(x.buffer)[scalar(x.index)]=scalar(x.value);break;
         case 'read_ref':if(get(get(heap,x.object),x.field)!==val(x.value))throw Error('reference identity mismatch');break;
         case 'release':{
           const dropped=new Set(x.drop.map(id=>get(heap,id)));

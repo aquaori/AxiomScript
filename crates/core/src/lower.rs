@@ -92,14 +92,20 @@ impl Lower<'_>{
         Ok(len)
     }
     fn dynamic_set(&mut self,object:&Expr,index:&Expr,value:&Expr,s:&mut State,out:&mut Vec<Inst>)->Res<()>{
-        let Value::Ref{object}=self.expr(object,s,out)? else{return err("dynamic write requires known array identity");};
+        let target=self.expr(object,s,out)?;
         let index=scalar(self.expr(index,s,out)?)?;
         let value=scalar(self.expr(value,s,out)?)?;
         if index.kind!=Kind::Num||value.kind!=Kind::Num{return err("Float64Array write requires number");}
+        if let Value::Buffer{reg}=target{out.push(Inst::BufferStore{buffer:Scalar{reg,kind:Kind::Buffer},index,value});return Ok(());}
+        let Value::Ref{object}=target else{return err("dynamic write requires known array identity");};
         let len=self.array_info(s,object,true)?;
         out.push(Inst::IndexStore{object,len,index,value});Ok(())
     }
     fn get_field(&mut self,v:Value,field:&str,s:&State,out:&mut Vec<Inst>)->Res<Value>{
+        if let Value::Buffer{reg}=v{
+            if field!="length"{return err("borrowed buffer supports only length and explicit indexed fallback");}
+            let dst=self.new_reg(Kind::Num);out.push(Inst::BufferLength{buffer:Scalar{reg,kind:Kind::Buffer},dst});return Ok(Value::from_scalar(dst));
+        }
         if let Value::Ref{object}=v{
             let value=*s.heap.get(&object).and_then(|h|h.get(field)).ok_or("unknown property or dead object")?;
             if let Some(a)=value.scalar(){
@@ -142,7 +148,7 @@ impl Lower<'_>{
                 out.push(Inst::Alloc{object});s.heap.insert(object,BTreeMap::new());
                 for f in fields{
                     if f.name=="__proto__"||f.name.starts_with("$axs$")||s.heap[&object].contains_key(&f.name){return err("invalid object field");}
-                    let value=self.expr(&f.value,s,out)?;if matches!(value,Value::Choice{..}){return err("guarded reference fields are unsupported");}
+                    let value=self.expr(&f.value,s,out)?;if matches!(value,Value::Choice{..}|Value::Buffer{..}){return err("guarded reference fields are unsupported");}
                     s.heap.get_mut(&object).unwrap().insert(f.name.clone(),value);
                     out.push(Inst::Store{object,field:f.name.clone(),value});
                 }
@@ -161,7 +167,7 @@ impl Lower<'_>{
                 out.push(Inst::Store{object,field:"$axs$array".into(),value:Value::Null});
                 out.push(Inst::Store{object,field:"length".into(),value:length});
                 for (i,e) in items.iter().enumerate(){
-                    let field=format!("$axs${i}");let value=self.expr(e,s,out)?;if matches!(value,Value::Choice{..}){return err("guarded reference fields are unsupported");}
+                    let field=format!("$axs${i}");let value=self.expr(e,s,out)?;if matches!(value,Value::Choice{..}|Value::Buffer{..}){return err("guarded reference fields are unsupported");}
                     s.heap.get_mut(&object).unwrap().insert(field.clone(),value);
                     out.push(Inst::Store{object,field,value});
                 }
@@ -177,13 +183,16 @@ impl Lower<'_>{
                 out.push(Inst::Store{object,field:"$axs$typed64".into(),value:Value::Null});Ok(v)
             }
             Expr::IndexOr{object,index,fallback}=>{
-                let Value::Ref{object}=self.expr(object,s,out)? else{return err("indexed read requires known array identity");};
+                let target=self.expr(object,s,out)?;
                 let index=scalar(self.expr(index,s,out)?)?;
                 if !pure(fallback,s){return err("index fallback must be total and side-effect-free");}
                 let fallback=scalar(self.expr(fallback,s,out)?)?;
                 if index.kind!=Kind::Num||fallback.kind!=Kind::Num{return err("numeric index and fallback required");}
+                let dst=self.new_reg(Kind::Num);
+                if let Value::Buffer{reg}=target{out.push(Inst::BufferLoad{buffer:Scalar{reg,kind:Kind::Buffer},index,fallback,dst});return Ok(Value::from_scalar(dst));}
+                let Value::Ref{object}=target else{return err("indexed read requires known array identity");};
                 let len=self.array_info(s,object,false)?;
-                let dst=self.new_reg(Kind::Num);out.push(Inst::IndexLoad{object,len,index,fallback,dst});Ok(Value::from_scalar(dst))
+                out.push(Inst::IndexLoad{object,len,index,fallback,dst});Ok(Value::from_scalar(dst))
             }
             Expr::GetIndex{object,index}=>{
                 self.expr(&Expr::Get{object:object.clone(),field:format!("$axs${index}")},s,out)
@@ -214,6 +223,7 @@ impl Lower<'_>{
                     return Ok(Value::from_scalar(dst));
                 }
                 let a=self.expr(left,s,out)?;let b=self.expr(right,s,out)?;
+                if matches!(a,Value::Buffer{..})||matches!(b,Value::Buffer{..}){return err("borrowed buffer identity/comparison unsupported");}
                 if op=="==="||op=="!=="{
                     if matches!(a,Value::Choice{..})||matches!(b,Value::Choice{..}){
                         if self.candidates(a).is_ok()&&self.candidates(b).is_ok(){
@@ -288,6 +298,12 @@ impl Lower<'_>{
     }
     fn set_field(&mut self,object:&Expr,field:&str,value:&Expr,s:&mut State,out:&mut Vec<Inst>)->Res<()>{
         let target=self.expr(object,s,out)?;
+        if let Value::Buffer{reg}=target{
+            let i=field.strip_prefix("$axs$").and_then(|s|s.parse::<usize>().ok()).ok_or("borrowed buffer supports only indexed writes")?;
+            let index=self.number(i as f64,out);let value=scalar(self.expr(value,s,out)?)?;
+            if value.kind!=Kind::Num{return err("borrowed buffer requires numeric store");}
+            out.push(Inst::BufferStore{buffer:Scalar{reg,kind:Kind::Buffer},index,value});return Ok(());
+        }
         let ids=self.candidates(target)?;
         for id in &ids{
             let f=s.heap.get(id).ok_or("dead object")?;
@@ -296,7 +312,7 @@ impl Lower<'_>{
         }
         let v=self.expr(value,s,out)?;
         if field.starts_with("$axs$")&&ids.iter().any(|id|s.heap[id].contains_key("$axs$typed64"))&&v.scalar().map(|x|x.kind)!=Some(Kind::Num){return err("Float64Array write requires number");}
-        if matches!(v,Value::Choice{..}){return err("guarded reference fields are unsupported");}
+        if matches!(v,Value::Choice{..}|Value::Buffer{..}){return err("guarded reference or borrowed buffer fields are unsupported");}
         if let Value::Ref{object}=target{
             s.heap.get_mut(&object).unwrap().insert(field.to_owned(),v);
             out.push(Inst::Store{object,field:field.to_owned(),value:v});return Ok(());
@@ -487,6 +503,7 @@ pub fn lower_with_cache(m:&hir::Module,budget:usize,cache:&mut crate::pac::Cache
     if m.version!=1||m.functions.is_empty()||m.functions.len()>1024||!(1..=4096).contains(&budget){return err("invalid HIR version or compilation budget");}
     let mut signatures=BTreeMap::new();
     for f in &m.functions{
+        if f.ret==Kind::Buffer{return err("borrowed buffer cannot escape as a return value");}
         if !valid_name(&f.name)||signatures.insert(f.name.clone(),(f.params.iter().map(|p|p.kind).collect(),f.ret)).is_some(){return err("invalid or duplicate function name");}
     }
     let mut inline=BTreeMap::new();

@@ -9,12 +9,12 @@ pub type Slot=usize;
 pub struct Scalar {pub reg:Reg,pub kind:Kind}
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(tag="kind",rename_all="snake_case")]
-pub enum Value { Num{reg:Reg}, Bool{reg:Reg,constant:Option<bool>}, Ref{object:Obj}, Null, #[serde(skip)] Choice{reg:Reg,set:usize} }
+pub enum Value { Num{reg:Reg}, Bool{reg:Reg,constant:Option<bool>}, Buffer{reg:Reg}, Ref{object:Obj}, Null, #[serde(skip)] Choice{reg:Reg,set:usize} }
 impl Value {
     pub fn scalar(self)->Option<Scalar>{
-        match self {Self::Num{reg}=>Some(Scalar{reg,kind:Kind::Num}),Self::Bool{reg,..}=>Some(Scalar{reg,kind:Kind::Bool}),_=>None}
+        match self {Self::Num{reg}=>Some(Scalar{reg,kind:Kind::Num}),Self::Bool{reg,..}=>Some(Scalar{reg,kind:Kind::Bool}),Self::Buffer{reg}=>Some(Scalar{reg,kind:Kind::Buffer}),_=>None}
     }
-    pub fn from_scalar(s:Scalar)->Self{match s.kind{Kind::Num=>Self::Num{reg:s.reg},Kind::Bool=>Self::Bool{reg:s.reg,constant:None}}}
+    pub fn from_scalar(s:Scalar)->Self{match s.kind{Kind::Num=>Self::Num{reg:s.reg},Kind::Bool=>Self::Bool{reg:s.reg,constant:None},Kind::Buffer=>Self::Buffer{reg:s.reg}}}
 }
 #[derive(Debug,Clone,Serialize,Deserialize)]
 #[serde(tag="op",rename_all="snake_case")]
@@ -28,6 +28,7 @@ pub enum Inst {
     ReadRef{object:Obj,field:String,value:Value},
     IndexLoad{object:Obj,len:usize,index:Scalar,fallback:Scalar,dst:Scalar},
     IndexStore{object:Obj,len:usize,index:Scalar,value:Scalar},
+    BufferLength{buffer:Scalar,dst:Scalar}, BufferLoad{buffer:Scalar,index:Scalar,fallback:Scalar,dst:Scalar}, BufferStore{buffer:Scalar,index:Scalar,value:Scalar},
     Release{roots:Vec<Obj>,drop:Vec<Obj>},
     Call{dst:Scalar,function:String,args:Vec<Scalar>},
     If{cond:Scalar,yes:Vec<Inst>,no:Vec<Inst>},
