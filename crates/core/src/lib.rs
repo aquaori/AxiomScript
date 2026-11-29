@@ -187,3 +187,5 @@ pub mod cir;
 pub mod lower;
 pub mod cir_verify;
 pub mod llvm;
+
+pub mod symbolic;

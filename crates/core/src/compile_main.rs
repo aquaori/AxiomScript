@@ -1,4 +1,4 @@
-use axs_core::{hir,cir,cir_verify,lower,llvm};
+use axs_core::{hir,cir,cir_verify,lower,llvm,symbolic};
 use std::io::{self,Read};
 use serde_json::json;
 fn run()->Result<(),String>{
@@ -17,15 +17,17 @@ fn run()->Result<(),String>{
     if verify_only{
         let m:cir::Module=serde_json::from_str(&input).map_err(|e|e.to_string())?;
         cir_verify::verify(&m)?;
+        symbolic::audit(&m).map_err(str::to_owned)?;
         println!("verified CIR structure, types and finite-path memory operations");
         return Ok(());
     }
     let h:hir::Module=serde_json::from_str(&input).map_err(|e|e.to_string())?;
     let c=lower::lower(&h,budget)?;
     let v=cir_verify::verify(&c)?;
+    let audit=symbolic::audit(&c).map_err(str::to_owned)?;
     let code=llvm::emit(v,target);
     let exports=c.functions.iter().filter(|f|f.exported).map(|f|json!({"name":f.name,"ret":f.ret,"params":f.params.iter().map(|x|x.kind).collect::<Vec<_>>() })).collect::<Vec<_>>();
-    println!("{}",json!({"version":1,"llvm":code,"cir":c,"exports":exports}));
+    println!("{}",json!({"version":1,"llvm":code,"cir":c,"exports":exports,"proof_audit":audit}));
     Ok(())
 }
 fn main(){if let Err(e)=run(){eprintln!("AXS compile: {e}");std::process::exit(1);}}
