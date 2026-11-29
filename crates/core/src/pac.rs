@@ -5,6 +5,7 @@ use serde::{Serialize,Deserialize};
 use std::{collections::{BTreeMap,VecDeque},fs,io::{Read,Write},path::Path};
 const FORMAT:u32=1;
 const MAX_ENTRIES:usize=4096;
+const MAX_QUERIES:usize=16384;
 const MAX_BYTES:usize=32*1024*1024;
 #[derive(Debug,Clone,Serialize,Deserialize)]
 pub struct Step{pub to:usize,pub from:Option<usize>,pub worlds:Mask}
@@ -97,48 +98,71 @@ fn canonical(g:&Graph)->Result<Graph>{
 #[derive(Serialize,Deserialize)]
 struct Entry{graph:Graph,proof:ExactProof}
 #[derive(Serialize,Deserialize)]
-struct Disk{version:u32,entries:Vec<Entry>}
+struct Disk{version:u32,entries:Vec<Entry>,#[serde(default)]queries:Vec<Query>}
+#[derive(Serialize,Deserialize)]
+struct Query{site:String,entry:usize}
 #[derive(Debug,Default,Serialize)]
-pub struct Stats{pub hits:usize,pub misses:usize,pub entries:usize,pub repaired:usize,pub reused_witness_bits:usize,pub full_derivations:usize}
+pub struct Stats{pub hits:usize,pub misses:usize,pub entries:usize,pub repaired:usize,pub reused_witness_bits:usize,pub full_derivations:usize,pub query_hits:usize,pub query_repairs:usize,pub queries:usize}
 #[derive(Default)]
-pub struct Cache{entries:BTreeMap<Graph,ExactProof>,pub hits:usize,pub misses:usize,repaired:usize,reused_witness_bits:usize,full_derivations:usize}
+pub struct Cache{entries:BTreeMap<Graph,ExactProof>,pub hits:usize,pub misses:usize,repaired:usize,reused_witness_bits:usize,full_derivations:usize,queries:BTreeMap<String,Graph>,query_hits:usize,query_repairs:usize}
 impl Cache{
-    pub fn stats(&self)->Stats{Stats{hits:self.hits,misses:self.misses,entries:self.entries.len(),repaired:self.repaired,reused_witness_bits:self.reused_witness_bits,full_derivations:self.full_derivations}}
-    pub fn solve(&mut self,g:&Graph)->Result<Certificate>{
+    pub fn stats(&self)->Stats{Stats{hits:self.hits,misses:self.misses,entries:self.entries.len(),repaired:self.repaired,reused_witness_bits:self.reused_witness_bits,full_derivations:self.full_derivations,query_hits:self.query_hits,query_repairs:self.query_repairs,queries:self.queries.len()}}
+    pub fn solve(&mut self,g:&Graph)->Result<Certificate>{self.solve_internal(g,None)}
+    pub fn solve_at(&mut self,g:&Graph,site:&str)->Result<Certificate>{
+        if site.len()>1024{return self.solve(g);}
+        self.solve_internal(g,Some(site))
+    }
+    fn remember(&mut self,site:Option<&str>,key:&Graph){
+        if let Some(site)=site{if self.entries.contains_key(key)&&(self.queries.len()<MAX_QUERIES||self.queries.contains_key(site)){self.queries.insert(site.into(),key.clone());}}
+    }
+    fn solve_internal(&mut self,g:&Graph,site:Option<&str>)->Result<Certificate>{
         let key=canonical(g)?;
         if let Some(p)=self.entries.get(&key){
-            verify_exact(g,p)?;self.hits+=1;return Ok(p.certificate.clone());
+            verify_exact(g,p)?;let cert=p.certificate.clone();self.hits+=1;
+            if site.and_then(|x|self.queries.get(x))==Some(&key){self.query_hits+=1;}
+            self.remember(site,&key);return Ok(cert);
         }
         self.misses+=1;
         // Bounded selection of structurally compatible witnesses. Reuse is
         // optional; exact graph equality remains the fast path.
-        let candidate=self.entries.iter().rev().take(32).filter(|(g,_)|g.worlds==key.worlds&&g.allocated==key.allocated)
+        let prior=site.and_then(|x|self.queries.get(x)).filter(|g|g.worlds==key.worlds&&g.allocated==key.allocated).and_then(|g|self.entries.get(g));
+        let contextual=prior.is_some();
+        let candidate=prior.or_else(||self.entries.iter().rev().take(32).filter(|(g,_)|g.worlds==key.worlds&&g.allocated==key.allocated)
             .min_by_key(|(g,_)|g.roots.iter().zip(&key.roots).filter(|(a,b)|a!=b).count()+g.edges.len().abs_diff(key.edges.len()))
-            .map(|(_,p)|p);
+            .map(|(_,p)|p));
         let p=if let Some(old)=candidate{
             let (p,reused)=repair_exact(&key,old)?;
-            self.repaired+=1;self.reused_witness_bits+=reused;p
+            self.repaired+=1;if contextual{self.query_repairs+=1;}self.reused_witness_bits+=reused;p
         }else{self.full_derivations+=1;derive(&key)?};
         let cert=p.certificate.clone();
-        if self.entries.len()<MAX_ENTRIES{self.entries.insert(key,p);}
-        Ok(cert)
+        if self.entries.len()<MAX_ENTRIES{self.entries.insert(key.clone(),p);}
+        self.remember(site,&key);Ok(cert)
     }
     pub fn load(path:&Path)->std::result::Result<Self,String>{
         let f=match fs::File::open(path){Ok(f)=>f,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(Self::default()),Err(e)=>return Err(e.to_string())};
         let mut data=Vec::new();f.take((MAX_BYTES+1) as u64).read_to_end(&mut data).map_err(|e|e.to_string())?;
         if data.len()>MAX_BYTES{return Err("PAC cache file exceeds budget".into());}
         let disk:Disk=serde_json::from_slice(&data).map_err(|e|format!("invalid PAC cache: {e}"))?;
-        if disk.version!=FORMAT||disk.entries.len()>MAX_ENTRIES{return Err("PAC cache version or entry budget mismatch".into());}
+        if disk.version!=FORMAT||disk.entries.len()>MAX_ENTRIES||disk.queries.len()>MAX_QUERIES{return Err("PAC cache version or entry budget mismatch".into());}
         let mut cache=Self::default();
+        let mut keys=Vec::new();
         for e in disk.entries{
             let g=canonical(&e.graph).map_err(str::to_owned)?;
             verify_exact(&g,&e.proof).map_err(str::to_owned)?;
+            keys.push(g.clone());
             if cache.entries.insert(g,e.proof).is_some(){return Err("duplicate PAC cache key".into());}
+        }
+        for q in disk.queries{
+            if q.site.len()>1024{return Err("invalid PAC query site".into());}
+            let g=keys.get(q.entry).ok_or("invalid PAC query dependency")?.clone();
+            if cache.queries.insert(q.site,g).is_some(){return Err("duplicate PAC query site".into());}
         }
         Ok(cache)
     }
     pub fn save(&self,path:&Path)->std::result::Result<(),String>{
-        let disk=Disk{version:FORMAT,entries:self.entries.iter().map(|(g,p)|Entry{graph:g.clone(),proof:p.clone()}).collect()};
+        let index:BTreeMap<_,_>=self.entries.keys().enumerate().map(|(i,g)|(g,i)).collect();
+        let queries=self.queries.iter().filter_map(|(site,g)|index.get(g).map(|&entry|Query{site:site.clone(),entry})).collect();
+        let disk=Disk{version:FORMAT,entries:self.entries.iter().map(|(g,p)|Entry{graph:g.clone(),proof:p.clone()}).collect(),queries};
         let data=serde_json::to_vec(&disk).map_err(|e|e.to_string())?;
         if data.len()>MAX_BYTES{return Err("PAC cache exceeds disk budget".into());}
         if let Some(dir)=path.parent(){if !dir.as_os_str().is_empty(){fs::create_dir_all(dir).map_err(|e|e.to_string())?;}}

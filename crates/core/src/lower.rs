@@ -12,7 +12,7 @@ struct Carry{slots:Vec<(u32,Slot,Kind)>,refs:BTreeMap<u32,Value>,ref_slots:BTree
 #[derive(Clone)]
 enum End {Return(Kind),Loop(Carry),Join(Carry),Inline(BTreeSet<u32>)}
 struct Lower<'a> {
-    cache: &'a mut crate::pac::Cache,
+    cache: &'a mut crate::pac::Cache, query_scope:String, query_index:usize,
     inline:BTreeMap<String,hir::InlineFunction>, active:BTreeSet<String>, choices:Vec<BTreeSet<usize>>, effects:BTreeMap<String,crate::effects::Effect>,
     signatures:BTreeMap<String,(Vec<Kind>,Kind)>, reg:usize,obj:usize,slot:usize,branches:usize,budget:usize,
 }
@@ -481,7 +481,8 @@ impl Lower<'_>{
             edges.push(Edge{from:index[&id],to:*index.get(object).ok_or("dangling heap edge")?,when:1});
         }}}
         let g=Graph{worlds:1,allocated:vec![1;ids.len()],roots:roots.clone(),edges};
-        let cert=self.cache.solve(&g).map_err(str::to_owned)?;
+        let site=format!("{}#{}",self.query_scope,self.query_index);self.query_index+=1;
+        let cert=self.cache.solve_at(&g,&site).map_err(str::to_owned)?;
         let drop:Vec<_>=ids.iter().enumerate().filter(|(i,_)|cert.drop[*i]!=0).map(|(_,id)|*id).collect();
         if !drop.is_empty(){
             let root_ids=ids.iter().enumerate().filter(|(i,_)|roots[*i]!=0).map(|(_,id)|*id).collect();
@@ -694,10 +695,10 @@ pub fn lower_with_cache(m:&hir::Module,budget:usize,cache:&mut crate::pac::Cache
     }
     let mut inline=BTreeMap::new();
     for f in &m.inline_functions{if !valid_name(&f.name)||signatures.contains_key(&f.name)||inline.insert(f.name.clone(),f.clone()).is_some(){return err("invalid inline helper name");}}
-    let mut l=Lower{cache,inline,active:BTreeSet::new(),choices:Vec::new(),effects:crate::effects::summarize(m)?,signatures,reg:0,obj:0,slot:0,branches:0,budget};
+    let mut l=Lower{cache,query_scope:String::new(),query_index:0,inline,active:BTreeSet::new(),choices:Vec::new(),effects:crate::effects::summarize(m)?,signatures,reg:0,obj:0,slot:0,branches:0,budget};
     let mut functions=Vec::new();
     for f in &m.functions{
-        l.branches=1;
+        l.branches=1;l.query_scope=f.name.clone();l.query_index=0;
         let mut s=State::default();let mut params=Vec::new();
         for p in &f.params{
             let v=l.new_reg(p.kind);
