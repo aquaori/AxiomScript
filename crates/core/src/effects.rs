@@ -4,12 +4,12 @@ use serde::Serialize;
 use std::collections::{BTreeMap,BTreeSet};
 #[derive(Clone,Debug,Default,PartialEq,Eq,Serialize)]
 pub struct Effect{
-    pub reads:BTreeSet<String>,pub writes:BTreeSet<String>,
+    pub reads:BTreeSet<String>,pub writes:BTreeSet<String>,pub nullable_writes:BTreeSet<String>,
     pub calls:BTreeSet<String>,pub allocates:bool,pub indexed_read:bool,pub indexed_write:bool,
 }
 impl Effect{
     fn merge(&mut self,e:&Self){
-        self.reads.extend(e.reads.iter().cloned());self.writes.extend(e.writes.iter().cloned());
+        self.reads.extend(e.reads.iter().cloned());self.writes.extend(e.writes.iter().cloned());self.nullable_writes.extend(e.nullable_writes.iter().cloned());
         self.calls.extend(e.calls.iter().cloned());self.allocates|=e.allocates;
         self.indexed_read|=e.indexed_read;self.indexed_write|=e.indexed_write;
     }
@@ -29,13 +29,16 @@ fn expr(x:&Expr,e:&mut Effect){
         Expr::Num{..}|Expr::Bool{..}|Expr::Null|Expr::Var{..}=>{}
     }
 }
+fn explicit_null(e:&Expr)->bool{match e{
+    Expr::Null=>true,Expr::Conditional{yes,no,..}=>explicit_null(yes)||explicit_null(no),_=>false
+}}
 pub fn local(xs:&[Stmt])->Effect{
     let mut e=Effect::default();
     for s in xs{match &s.node{
         Statement::Let{value,..}|Statement::Assign{value,..}|Statement::Return{value}|Statement::Eval{value}=>expr(value,&mut e),
-        Statement::Set{object,field,value}=>{e.writes.insert(field.clone());expr(object,&mut e);expr(value,&mut e);}
+        Statement::Set{object,field,value}=>{e.writes.insert(field.clone());if explicit_null(value){e.nullable_writes.insert(field.clone());}expr(object,&mut e);expr(value,&mut e);}
         Statement::UpdateField{object,field,value,..}=>{e.reads.insert(field.clone());e.writes.insert(field.clone());expr(object,&mut e);expr(value,&mut e);}
-        Statement::SetIndex{object,index,value}=>{e.indexed_write=true;e.writes.insert(format!("{}{}", "$axs$",index));expr(object,&mut e);expr(value,&mut e);}
+        Statement::SetIndex{object,index,value}=>{e.indexed_write=true;let f=format!("{}{}", "$axs$",index);if explicit_null(value){e.nullable_writes.insert(f.clone());}e.writes.insert(f);expr(object,&mut e);expr(value,&mut e);}
         Statement::SetDynamicIndex{object,index,value}=>{e.indexed_write=true;expr(object,&mut e);expr(index,&mut e);expr(value,&mut e);}
         Statement::If{cond,yes,no}=>{expr(cond,&mut e);e.merge(&local(yes));e.merge(&local(no));}
         Statement::While{cond,body}=>{expr(cond,&mut e);e.merge(&local(body));}

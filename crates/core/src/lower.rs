@@ -3,6 +3,8 @@
 use crate::{hir::{self,Expr,Statement,Stmt,Kind},cir::{self,Inst,Value,Scalar,Slot},Graph,Edge};
 use std::collections::{BTreeMap,BTreeSet};
 type Res<T>=Result<T,String>;
+const NULL_REF:usize=usize::MAX;
+fn tag_id(id:usize)->f64{if id==NULL_REF{-1.0}else{id as f64}}
 #[derive(Debug,Clone)]
 struct Binding {value:Value,mutable:bool}
 #[derive(Debug,Clone,Default)]
@@ -75,9 +77,10 @@ fn assignment_edges<'a>(xs:&'a [Stmt],out:&mut Vec<(u32,&'a Expr)>){
 fn abstract_refs(e:&Expr,env:&BTreeMap<u32,BTreeSet<usize>>,heap:&cir::Heap,dynamic:&BTreeMap<(usize,String),BTreeSet<usize>>)->BTreeSet<usize>{
     match e{
         Expr::Var{id}=>env.get(id).cloned().unwrap_or_default(),
+        Expr::Null=>BTreeSet::from([NULL_REF]),
         Expr::Get{object,field}=>abstract_refs(object,env,heap,dynamic).iter().flat_map(|id|{
             if let Some(ids)=dynamic.get(&(*id,field.clone())){return ids.clone();}
-            match heap.get(id).and_then(|h|h.get(field)){Some(Value::Ref{object})=>BTreeSet::from([*object]),_=>BTreeSet::new()}
+            match heap.get(id).and_then(|h|h.get(field)){Some(Value::Ref{object})=>BTreeSet::from([*object]),Some(Value::Null)=>BTreeSet::from([NULL_REF]),_=>BTreeSet::new()}
         }).collect(),
         Expr::GetIndex{object,index}=>abstract_refs(&Expr::Get{object:object.clone(),field:format!("$axs${index}")},env,heap,dynamic),
         Expr::Conditional{yes,no,..}=>{let mut a=abstract_refs(yes,env,heap,dynamic);a.extend(abstract_refs(no,env,heap,dynamic));a},
@@ -97,6 +100,7 @@ impl Lower<'_>{
     fn candidates(&self,v:Value)->Res<BTreeSet<usize>>{
         match v{
             Value::Ref{object}=>Ok(BTreeSet::from([object])),
+            Value::Null=>Ok(BTreeSet::from([NULL_REF])),
             Value::Choice{set,..}=>self.choices.get(set).cloned().ok_or("unknown alias set".into()),
             _=>err("non-null reference required"),
         }
@@ -104,6 +108,7 @@ impl Lower<'_>{
     fn tag(&mut self,v:Value,out:&mut Vec<Inst>)->Res<Scalar>{
         match v{
             Value::Ref{object}=>Ok(self.number(object as f64,out)),
+            Value::Null=>Ok(self.number(-1.0,out)),
             Value::Choice{reg,..}=>Ok(Scalar{reg,kind:Kind::Num}),
             _=>err("non-null reference required"),
         }
@@ -129,7 +134,7 @@ impl Lower<'_>{
     // Finite edge abstraction. Physical tags carry exact runtime identity;
     // synthetic reference fields give the independent cut checker a may-edge
     // superset. Shape compatibility is a conservative candidate heuristic.
-    fn widen_edges(&mut self,s:&mut State,fields:&BTreeSet<String>,out:&mut Vec<Inst>)->Res<()>{
+    fn widen_edges(&mut self,s:&mut State,fields:&BTreeSet<String>,nullable:&BTreeSet<String>,out:&mut Vec<Inst>)->Res<()>{
         fn shape(h:&BTreeMap<String,Value>)->Vec<(String,Option<Kind>)>{
             h.iter().filter(|(f,_)|!f.starts_with("$axs$edge$"))
                 .map(|(f,v)|(f.clone(),v.scalar().map(|a|a.kind))).collect()
@@ -138,20 +143,25 @@ impl Lower<'_>{
         for (&id,fs) in &s.heap{
             for (field,v) in fs{
                 if !fields.contains(field)||s.dynamic.contains_key(&(id,field.clone())){continue;}
-                if let Value::Ref{object}=v{
-                    let target=s.heap.get(object).ok_or("dead edge target")?;
-                    let target_keys:Vec<_>=shape(target).into_iter().map(|(k,_)|k).collect();
-                    let domain:BTreeSet<_>=s.heap.iter().filter(|(_,h)|shape(h).into_iter().map(|(k,_)|k).eq(target_keys.iter().cloned())).map(|(&i,_)|i).collect();
+                if matches!(v,Value::Ref{..}|Value::Null){
+                    let initial=if let Value::Ref{object}=v{*object}else{NULL_REF};
+                    let mut domain:BTreeSet<_>=if initial==NULL_REF{s.heap.keys().copied().collect()}else{
+                        let target=s.heap.get(&initial).ok_or("dead edge target")?;
+                        let target_keys:Vec<_>=shape(target).into_iter().map(|(k,_)|k).collect();
+                        s.heap.iter().filter(|(_,h)|shape(h).into_iter().map(|(k,_)|k).eq(target_keys.iter().cloned())).map(|(&i,_)|i).collect()
+                    };
+                    if initial==NULL_REF||nullable.contains(field){domain.insert(NULL_REF);}
                     if domain.len()>128{return err("finite edge domain budget exceeded");}
-                    work.push((id,field.clone(),*object,domain));
+                    work.push((id,field.clone(),initial,domain));
                 }
             }
         }
         for (id,field,initial,domain) in work{
-            let value=Value::from_scalar(self.number(initial as f64,out));
+            let value=Value::from_scalar(self.number(tag_id(initial),out));
             let h=s.heap.get_mut(&id).unwrap();h.insert(field.clone(),value);
             out.push(Inst::Store{object:id,field:field.clone(),value});
             for &target in &domain{
+                if target==NULL_REF{continue;}
                 let edge=format!("$axs$edge${}:${field}:${target}",field.len());
                 let value=Value::Ref{object:target};
                 h.insert(edge.clone(),value);out.push(Inst::Store{object:id,field:edge,value});
@@ -182,6 +192,7 @@ impl Lower<'_>{
             out.push(Inst::ReadRef{object,field:field.into(),value});return Ok(value);
         }
         let ids=self.candidates(v)?;
+        if ids.contains(&NULL_REF){return err("nullable reference requires a non-null local guard before dereference");}
         let tag=self.tag(v,out)?;
         let mut values=Vec::new();
         for object in ids{values.push((object,self.get_field(Value::Ref{object},field,s,out)?));}
@@ -427,6 +438,7 @@ impl Lower<'_>{
             }
         }
         let ids=self.candidates(target)?;
+        if ids.contains(&NULL_REF){return err("nullable reference requires a non-null local guard before store");}
         for id in &ids{
             let f=s.heap.get(id).ok_or("dead object")?;
             if !f.contains_key(field){return err("dynamic field creation or out-of-bounds fixed index unsupported");}
@@ -472,6 +484,7 @@ impl Lower<'_>{
         for (id,b) in &s.vars{if needed.contains(id){
             if matches!(b.value,Value::Ref{..}|Value::Choice{..}){
                 for object in self.candidates(b.value)?{
+                    if object==NULL_REF{continue;}
                     let i=*index.get(&object).ok_or("live binding points to dead object")?;roots[i]=1;
                 }
             }
@@ -534,7 +547,7 @@ impl Lower<'_>{
                     let actual=s.vars.get(id).ok_or("missing carried reference")?.value;
                     if let Some(slot)=carry.ref_slots.get(id){
                         let actual_ids=self.candidates(actual)?;
-                        if actual_ids.iter().any(|i|!carry.heap.contains_key(i)){return err("branch-local reference escapes guarded join or loop");}
+                        if actual_ids.iter().any(|i|*i!=NULL_REF&&!carry.heap.contains_key(i)){return err("branch-local reference escapes guarded join or loop");}
                         if let Some(domain)=carry.ref_domains.get(id){if !actual_ids.is_subset(domain){return err("loop backedge alias outside inferred fixed point");}}
                         let value=self.tag(actual,out)?;out.push(Inst::SlotStore{slot:*slot,value});
                     }else if actual!=*v{return err("reference identity changes across control-flow boundary");}
@@ -544,6 +557,22 @@ impl Lower<'_>{
                 if matches!(end,End::Loop(_)){out.push(Inst::Continue);}Ok(())
             }
         }
+    }
+    fn refine_null(&mut self,cond:&Expr,truth:bool,s:&mut State){
+        let Expr::Binary{operator,left,right}=cond else{return;};
+        if !matches!(operator.as_str(),"==="|"!=="){return;}
+        let id=match (left.as_ref(),right.as_ref()){
+            (Expr::Var{id},Expr::Null)|(Expr::Null,Expr::Var{id})=>*id,_=>return,
+        };
+        let Some(b)=s.vars.get_mut(&id) else{return;};
+        let Value::Choice{reg,set}=b.value else{return;};
+        let mut domain=self.choices[set].clone();
+        let nonnull=(operator=="!==")==truth;
+        if nonnull{domain.remove(&NULL_REF);}else{domain.retain(|i|*i==NULL_REF);}
+        if domain.is_empty(){return;}
+        b.value=if domain.len()==1{
+            let object=*domain.iter().next().unwrap();if object==NULL_REF{Value::Null}else{Value::Ref{object}}
+        }else{let set=self.choices.len();self.choices.push(domain);Value::Choice{reg,set}};
     }
     fn needed(rest:&[Stmt],end:&End)->BTreeSet<u32>{
         let mut needed=BTreeSet::new();collect_stmts(rest,&mut needed);
@@ -580,34 +609,40 @@ impl Lower<'_>{
                 // Non-escaping branch-local heaps and scalar live-outs use a
                 // shared continuation. The verifier checks both fallthrough heaps.
                 if falls_through(yes)&&falls_through(no){
-                    let mut fields=crate::effects::region(yes,&self.effects).writes;
-                    fields.extend(crate::effects::region(no,&self.effects).writes);
+                    let ye=crate::effects::region(yes,&self.effects);let ne=crate::effects::region(no,&self.effects);
+                    let mut fields=ye.writes;fields.extend(ne.writes);
+                    let mut nullable=ye.nullable_writes;nullable.extend(ne.nullable_writes);
                     // Try the invariant-preserving join first; on failure use
                     // the existing path-specialized lowering. No speculative
                     // instructions are committed until both branches succeed.
                     let checkpoint=(self.reg,self.obj,self.slot,self.branches);let choices=self.choices.len();
                     let needed=Self::needed(rest,end);
                     let mut prefix=Vec::new();
-                    let mut base=s.clone();self.widen_edges(&mut base,&fields,&mut prefix)?;
+                    let mut base=s.clone();self.widen_edges(&mut base,&fields,&nullable,&mut prefix)?;
                     let mut carry=self.carry(&base,&mut prefix);
                     for (&id,&v) in &carry.refs{
-                        if matches!(v,Value::Ref{..}|Value::Choice{..}){
+                        if matches!(v,Value::Ref{..}|Value::Choice{..}|Value::Null){
                             let slot=self.slot;self.slot+=1;let value=self.tag(v,&mut prefix)?;
                             prefix.push(Inst::SlotInit{slot,value});carry.ref_slots.insert(id,slot);
                         }
                     }
                     let join=End::Join(carry.clone());
                     let mut a=base.clone();let mut b=base.clone();
+                    self.refine_null(cond,true,&mut a);self.refine_null(cond,false,&mut b);
                     a.pinned.extend(base.heap.keys().copied());b.pinned.extend(base.heap.keys().copied());
                     let mut ai=Vec::new();let mut bi=Vec::new();
                     if self.list(yes,&mut a,&mut ai,&join).is_ok()&&self.list(no,&mut b,&mut bi,&join).is_ok(){
                         *s=base;out.extend(prefix);out.push(Inst::Join{cond:c,yes:ai,no:bi});
                         for (id,slot,k) in carry.slots{let dst=self.new_reg(k);out.push(Inst::SlotLoad{slot,dst});s.vars.get_mut(&id).unwrap().value=Value::from_scalar(dst);}
+                        let mut assignments=Vec::new();assignment_edges(yes,&mut assignments);assignment_edges(no,&mut assignments);
+                        let assigned:BTreeSet<_>=assignments.iter().map(|(id,_)|*id).collect();
                         for (id,slot) in carry.ref_slots{
                             let av=a.vars[&id].value;let bv=b.vars[&id].value;
                             let mut candidates=self.candidates(av)?;candidates.extend(self.candidates(bv)?);
                             let old=s.vars[&id].value;
-                            let value=if av==old&&bv==old{old}else if candidates.len()==1{Value::Ref{object:*candidates.iter().next().unwrap()}}else{
+                            let value=if !assigned.contains(&id)||av==old&&bv==old{old}else if candidates.len()==1{
+                                let object=*candidates.iter().next().unwrap();if object==NULL_REF{Value::Null}else{Value::Ref{object}}
+                            }else{
                                 let dst=self.new_reg(Kind::Num);out.push(Inst::SlotLoad{slot,dst});
                                 let set=self.choices.len();self.choices.push(candidates);Value::Choice{reg:dst.reg,set}
                             };
@@ -621,6 +656,7 @@ impl Lower<'_>{
                 if matches!(end,End::Join(_)|End::Inline(_)){return err("path-specialized terminator cannot enter a shared continuation");}
                 self.branches+=1;if self.branches>self.budget{return err("path specialization budget exceeded");}
                 let mut a=s.clone();let mut b=s.clone();let mut ai=Vec::new();let mut bi=Vec::new();
+                self.refine_null(cond,true,&mut a);self.refine_null(cond,false,&mut b);
                 let y:Vec<_>=yes.iter().chain(rest).cloned().collect();let n:Vec<_>=no.iter().chain(rest).cloned().collect();
                 self.list(&y,&mut a,&mut ai,end)?;self.list(&n,&mut b,&mut bi,end)?;
                 out.push(Inst::If{cond:c,yes:ai,no:bi});return Ok(true);
@@ -628,8 +664,8 @@ impl Lower<'_>{
             Statement::While{cond,body}=>{
                 // Inductive shape invariant: identities, reference edges
                 // and field kinds are unchanged at the loop backedge.
-                let fields=crate::effects::region(body,&self.effects).writes;
-                self.widen_edges(s,&fields,out)?;
+                let effects=crate::effects::region(body,&self.effects);
+                self.widen_edges(s,&effects.writes,&effects.nullable_writes,out)?;
                 let mut carry=self.carry(s,out);
                 carry.ref_domains=self.loop_domains(s,body)?;
                 for (&id,_) in &carry.ref_domains{
