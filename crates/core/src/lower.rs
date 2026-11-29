@@ -13,6 +13,7 @@ struct Carry{slots:Vec<(u32,Slot,Kind)>,refs:BTreeMap<u32,Value>,heap:cir::Heap}
 enum End {Return(Kind),Loop(Carry),Join(Carry)}
 struct Lower<'a> {
     cache: &'a mut crate::pac::Cache,
+    inline:BTreeMap<String,hir::InlineFunction>, active:BTreeSet<String>,
     signatures:BTreeMap<String,(Vec<Kind>,Kind)>, reg:usize,obj:usize,slot:usize,branches:usize,budget:usize,
 }
 fn scalar(v:Value)->Res<Scalar>{v.scalar().ok_or_else(||"scalar value required".into())}
@@ -32,6 +33,8 @@ fn collect_expr(e:&Expr,s:&mut BTreeSet<u32>){
     match e{
         Expr::Var{id}=>{s.insert(*id);}
         Expr::Object{fields}=>for f in fields{collect_expr(&f.value,s)},
+        Expr::Array{items}=>for e in items{collect_expr(e,s)},
+        Expr::GetIndex{object,..}=>collect_expr(object,s),
         Expr::Get{object,..}=>collect_expr(object,s),
         Expr::Unary{value,..}=>collect_expr(value,s),
         Expr::Binary{left,right,..}=>{collect_expr(left,s);collect_expr(right,s);}
@@ -51,7 +54,7 @@ fn collect_stmts(stmts:&[Stmt],s:&mut BTreeSet<u32>){
     for st in stmts{match &st.node{
         Statement::Let{value,..}|Statement::Return{value}|Statement::Eval{value}=>collect_expr(value,s),
         Statement::Assign{id,value}=>{s.insert(*id);collect_expr(value,s);}
-        Statement::Set{object,value,..}=>{collect_expr(object,s);collect_expr(value,s);}
+        Statement::Set{object,value,..}|Statement::SetIndex{object,value,..}=>{collect_expr(object,s);collect_expr(value,s);}
         Statement::If{cond,yes,no}=>{collect_expr(cond,s);collect_stmts(yes,s);collect_stmts(no,s);}
         Statement::While{cond,body}=>{collect_expr(cond,s);collect_stmts(body,s);}
         Statement::Block{body}=>collect_stmts(body,s),
@@ -78,12 +81,32 @@ impl Lower<'_>{
                 if self.obj>100_000{return err("object site budget exceeded");}
                 out.push(Inst::Alloc{object});s.heap.insert(object,BTreeMap::new());
                 for f in fields{
-                    if f.name=="__proto__"||s.heap[&object].contains_key(&f.name){return err("invalid object field");}
+                    if f.name=="__proto__"||f.name.starts_with("$axs$")||s.heap[&object].contains_key(&f.name){return err("invalid object field");}
                     let value=self.expr(&f.value,s,out)?;
                     s.heap.get_mut(&object).unwrap().insert(f.name.clone(),value);
                     out.push(Inst::Store{object,field:f.name.clone(),value});
                 }
                 Ok(Value::Ref{object})
+            }
+            Expr::Array{items}=>{
+                if items.len()>4096{return err("fixed array size budget exceeded");}
+                let object=self.obj;self.obj+=1;
+                if self.obj>100_000{return err("object site budget exceeded");}
+                out.push(Inst::Alloc{object});s.heap.insert(object,BTreeMap::new());
+                let len=self.new_reg(Kind::Num);
+                out.push(Inst::Number{dst:len.reg,bits:(items.len() as f64).to_bits()});
+                let length=Value::from_scalar(len);
+                s.heap.get_mut(&object).unwrap().insert("length".into(),length);
+                out.push(Inst::Store{object,field:"length".into(),value:length});
+                for (i,e) in items.iter().enumerate(){
+                    let field=format!("$axs${i}");let value=self.expr(e,s,out)?;
+                    s.heap.get_mut(&object).unwrap().insert(field.clone(),value);
+                    out.push(Inst::Store{object,field,value});
+                }
+                Ok(Value::Ref{object})
+            }
+            Expr::GetIndex{object,index}=>{
+                self.expr(&Expr::Get{object:object.clone(),field:format!("$axs${index}")},s,out)
             }
             Expr::Get{object,field}=>{
                 let Value::Ref{object}=self.expr(object,s,out)? else{return err("property access requires known reference");};
@@ -138,6 +161,20 @@ impl Lower<'_>{
                 let dst=self.new_reg(k);out.push(Inst::Binary{dst,operator:operator.clone(),left:a,right:b});Ok(Value::from_scalar(dst))
             }
             Expr::Call{function,args}=>{
+                if let Some(f)=self.inline.get(function).cloned(){
+                    if f.params.len()!=args.len(){return err("inline call arity mismatch");}
+                    if self.active.len()>=32||self.active.contains(function){return err("recursive reference-valued helper unsupported");}
+                    let mut vars=BTreeMap::new();
+                    for (id,arg) in f.params.iter().zip(args){
+                        let v=self.expr(arg,s,out)?;
+                        if vars.insert(*id,Binding{value:v,mutable:true}).is_some(){return err("duplicate inline parameter");}
+                    }
+                    let saved=std::mem::replace(&mut s.vars,vars);
+                    self.active.insert(function.clone());
+                    let result=self.inline_body(&f.body,s,out);
+                    self.active.remove(function);s.vars=saved;
+                    return result;
+                }
                 let (params,ret)=self.signatures.get(function).cloned().ok_or("unsupported call target")?;
                 if params.len()!=args.len(){return err("call arity mismatch");}
                 let mut vals=Vec::new();
@@ -145,6 +182,35 @@ impl Lower<'_>{
                 let dst=self.new_reg(ret);out.push(Inst::Call{dst,function:function.clone(),args:vals});Ok(Value::from_scalar(dst))
             }
         }
+    }
+    // Inline straight-line reference helpers hygienically. Arguments are
+    // evaluated once, in order; heap identity remains in the caller. Reclaim
+    // only at caller statement boundaries, never from the isolated callee map.
+    fn inline_body(&mut self,body:&[Stmt],s:&mut State,out:&mut Vec<Inst>)->Res<Value>{
+        for (i,st) in body.iter().enumerate(){match &st.node{
+            Statement::Let{id,mutable,value}=>{
+                if s.vars.contains_key(id){return err("duplicate inline local");}
+                let v=self.expr(value,s,out)?;s.vars.insert(*id,Binding{value:v,mutable:*mutable});
+            }
+            Statement::Assign{id,value}=>{
+                if !s.vars.get(id).is_some_and(|b|b.mutable){return err("invalid inline assignment");}
+                let v=self.expr(value,s,out)?;s.vars.get_mut(id).unwrap().value=v;
+            }
+            Statement::Set{object,field,value}=>self.set_field(object,field,value,s,out)?,
+            Statement::SetIndex{object,index,value}=>self.set_field(object,&format!("$axs${index}"),value,s,out)?,
+            Statement::Eval{value}=>{self.expr(value,s,out)?;}
+            Statement::Return{value} if i+1==body.len()=>return self.expr(value,s,out),
+            _=>return err("reference helper requires straight-line body with final return"),
+        }}
+        err("missing inline return")
+    }
+    fn set_field(&mut self,object:&Expr,field:&str,value:&Expr,s:&mut State,out:&mut Vec<Inst>)->Res<()>{
+        let Value::Ref{object}=self.expr(object,s,out)? else{return err("field assignment requires reference");};
+        let f=s.heap.get(&object).ok_or("dead object")?;
+        if !f.contains_key(field){return err("dynamic field creation or out-of-bounds fixed index unsupported");}
+        if field=="length"&&f.keys().any(|k|k.starts_with("$axs$")){return err("fixed array length mutation unsupported");}
+        let v=self.expr(value,s,out)?;s.heap.get_mut(&object).unwrap().insert(field.to_owned(),v);
+        out.push(Inst::Store{object,field:field.to_owned(),value:v});Ok(())
     }
     fn reclaim(&mut self,s:&mut State,needed:&BTreeSet<u32>,out:&mut Vec<Inst>)->Res<()>{
         let ids:Vec<_>=s.heap.keys().copied().collect();
@@ -273,12 +339,8 @@ impl Lower<'_>{
                 if !s.vars.get(id).is_some_and(|b|b.mutable){return err("assignment to unknown or immutable local");}
                 let v=self.expr(value,s,out)?;s.vars.get_mut(id).unwrap().value=v;
             }
-            Statement::Set{object,field,value}=>{
-                let Value::Ref{object}=self.expr(object,s,out)? else{return err("field assignment requires reference");};
-                if !s.heap.get(&object).is_some_and(|h|h.contains_key(field)){return err("dynamic field creation unsupported");}
-                let v=self.expr(value,s,out)?;s.heap.get_mut(&object).unwrap().insert(field.clone(),v);
-                out.push(Inst::Store{object,field:field.clone(),value:v});
-            }
+            Statement::Set{object,field,value}=>self.set_field(object,field,value,s,out)?,
+            Statement::SetIndex{object,index,value}=>self.set_field(object,&format!("$axs${index}"),value,s,out)?,
             Statement::Eval{value}=>{self.expr(value,s,out)?;}
             Statement::Return{value}=>{
                 let End::Return(k)=end else{return err("return from loop requires future control-flow support");};
@@ -304,7 +366,9 @@ pub fn lower_with_cache(m:&hir::Module,budget:usize,cache:&mut crate::pac::Cache
     for f in &m.functions{
         if !valid_name(&f.name)||signatures.insert(f.name.clone(),(f.params.iter().map(|p|p.kind).collect(),f.ret)).is_some(){return err("invalid or duplicate function name");}
     }
-    let mut l=Lower{cache,signatures,reg:0,obj:0,slot:0,branches:0,budget};
+    let mut inline=BTreeMap::new();
+    for f in &m.inline_functions{if !valid_name(&f.name)||signatures.contains_key(&f.name)||inline.insert(f.name.clone(),f.clone()).is_some(){return err("invalid inline helper name");}}
+    let mut l=Lower{cache,inline,active:BTreeSet::new(),signatures,reg:0,obj:0,slot:0,branches:0,budget};
     let mut functions=Vec::new();
     for f in &m.functions{
         l.branches=1;

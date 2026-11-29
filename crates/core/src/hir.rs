@@ -4,7 +4,9 @@ use serde::{Deserialize,Serialize};
 #[serde(rename_all="snake_case")]
 pub enum Kind { Num, Bool }
 #[derive(Debug,Clone,Serialize,Deserialize)]
-pub struct Module {pub version:u32,pub functions:Vec<Function>}
+pub struct Module {pub version:u32,pub functions:Vec<Function>,#[serde(default)]pub inline_functions:Vec<InlineFunction>}
+#[derive(Debug,Clone,Serialize,Deserialize)]
+pub struct InlineFunction{pub name:String,pub params:Vec<u32>,pub body:Vec<Stmt>}
 #[derive(Debug,Clone,Serialize,Deserialize)]
 pub struct Function {pub name:String,pub exported:bool,pub params:Vec<Param>,pub ret:Kind,pub body:Vec<Stmt>}
 #[derive(Debug,Clone,Serialize,Deserialize)]
@@ -15,7 +17,7 @@ pub struct Field {pub name:String,pub value:Expr}
 #[serde(tag="op",rename_all="snake_case")]
 pub enum Expr {
     Num{bits:String}, Bool{value:bool}, Null, Var{id:u32},
-    Object{fields:Vec<Field>}, Get{object:Box<Expr>,field:String},
+    Object{fields:Vec<Field>}, Array{items:Vec<Expr>}, Get{object:Box<Expr>,field:String}, GetIndex{object:Box<Expr>,index:u32},
     Unary{operator:String,value:Box<Expr>},
     Binary{operator:String,left:Box<Expr>,right:Box<Expr>},
     Call{function:String,args:Vec<Expr>},
@@ -26,7 +28,7 @@ pub struct Stmt {pub span:String,#[serde(flatten)]pub node:Statement}
 #[serde(tag="op",rename_all="snake_case")]
 pub enum Statement {
     Let{id:u32,mutable:bool,value:Expr}, Assign{id:u32,value:Expr},
-    Set{object:Expr,field:String,value:Expr},
+    Set{object:Expr,field:String,value:Expr}, SetIndex{object:Expr,index:u32,value:Expr},
     If{cond:Expr,yes:Vec<Stmt>,no:Vec<Stmt>},
     While{cond:Expr,body:Vec<Stmt>},
     Block{body:Vec<Stmt>}, Return{value:Expr}, Eval{value:Expr},
