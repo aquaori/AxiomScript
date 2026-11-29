@@ -1,0 +1,50 @@
+// Bounded reference interpreter for CIR; not used by native codegen.
+// Use only with independently verified CIR. Explicit heap effects are executed.
+export function interpret(module,name,args,{fuel=1000000,depthLimit=128}={}){
+  const funcs=new Map(module.functions.map(f=>[f.name,f]));
+  let steps=0,allocations=0,releases=0,live=0,peak=0;
+  function tick(){if(++steps>fuel)throw Error('interpreter fuel exhausted');}
+  function call(name,args,depth){
+    if(depth>depthLimit)throw Error('interpreter recursion budget exceeded');
+    const f=funcs.get(name);if(!f||args.length!==f.params.length)throw Error('invalid call');
+    const regs=new Map(),slots=new Map(),heap=new Map();
+    const get=(map,k)=>{if(!map.has(k))throw Error('missing runtime value '+k);return map.get(k);};
+    const scalar=s=>get(regs,s.reg);
+    const val=v=>v.kind==='ref'?get(heap,v.object):v.kind==='null'?null:scalar(v);
+    for(let i=0;i<args.length;i++){const p=f.params[i];if(typeof args[i]!== (p.kind==='num'?'number':'boolean'))throw Error('argument kind mismatch');regs.set(p.reg,args[i]);}
+    function block(xs){
+      for(const x of xs){tick();switch(x.op){
+        case 'number':regs.set(x.dst,Buffer.from(x.bits,'hex').readDoubleBE());break;
+        case 'boolean':regs.set(x.dst,x.value);break;
+        case 'unary':regs.set(x.dst.reg,x.operator==='-'?-scalar(x.value):!scalar(x.value));break;
+        case 'binary':{
+          const a=scalar(x.left),b=scalar(x.right);
+          const ops={'+':()=>a+b,'-':()=>a-b,'*':()=>a*b,'/':()=>a/b,'<':()=>a<b,'>':()=>a>b,'<=':()=>a<=b,'>=':()=>a>=b,'===':()=>a===b,'!==':()=>a!==b};
+          if(!Object.hasOwn(ops,x.operator))throw Error('invalid binary operation');
+          regs.set(x.dst.reg,ops[x.operator]());break;
+        }
+        case 'alloc':if(heap.has(x.object))throw Error('double allocation');heap.set(x.object,new Map());allocations++;live++;peak=Math.max(peak,live);break;
+        case 'store':get(heap,x.object).set(x.field,val(x.value));break;
+        case 'load':regs.set(x.dst.reg,get(get(heap,x.object),x.field));break;
+        case 'read_ref':if(get(get(heap,x.object),x.field)!==val(x.value))throw Error('reference identity mismatch');break;
+        case 'release':{
+          const dropped=new Set(x.drop.map(id=>get(heap,id)));
+          for(const [id,o] of heap)if(!x.drop.includes(id))for(const v of o.values())if(dropped.has(v))throw Error('retained object has released edge');
+          for(const id of x.drop){if(!heap.delete(id))throw Error('double release');releases++;live--;}break;
+        }
+        case 'call':regs.set(x.dst.reg,call(x.function,x.args.map(scalar),depth+1));break;
+        case 'if':{const r=block(scalar(x.cond)?x.yes:x.no);if(r)return r;break;}
+        case 'slot_init':case 'slot_store':slots.set(x.slot,scalar(x.value));break;
+        case 'slot_load':regs.set(x.dst.reg,get(slots,x.slot));break;
+        case 'loop':while(true){tick();if(block(x.header))throw Error('invalid loop header');if(!scalar(x.cond))break;const r=block(x.body);if(r?.kind!=='continue')throw Error('invalid loop backedge');}break;
+        case 'continue':return {kind:'continue'};
+        case 'return':return {kind:'return',value:scalar(x.value)};
+        default:throw Error('unsupported CIR opcode '+x.op);
+      }}
+    }
+    const r=block(f.body);if(r?.kind!=='return'||heap.size!==0)throw Error('invalid return or live objects');
+    return r.value;
+  }
+  const value=call(name,args,0);
+  return {value,steps,allocations,releases,peakLiveObjects:peak};
+}

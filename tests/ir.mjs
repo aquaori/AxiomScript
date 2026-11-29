@@ -5,13 +5,14 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {compileIR,linkIR,invoke} from '../src/axs.mjs';
+import {interpret} from '../src/interpret.mjs';
 import {ts} from '../src/compiler.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'axs-ir-'));
 const run=(cmd,args)=>{const p=spawnSync(cmd,args,{encoding:'utf8',timeout:10000});if(p.error||p.status!==0)throw Error(p.error?.message||p.stderr||'native failure');return p.stdout.trim();};
 const arg=x=>typeof x==='boolean'?String(Number(x)):Object.is(x,-0)?'-0':String(x);
 const normal=s=>/^[-+]?nan$/i.test(s)?NaN:/^\+?inf(?:inity)?$/i.test(s)?Infinity:/^-inf(?:inity)?$/i.test(s)?-Infinity:Number(s);
-let native=0,wasm=0,rejected=0;
+let native=0,wasm=0,interpreted=0,rejected=0;
 try{
   for(const filename of ['graph.ts','loops.ts']){
     const file=path.join(root,'examples',filename);
@@ -39,6 +40,7 @@ try{
     }
     for(const [name,args] of cases){
       const v=js[name](...args);const expected=typeof v==='boolean'?Number(v):v;
+      const interpretedResult=interpret(a.cir,name,args);assert(Object.is(interpretedResult.value,v));assert.equal(interpretedResult.allocations,interpretedResult.releases);interpreted++;
       assert(Object.is(normal(run(exe,[name,...args.map(arg)])),expected),'native '+name+' '+args);native++;
       assert(Object.is(instance.exports[name](...args.map(x=>typeof x==='boolean'?Number(x):x)),expected),'wasm '+name+' '+args);wasm++;
     }
@@ -56,7 +58,7 @@ try{
   ]){
     const p=path.join(dir,'bad.ts');fs.writeFileSync(p,code);assert.throws(()=>compileIR(p));rejected++;
   }
-  const report={native,wasm,rejected,backend:'direct LLVM IR',proof:'CIR independent replay'};
+  const report={native,wasm,interpreted,rejected,backend:'direct LLVM IR',proof:'CIR independent replay'};
   console.log(JSON.stringify(report,null,2));
   if(process.env.AXS_IR_REPORT)fs.writeFileSync(process.env.AXS_IR_REPORT,JSON.stringify(report,null,2)+'\n');
 }finally{fs.rmSync(dir,{recursive:true,force:true});}

@@ -19,7 +19,7 @@ impl Value {
 #[derive(Debug,Clone,Serialize,Deserialize)]
 #[serde(tag="op",rename_all="snake_case")]
 pub enum Inst {
-    Number{dst:Reg,bits:u64}, Boolean{dst:Reg,value:bool},
+    Number{dst:Reg,#[serde(with="hex_bits")] bits:u64}, Boolean{dst:Reg,value:bool},
     Unary{dst:Scalar,operator:String,value:Scalar},
     Binary{dst:Scalar,operator:String,left:Scalar,right:Scalar},
     Alloc{object:Obj}, Store{object:Obj,field:String,value:Value},
@@ -36,3 +36,14 @@ pub enum Inst {
 pub struct Function {pub name:String,pub exported:bool,pub params:Vec<Scalar>,pub ret:Kind,pub body:Vec<Inst>}
 #[derive(Debug,Clone,Serialize,Deserialize)]
 pub struct Module {pub version:u32,pub functions:Vec<Function>}
+
+ // JSON numbers cannot round-trip every u64 in JavaScript. Use exact hex.
+mod hex_bits {
+    use serde::{Deserialize,Serializer,Deserializer};
+    pub fn serialize<S:Serializer>(bits:&u64,s:S)->Result<S::Ok,S::Error>{s.serialize_str(&format!("{bits:016x}"))}
+    pub fn deserialize<'de,D:Deserializer<'de>>(d:D)->Result<u64,D::Error>{
+        let s=String::deserialize(d)?;
+        if s.len()!=16{return Err(serde::de::Error::custom("expected 16 hex digits"));}
+        u64::from_str_radix(&s,16).map_err(serde::de::Error::custom)
+    }
+}
