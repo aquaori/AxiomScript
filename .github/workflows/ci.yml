@@ -20,6 +20,12 @@ jobs:
           sudo apt-get install -y clang lld
           npm install --ignore-scripts --no-audit --no-fund
           cargo build --release --bins
+          echo 'AXS_CARGO_LOCK_BEGIN'
+          cat Cargo.lock
+          echo 'AXS_CARGO_LOCK_END'
+          echo 'AXS_NPM_LOCK_BEGIN'
+          cat package-lock.json
+          echo 'AXS_NPM_LOCK_END'
       - name: Rust unit and exhaustive tests
         run: cargo test --release
       - name: Test original compiler and independent Rust proof replay

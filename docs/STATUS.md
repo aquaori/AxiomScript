@@ -1,22 +1,42 @@
-# Implementation and research status
+# Research status
 
-The archived HTML uses the old OwnerScript name. AxiomScript (AXS) is the same project.
+This is a bounded executable prototype, not a completed research language.
 
-- Bootstrap: TypeScript Compiler API, path-specialized C emitter, native/WASM, differential and sanitizer suite.
-- Rust finite-world PRF: masks for at most 64 explicitly supplied worlds, monotone delta propagation, separate closure checker. No symbolic TS-to-world extraction or loop abstraction yet.
-- Minimum cut: fixed single-world potential graph, additive proof costs; bounded reference implementation.
-- JRRS: exact subset partition optimizer for at most 14 objects with externally established single-instance lifetimes. It optimizes a synthetic additive allocation/retention objective; not yet connected to emitted code.
-- PAC: in-memory canonical graph cache, verification on hit. Not a persistent source-level incremental compiler.
-- Lean: basic reachability/cut theorem, not a proof of the compiler or Rust implementation.
-- AI: candidate synthesis remains future work; no unverified LLM output may become native code.
-- Current trusted boundary: TS subset extraction, object graph/liveness, lowering, Clang, host ABI. Independent Rust checks only supplied certificates.
+| Research goal | Implemented | Remaining |
+|---|---|---|
+| TS frontend and native compiler | TS compiler API, Rust HIR/CIR, direct LLVM | Wider syntax, modular compilation, reference-valued ABI |
+| PRF | exact path graph cuts, finite-world solver, BDD guarded solver and release audit | symbolic heap extraction at joins, scalable loop heap abstraction |
+| JRRS | scalar replacement, elision, checked layouts, exact/greedy frame region reuse, explicit heap fallback | jointly search release frontier and layout, cost calibration, SMT, dynamic allocations |
+| PAC | durable graph proof cache, exact witnesses checked on load/hit | semantic dependency graph, persistent incremental compilation, measurements isolating proof costs |
+| Formal verification | abstract and guarded cut soundness in Lean | executable operational semantics and refinement theorems for all compiler passes |
+| Agent | bounded opt-in layout proposals, checked by Rust; compile-validated source suggestion | real provider trials, counterexample feedback, verified generalized rewrite learning |
+| Targets | native 64-bit, WASM; Node-API wrapper and Windows smoke CI | Electron integration, Windows addon, macOS validation, robust standalone distribution |
+| Evaluation | finite-world exhaustive oracle, generated tests, differential tests, small benchmarks | representative application corpus, peak RSS, compilation scaling, GC pressure and statistical analysis |
 
-## Acceptance gates
-1. Build and execute real native and WASM outputs with JS differential results.
-2. Reject unsupported language constructs and forged certificates.
-3. Test finite-world propagation against independent per-world reachability.
-4. Compare minimum-cut costs against exhaustive small cuts.
-5. Verify every region plan against its lifetime/capacity constraints.
-6. Run the Lean theorem and explicitly separate it from implementation correctness.
+## Trusted computing base
 
-Until the remote Rust and Lean CI runs pass, their implementation status is unverified. No full TS compatibility, memory safety theorem for generated binaries or C-equivalent performance is claimed.
+The TypeScript frontend, HIR lowering, CIR checker, BDD release audit, layout
+checker, LLVM emission, linker and target runtime remain trusted. The formal
+cut theorem establishes an abstract property only. The CIR interpreter provides
+an executable testing oracle, not a proof of source equivalence. Model responses
+are untrusted proposals. Unsupported input is rejected rather than emitted with
+unchecked memory operations.
+
+## Current bounded assumptions
+
+Single module, no external or reference-valued calls. Fixed-field local objects
+and statically distinguished sites. No loop-carried live heap, no exceptions,
+no asynchronous or concurrent operations. Logical allocations and releases
+are checked on represented paths; termination and recursion depth are not
+established. A proof cache entry may be reused only after validation of the
+current graph and ordered witness. Layout plans must pass independent replay.
+
+## Next research gate
+
+Extend CIR to control-flow joins with guarded alias sets, then prove that
+abstract states soundly approximate an executable TS subset. Preserve identity
+and mutation effects across joins and loop fixed points. Compare path cloning,
+BDD and conservative join strategies on growing programs before adding
+aggressive optimization. Keep the interpreter and differential tests as a
+regression oracle. Only after this gate, expand interprocedural heap effects
+and verify new release/representation synthesis strategies.
