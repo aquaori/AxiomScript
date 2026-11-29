@@ -1,0 +1,57 @@
+name: AXS research CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install toolchain and dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+          npm install --ignore-scripts --no-audit --no-fund
+          cargo build --release --bin axs-proof
+      - name: Rust unit and exhaustive tests
+        run: cargo test --release
+      - name: Test original compiler and independent Rust proof replay
+        env:
+          AXS_SANITIZE: '1'
+          AXS_TEST_REPORT: '${{ github.workspace }}/bootstrap-results.json'
+          AXS_PROOF_CHECKER: '${{ github.workspace }}/target/release/axs-proof'
+        run: |
+          npm test
+          node src/cli.mjs build examples/graph.ts --entry cycle --out build/cycle
+          node src/cli.mjs build examples/graph.ts --target wasm --out build/graph.wasm
+          test "$(./build/cycle 5)" = 10
+      - name: Reproduce finite-world research experiment
+        run: |
+          python3 research/ownerscript_frontier_experiment.py > research-ci.json
+          python3 -c "import json; assert json.load(open('research-ci.json')) == json.load(open('research/ownerscript_frontier_results.json'))"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: axs-linux-research
+          path: |
+            build/
+            bootstrap-results.json
+            research-ci.json
+            target/release/axs-proof
+  lean:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Lean and check graph-cut theorem
+        working-directory: formal
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/elan-init.sh
+          sh /tmp/elan-init.sh -y --default-toolchain none
+          "$HOME/.elan/bin/lean" Frontier.lean
