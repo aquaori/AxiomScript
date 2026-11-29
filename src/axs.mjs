@@ -10,7 +10,7 @@ export function invoke(args,input){
   if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'AXS compiler failed');
   return r.stdout;
 }
-export function compileIR(file,{target='native',budget=256,cache,memory='auto',frameBudget=65536,plan,batch=false}={}){
+export function compileIR(file,{target='native',budget=256,cache,memory='auto',frameBudget=65536,plan,batch=false,joint=false}={}){
   if(!['native','wasm'].includes(target)||!Number.isSafeInteger(budget)||budget<1||budget>4096)throw Error('invalid target or budget');
   const hir=extractHIR(file);
   const args=['--target',target,'--budget',String(budget)];
@@ -18,6 +18,7 @@ export function compileIR(file,{target='native',budget=256,cache,memory='auto',f
   args.push('--memory',memory,'--frame-budget',String(frameBudget));
   if(plan)args.push('--memory-plan',path.resolve(plan));
   if(batch)args.push('--batch');
+  if(joint)args.push('--joint');
   const result=JSON.parse(invoke(args,JSON.stringify(hir)));
   if(result.version!==1)throw Error('unexpected compiler protocol version');
   return {...result,hir};
@@ -40,6 +41,7 @@ export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false}
   if(target==='native'&&!['x64','arm64'].includes(process.arch))throw Error('native backend requires a 64-bit host');
   out=path.resolve(out);fs.mkdirSync(path.dirname(out),{recursive:true});
   fs.writeFileSync(out+'.plan.json',JSON.stringify(result.memory_plan,null,2));
+  if(result.joint)fs.writeFileSync(out+'.joint.json',JSON.stringify(result.joint,null,2));
   fs.writeFileSync(out+'.ll',result.llvm);fs.writeFileSync(out+'.cir.json',JSON.stringify(result.cir,null,2));
   const flags=['-O'+opt,'-fno-fast-math','-ffp-contract=off'];
   if(target==='wasm'){flags.push('--target=wasm32','-nostdlib','-Wl,--no-entry',out+'.ll');if(result.batch_exports?.length||result.exports.some(f=>f.params.includes('buffer')))flags.push('-Wl,--export=__heap_base');}
@@ -54,15 +56,17 @@ export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false}
 }
 async function main(){
   const [command,file,...args]=process.argv.slice(2);
-  if(!file||!['build','dev','check','emit','analyze','hir','verify','explore','repair'].includes(command))throw Error('usage: axs build|dev|check|emit|analyze|hir|verify|explore|repair FILE [--target native|wasm|addon] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3] [--cache PATH] [--memory auto|stack|scalar|heap] [--frame-budget N] [--plan PATH] [--agent on|off] [--batch on|off]');
+  if(!file||!['build','dev','check','emit','analyze','hir','verify','explore','repair'].includes(command))throw Error('usage: axs build|dev|check|emit|analyze|hir|verify|explore|repair FILE [--target native|wasm|addon] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3] [--cache PATH] [--memory auto|stack|scalar|heap] [--frame-budget N] [--plan PATH] [--agent on|off] [--batch on|off] [--joint on|off]');
   const opts={};
-  for(let i=0;i<args.length;i+=2){if(!['--target','--out','--entry','--budget','--opt','--cache','--memory','--frame-budget','--plan','--agent','--batch'].includes(args[i])||!args[i+1])throw Error('invalid option '+args[i]);opts[args[i].slice(2)]=args[i+1];}
+  for(let i=0;i<args.length;i+=2){if(!['--target','--out','--entry','--budget','--opt','--cache','--memory','--frame-budget','--plan','--agent','--batch','--joint'].includes(args[i])||!args[i+1])throw Error('invalid option '+args[i]);opts[args[i].slice(2)]=args[i+1];}
   if(command==='verify'){process.stdout.write(invoke(['--verify-cir'],fs.readFileSync(file,'utf8')));return;}
   if(command==='hir'){console.log(JSON.stringify(extractHIR(file),null,2));return;}
   const addon=opts.target==='addon';
   if(addon&&!['build','dev','explore'].includes(command))throw Error('addon is a build target');
   const target=addon?'native':opts.target||'native';
   const buildTarget=async result=>addon?(await import('./addon.mjs')).linkAddon(result,opts.out||'out.node',{opt:opts.opt||(command==='dev'?'0':'2')}):linkIR(result,opts.out||(target==='wasm'?'out.wasm':process.platform==='win32'?'out.exe':'out'),{target,entry:opts.entry,opt:opts.opt||(command==='dev'?'0':'2')});
+  if(opts.joint&&!['on','off'].includes(opts.joint))throw Error('invalid joint option');
+  if(opts.joint==='on'&&command==='explore')throw Error('joint explore must be run separately');
   if(opts.batch&&!['on','off'].includes(opts.batch))throw Error('invalid batch option');
   if(opts.batch==='on'&&command==='explore')throw Error('batch explore not supported yet');
   if(opts.agent&&!['on','off'].includes(opts.agent))throw Error('invalid agent option');
@@ -76,7 +80,7 @@ async function main(){
     const out=await buildTarget(result);
     fs.writeFileSync(out+'.explore.json',JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));return;
   }
-  const result=compileIR(file,{target,budget:Number(opts.budget||256),cache:opts.cache||(command==='dev'?'.axs/proofs.json':undefined),memory:opts.memory||'auto',frameBudget:Number(opts['frame-budget']||65536),plan:opts.plan,batch:opts.batch==='on'});
+  const result=compileIR(file,{target,budget:Number(opts.budget||256),cache:opts.cache||(command==='dev'?'.axs/proofs.json':undefined),memory:opts.memory||'auto',frameBudget:Number(opts['frame-budget']||65536),plan:opts.plan,batch:opts.batch==='on',joint:opts.joint==='on'});
   if(command==='emit')process.stdout.write(result.llvm);
   else if(command==='analyze')console.log(JSON.stringify(result.cir,null,2));
   else if(command==='check')console.log('AXS verified CIR for '+result.exports.length+' exports');

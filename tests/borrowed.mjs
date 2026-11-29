@@ -15,7 +15,7 @@ try{
   const input=Float64Array.from({length:size},(_,i)=>i/7),old=Float64Array.from({length:Math.floor(size/2)},(_,i)=>-i);
   const expected=old.slice(),actual=old.slice(),interp=old.slice(),exp=ref(input,expected,2);
   assert(Object.is(a.blend(input,actual,2),exp));assert.deepEqual(actual,expected);
-  assert(Object.is(interpret(native.cir,'blend',[input,interp,2]).value,exp));assert.deepEqual(interp,expected);
+  assert(Object.is(interpret(native.cir,'blend',[input,interp,2],{fuel:10000000}).value,exp));assert.deepEqual(interp,expected);
   const offset=base+input.byteLength,end=offset+old.byteLength;
   if(end>w.memory.buffer.byteLength)w.memory.grow(Math.ceil((end-w.memory.buffer.byteLength)/65536));
   new Float64Array(w.memory.buffer,base,size).set(input);new Float64Array(w.memory.buffer,offset,old.length).set(old);
