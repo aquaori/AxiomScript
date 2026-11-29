@@ -30,10 +30,18 @@ pub struct FunctionPlan{
 #[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
 pub struct ModulePlan{pub version:u32,pub mode:Mode,pub frame_budget:usize,pub functions:Vec<FunctionPlan>}
 #[derive(Default)]
-struct Facts{fields:BTreeMap<usize,BTreeSet<(String,Kind)>>,conflicts:BTreeSet<(usize,usize)>,indexed:BTreeMap<usize,usize>,owned:BTreeSet<usize>}
+struct Facts{fields:BTreeMap<usize,BTreeSet<(String,Kind)>>,conflicts:BTreeSet<(usize,usize)>,indexed:BTreeMap<usize,usize>,owned:BTreeSet<usize>,hot:BTreeMap<usize,u64>}
 fn pair(a:usize,b:usize)->(usize,usize){(a.min(b),a.max(b))}
-fn scan(xs:&[Inst],live:&mut BTreeSet<usize>,f:&mut Facts){
-    for x in xs{match x{
+fn scan(xs:&[Inst],live:&mut BTreeSet<usize>,f:&mut Facts,weight:u64){
+    for x in xs{
+        let access=match x{
+            Inst::Alloc{object}=>Some((*object,32)),
+            Inst::Store{object,value,..} if value.scalar().is_some()=>Some((*object,1)),
+            Inst::Load{object,..}|Inst::IndexLoad{object,..}|Inst::IndexStore{object,..}=>Some((*object,1)),
+            _=>None,
+        };
+        if let Some((id,cost))=access{let h=f.hot.entry(id).or_default();*h=h.saturating_add(weight.saturating_mul(cost));}
+        match x{
         Inst::OwnedAlloc{object,..}=>{f.owned.insert(*object);f.fields.entry(*object).or_default();live.insert(*object);}
         Inst::Alloc{object}=>{
             f.fields.entry(*object).or_default();
@@ -44,12 +52,12 @@ fn scan(xs:&[Inst],live:&mut BTreeSet<usize>,f:&mut Facts){
         Inst::Load{object,field,dst}=>{f.fields.entry(*object).or_default().insert((field.clone(),dst.kind));}
         Inst::IndexLoad{object,len,..}|Inst::IndexStore{object,len,..}=>{let n=f.indexed.entry(*object).or_default();*n=(*n).max(*len);}
         Inst::Release{drop,..}=>for id in drop{live.remove(id);},
-        Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{scan(yes,&mut live.clone(),f);scan(no,&mut live.clone(),f);}
-        Inst::Loop{header,body,..}=>{scan(header,&mut live.clone(),f);scan(body,&mut live.clone(),f);}
+        Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{scan(yes,&mut live.clone(),f,weight);scan(no,&mut live.clone(),f,weight);}
+        Inst::Loop{header,body,..}=>{let w=weight.saturating_mul(8).min(4096);scan(header,&mut live.clone(),f,w);scan(body,&mut live.clone(),f,w);}
         _=>{}
     }}
 }
-fn facts(f:&cir::Function)->Facts{let mut facts=Facts::default();scan(&f.body,&mut BTreeSet::new(),&mut facts);facts}
+fn facts(f:&cir::Function)->Facts{let mut facts=Facts::default();scan(&f.body,&mut BTreeSet::new(),&mut facts,1);facts}
 pub fn width(k:Kind)->usize{if k==Kind::Num{8}else{1}}
 fn align(x:usize,a:usize)->usize{(x+a-1)/a*a}
 fn layout(fields:&BTreeSet<(String,Kind)>)->Object{
@@ -103,6 +111,26 @@ fn greedy_groups(ids:&[usize],objects:&BTreeMap<usize,Object>,f:&Facts)->Vec<Reg
     }
     out
 }
+// Choose whole interference-color groups under a stack budget. Exact
+// subset optimization for small problems; deterministic density heuristic
+// for larger ones. Cost is a static proxy, not a hardware timing estimate.
+fn select_groups(groups:&[Region],f:&Facts,budget:usize)->BTreeSet<usize>{
+    let weights:Vec<u64>=groups.iter().map(|g|g.members.iter().map(|id|f.hot.get(id).copied().unwrap_or(1)).fold(0,u64::saturating_add)).collect();
+    if groups.len()<=16{
+        let mut best=(0u64,0usize,0usize);
+        for mask in 0..(1usize<<groups.len()){
+            let mut bytes=0usize;let mut value=0u64;
+            for (i,g) in groups.iter().enumerate(){if mask&(1<<i)!=0{bytes=bytes.saturating_add(g.bytes);value=value.saturating_add(weights[i]);}}
+            if bytes<=budget&&(value>best.0||value==best.0&&bytes<best.1){best=(value,bytes,mask);}
+        }
+        return (0..groups.len()).filter(|i|best.2&(1<<i)!=0).collect();
+    }
+    let mut ids:Vec<_>=(0..groups.len()).collect();
+    ids.sort_by(|&a,&b|((weights[b] as u128)*(groups[a].bytes as u128)).cmp(&((weights[a] as u128)*(groups[b].bytes as u128))).then(a.cmp(&b)));
+    let mut left=budget;let mut selected=BTreeSet::new();
+    for i in ids{if groups[i].bytes<=left{left-=groups[i].bytes;selected.insert(i);}}
+    selected
+}
 fn calculate(p:&mut FunctionPlan){
     p.unshared_bytes=p.objects.values().map(|o|o.bytes).sum();
     p.frame_bytes=p.owned_frame_bytes+p.regions.iter().map(|r|r.bytes).sum::<usize>()+p.objects.values().filter(|o|o.place==Place::Scalar).map(|o|o.fields.len()*8).sum::<usize>();
@@ -138,10 +166,10 @@ fn plan_function(f:&cir::Function,mode:Mode,target:Target,budget:usize)->Res<Fun
         }
         Mode::Stack=>{
             groups.sort_by_key(|r|(r.bytes,r.members[0]));
-            let mut used=0usize;
-            for r in groups{
-                if r.bytes<=budget.saturating_sub(used){
-                    let region=p.regions.len();used+=r.bytes;
+            let selected=select_groups(&groups,&fct,budget);
+            for (i,r) in groups.into_iter().enumerate(){
+                if selected.contains(&i){
+                    let region=p.regions.len();
                     for id in &r.members{p.objects.get_mut(id).unwrap().place=Place::Stack{region};}
                     p.regions.push(r);
                 }else{
@@ -149,7 +177,7 @@ fn plan_function(f:&cir::Function,mode:Mode,target:Target,budget:usize)->Res<Fun
                     for id in r.members{p.objects.get_mut(&id).unwrap().place=Place::Heap;}
                 }
             }
-            p.strategy=if exact{"exact-weighted-coloring"}else{"greedy-weighted-coloring"}.into();
+            p.strategy=if exact{"exact-coloring-hot-budget"}else{"greedy-coloring-hot-budget"}.into();
         }
         Mode::Auto=>unreachable!(),
     }
@@ -245,6 +273,12 @@ mod tests{
         let f=&mut p.functions[0];f.regions=vec![Region{members:vec![0,1,2],bytes:8}];
         for o in f.objects.values_mut(){o.place=Place::Stack{region:0};}calculate(f);
         assert!(verify(&v,Target::Native,Mode::Stack,1024,&p).is_err());
+    }
+    #[test]fn budget_keeps_hot_group_instead_of_small_cold_group(){
+        let groups=vec![Region{members:vec![0],bytes:8},Region{members:vec![1],bytes:16},Region{members:vec![2],bytes:8}];
+        let mut facts=Facts::default();facts.hot.extend([(0,3),(1,100),(2,4)]);
+        assert_eq!(select_groups(&groups,&facts,16),BTreeSet::from([1]));
+        assert_eq!(select_groups(&groups,&facts,24),BTreeSet::from([1,2]));
     }
     #[test]fn frame_budget_fallback(){
         let m=module();let v=cir_verify::verify(&m).unwrap();

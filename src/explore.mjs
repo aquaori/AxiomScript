@@ -25,8 +25,8 @@ export function applyProposal(base,proposal){
     });
     const objects=Object.values(f.objects);
     if(used.size!==objects.filter(o=>o.bytes>0).length)throw Error('incomplete site partition');
-    f.frame_bytes=f.regions.reduce((n,r)=>n+r.bytes,0)+objects.filter(o=>o.place.kind==='scalar').reduce((n,o)=>n+o.fields.length*8,0);
-    f.heap_sites=p.heap.length;f.strategy='external-candidate';
+    f.frame_bytes=(f.owned_frame_bytes||0)+f.regions.reduce((n,r)=>n+r.bytes,0)+objects.filter(o=>o.place.kind==='scalar').reduce((n,o)=>n+o.fields.length*8,0);
+    f.heap_sites=p.heap.length+((f.owned_frame_bytes||0)===0?(f.owned_sites||[]).length:0);f.strategy='external-candidate';
   }
   return plan;
 }
@@ -48,7 +48,7 @@ export async function requestJSON(context,system,env=process.env){
   return envelope.proposal??JSON.parse(envelope.choices[0].message.content);
 }
 export const requestCandidate=(context,env=process.env)=>requestJSON(context,"Suggest only a JSON object with version:1 and functions:[{name,scalar:[integer object IDs],heap:[integer object IDs],regions:[[integer object IDs]]}]. For each proposed function partition all nonempty object sites exactly once. Never group overlapping lifetimes. Omit functions to retain baseline. No code, commands or markdown. Objective: fewer heap sites, then fewer logical frame bytes.",env);
-export async function explore(file,{target='native',budget=256,frameBudget=65536,cache,agent=false,provider=requestCandidate}={}){
+export async function explore(file,{target='native',budget=256,frameBudget=65536,cache,agent=false,provider=requestCandidate,attempts=3}={}){
   const opts={target,budget,frameBudget,cache};
   const base=compileIR(file,{...opts,memory:'auto'});
   let best=base,bestScore=score(base.memory_plan);
@@ -58,14 +58,28 @@ export async function explore(file,{target='native',budget=256,frameBudget=65536
     try{consider(memory,compileIR(file,{...opts,memory}));}catch(e){trials.push({name:memory,accepted:false,reason:e.message.slice(0,500)});}
   }
   if(agent){
+    if(!Number.isSafeInteger(attempts)||attempts<1||attempts>5)throw Error('agent attempt budget must be 1..5');
     const dir=fs.mkdtempSync(path.join(os.tmpdir(),'axs-explore-'));
     try{
-      const proposal=await provider({target,budget:frameBudget,plan:base.memory_plan,cir:base.cir});
-      const plan=applyProposal(base.memory_plan,proposal),p=path.join(dir,'plan.json');
-      fs.writeFileSync(p,JSON.stringify(plan));
-      consider('agent',compileIR(file,{...opts,memory:'auto',plan:p}));
-    }catch(e){trials.push({name:'agent',accepted:false,reason:e.message.slice(0,500)});}
-    finally{fs.rmSync(dir,{recursive:true,force:true});}
+      let feedback=null;const seen=new Set();
+      for(let i=0;i<attempts;i++){
+        const name=i===0?'agent':'agent-'+(i+1);
+        let proposal;
+        try{proposal=await provider({target,budget:frameBudget,plan:base.memory_plan,cir:base.cir,attempt:i+1,feedback,bestScore});}
+        catch(e){trials.push({name,accepted:false,reason:e.message.slice(0,500)});break;}
+        const key=JSON.stringify(proposal);
+        if(seen.has(key)){trials.push({name,accepted:false,reason:'duplicate proposal'});break;}
+        seen.add(key);
+        try{
+          const plan=applyProposal(base.memory_plan,proposal),p=path.join(dir,'plan.json');
+          fs.writeFileSync(p,JSON.stringify(plan));
+          consider(name,compileIR(file,{...opts,memory:'auto',plan:p}));
+          feedback={accepted:true,score:trials.at(-1).score,bestScore};
+          // A valid candidate is enough; additional calls are reserved for repairs.
+          break;
+        }catch(e){feedback={accepted:false,reason:e.message.slice(0,500)};trials.push({name,accepted:false,reason:feedback.reason});}
+      }
+    }finally{fs.rmSync(dir,{recursive:true,force:true});}
   }
   return {result:best,report:{version:1,objective:'lexicographic heap sites, logical frame bytes, region count; not measured execution time',selected:bestScore,trials}};
 }

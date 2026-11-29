@@ -1,3 +1,7 @@
 # Joint release and physical layout search
 
 The experimental --joint on mode searches actual CIR release schedules together with verified storage plans. It splits independent release groups and advances releases within straight-line blocks, never crossing control flow. Every candidate passes temporal replay, symbolic coverage audit and independent layout replay. The lexicographic objective is heap sites, frame bytes, retained site-instruction steps, then release events. A bounded search selects a strict improvement or preserves the baseline. Cyclic dependencies block invalid splits through cut verification. The objective is not measured runtime; termination and source/target equivalence remain outside this pass's proof boundary. Resource exhaustion may differ. Test cases demonstrate physical region reuse enabled by splitting and advancing an otherwise simultaneous cut.
+
+## Hotness-aware stack budget
+
+Each ordinary allocation site has a static access weight, with loop nesting weighted by a capped factor of eight. After interference coloring, the planner maximizes the avoided heap penalty under the frame budget by exact subset search up to 16 groups, or a deterministic benefit/byte heuristic above that. This is a proxy objective, not measured CPU latency. The independent storage verifier still checks every placement. The Agent explorer now feeds bounded verifier diagnostics back to a candidate provider, stops on a verified or duplicate candidate, and never allows an invalid plan to reach code generation.
