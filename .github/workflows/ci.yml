@@ -40,6 +40,7 @@ jobs:
           npm run test:ir
           node tests/pac.mjs
           node tests/memory.mjs
+          node tests/explore.mjs
           node src/axs.mjs build examples/loops.ts --entry cyclicLoop --out build/loop
           node src/axs.mjs build examples/loops.ts --target wasm --out build/loops.wasm
           test "$(./build/loop 5)" = 20
