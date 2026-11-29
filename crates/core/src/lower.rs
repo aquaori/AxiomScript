@@ -6,7 +6,7 @@ type Res<T>=Result<T,String>;
 #[derive(Debug,Clone)]
 struct Binding {value:Value,mutable:bool}
 #[derive(Debug,Clone,Default)]
-struct State {vars:BTreeMap<u32,Binding>,heap:BTreeMap<usize,BTreeMap<String,Value>>,pinned:BTreeSet<usize>}
+struct State {vars:BTreeMap<u32,Binding>,heap:BTreeMap<usize,BTreeMap<String,Value>>,pinned:BTreeSet<usize>,dynamic:BTreeMap<(usize,String),BTreeSet<usize>>}
 #[derive(Clone)]
 struct Carry{slots:Vec<(u32,Slot,Kind)>,refs:BTreeMap<u32,Value>,ref_slots:BTreeMap<u32,Slot>,ref_domains:BTreeMap<u32,BTreeSet<usize>>,heap:cir::Heap}
 #[derive(Clone)]
@@ -71,11 +71,24 @@ fn assignment_edges<'a>(xs:&'a [Stmt],out:&mut Vec<(u32,&'a Expr)>){
         _=>{}
     }}
 }
-fn abstract_refs(e:&Expr,env:&BTreeMap<u32,BTreeSet<usize>>,heap:&cir::Heap)->BTreeSet<usize>{
+fn written_fields(xs:&[Stmt],out:&mut BTreeSet<String>){
+    for st in xs{match &st.node{
+        Statement::Set{field,..}=>{out.insert(field.clone());}
+        Statement::SetIndex{index,..}=>{out.insert(format!("$axs${index}"));}
+        Statement::If{yes,no,..}=>{written_fields(yes,out);written_fields(no,out);}
+        Statement::Block{body}|Statement::While{body,..}=>written_fields(body,out),
+        _=>{}
+    }}
+}
+fn abstract_refs(e:&Expr,env:&BTreeMap<u32,BTreeSet<usize>>,heap:&cir::Heap,dynamic:&BTreeMap<(usize,String),BTreeSet<usize>>)->BTreeSet<usize>{
     match e{
         Expr::Var{id}=>env.get(id).cloned().unwrap_or_default(),
-        Expr::Get{object,field}=>abstract_refs(object,env,heap).iter().filter_map(|id|match heap.get(id)?.get(field)?{Value::Ref{object}=>Some(*object),_=>None}).collect(),
-        Expr::GetIndex{object,index}=>abstract_refs(object,env,heap).iter().filter_map(|id|match heap.get(id)?.get(&format!("$axs${index}"))?{Value::Ref{object}=>Some(*object),_=>None}).collect(),
+        Expr::Get{object,field}=>abstract_refs(object,env,heap,dynamic).iter().flat_map(|id|{
+            if let Some(ids)=dynamic.get(&(*id,field.clone())){return ids.clone();}
+            match heap.get(id).and_then(|h|h.get(field)){Some(Value::Ref{object})=>BTreeSet::from([*object]),_=>BTreeSet::new()}
+        }).collect(),
+        Expr::GetIndex{object,index}=>abstract_refs(&Expr::Get{object:object.clone(),field:format!("$axs${index}")},env,heap,dynamic),
+        Expr::Conditional{yes,no,..}=>{let mut a=abstract_refs(yes,env,heap,dynamic);a.extend(abstract_refs(no,env,heap,dynamic));a},
         // Unknown reference-returning helper: safe overapproximation.
         Expr::Call{..}=>heap.keys().copied().collect(),
         _=>BTreeSet::new(),
@@ -120,12 +133,51 @@ impl Lower<'_>{
         let len=self.array_info(s,object,true)?;
         out.push(Inst::IndexStore{object,len,index,value});Ok(())
     }
+    // Finite edge abstraction. Physical tags carry exact runtime identity;
+    // synthetic reference fields give the independent cut checker a may-edge
+    // superset. Shape compatibility is a conservative candidate heuristic.
+    fn widen_edges(&mut self,s:&mut State,fields:&BTreeSet<String>,out:&mut Vec<Inst>)->Res<()>{
+        fn shape(h:&BTreeMap<String,Value>)->Vec<(String,Option<Kind>)>{
+            h.iter().filter(|(f,_)|!f.starts_with("$axs$edge$"))
+                .map(|(f,v)|(f.clone(),v.scalar().map(|a|a.kind))).collect()
+        }
+        let mut work=Vec::new();
+        for (&id,fs) in &s.heap{
+            for (field,v) in fs{
+                if !fields.contains(field)||s.dynamic.contains_key(&(id,field.clone())){continue;}
+                if let Value::Ref{object}=v{
+                    let target=s.heap.get(object).ok_or("dead edge target")?;
+                    let target_keys:Vec<_>=shape(target).into_iter().map(|(k,_)|k).collect();
+                    let domain:BTreeSet<_>=s.heap.iter().filter(|(_,h)|shape(h).into_iter().map(|(k,_)|k).eq(target_keys.iter().cloned())).map(|(&i,_)|i).collect();
+                    if domain.len()>128{return err("finite edge domain budget exceeded");}
+                    work.push((id,field.clone(),*object,domain));
+                }
+            }
+        }
+        for (id,field,initial,domain) in work{
+            let value=Value::from_scalar(self.number(initial as f64,out));
+            let h=s.heap.get_mut(&id).unwrap();h.insert(field.clone(),value);
+            out.push(Inst::Store{object:id,field:field.clone(),value});
+            for &target in &domain{
+                let edge=format!("$axs$edge${}:${field}:${target}",field.len());
+                let value=Value::Ref{object:target};
+                h.insert(edge.clone(),value);out.push(Inst::Store{object:id,field:edge,value});
+            }
+            s.dynamic.insert((id,field),domain);
+        }
+        Ok(())
+    }
     fn get_field(&mut self,v:Value,field:&str,s:&State,out:&mut Vec<Inst>)->Res<Value>{
         if let Value::Buffer{reg}=v{
             if field!="length"{return err("borrowed buffer supports only length and explicit indexed fallback");}
             let dst=self.new_reg(Kind::Num);out.push(Inst::BufferLength{buffer:Scalar{reg,kind:Kind::Buffer},dst});return Ok(Value::from_scalar(dst));
         }
         if let Value::Ref{object}=v{
+            if let Some(domain)=s.dynamic.get(&(object,field.to_owned())){
+                let dst=self.new_reg(Kind::Num);out.push(Inst::Load{object,field:field.into(),dst});
+                let set=self.choices.len();self.choices.push(domain.clone());
+                return Ok(Value::Choice{reg:dst.reg,set});
+            }
             let value=*s.heap.get(&object).and_then(|h|h.get(field)).ok_or("unknown property or dead object")?;
             if let Some(a)=value.scalar(){
                 let dst=self.new_reg(a.kind);out.push(Inst::Load{object,field:field.into(),dst});return Ok(Value::from_scalar(dst));
@@ -134,10 +186,13 @@ impl Lower<'_>{
         }
         let ids=self.candidates(v)?;
         let tag=self.tag(v,out)?;
-        let mut options=Vec::new();
-        for object in ids{
-            let a=s.heap.get(&object).and_then(|h|h.get(field)).and_then(|v|v.scalar()).ok_or("guarded alias field must be initialized scalar")?;
-            let dst=self.new_reg(a.kind);out.push(Inst::Load{object,field:field.into(),dst});options.push((object,dst));
+        let mut values=Vec::new();
+        for object in ids{values.push((object,self.get_field(Value::Ref{object},field,s,out)?));}
+        let reference=values.iter().all(|(_,v)|self.candidates(*v).is_ok());
+        let mut domain=BTreeSet::new();let mut options=Vec::new();
+        for (id,v) in values{
+            let value=if reference{domain.extend(self.candidates(v)?);self.tag(v,out)?}else{scalar(v)?};
+            options.push((id,value));
         }
         let (_,mut result)=options.pop().ok_or("empty alias set")?;
         for (id,value) in options{
@@ -145,7 +200,8 @@ impl Lower<'_>{
             let key=self.number(id as f64,out);let cond=self.binary("===",tag,key,Kind::Bool,out);
             let dst=self.new_reg(result.kind);out.push(Inst::Select{dst,cond,yes:value,no:result});result=dst;
         }
-        Ok(Value::from_scalar(result))
+        if reference{let set=self.choices.len();self.choices.push(domain);Ok(Value::Choice{reg:result.reg,set})}
+        else{Ok(Value::from_scalar(result))}
     }
     fn conditional(&mut self,condition:Value,yes:&Expr,no:&Expr,s:&mut State,out:&mut Vec<Inst>)->Res<Value>{
         let cond=scalar(condition)?;
@@ -372,6 +428,24 @@ impl Lower<'_>{
             if field=="length"&&f.contains_key("$axs$array"){return err("fixed array length mutation unsupported");}
         }
         if field.starts_with("$axs$")&&ids.iter().any(|id|s.heap[id].contains_key("$axs$typed64"))&&v.scalar().map(|x|x.kind)!=Some(Kind::Num){return err("Float64Array write requires number");}
+        if ids.iter().any(|id|s.dynamic.contains_key(&(*id,field.to_owned()))){
+            let targets=self.candidates(v)?;
+            for id in &ids{
+                let domain=s.dynamic.get(&(*id,field.to_owned())).ok_or("mixed static and widened edge write")?;
+                if !targets.is_subset(domain){return err("reference write outside finite edge domain");}
+            }
+            let value=Value::from_scalar(self.tag(v,out)?);
+            if let Value::Ref{object}=target{
+                s.heap.get_mut(&object).unwrap().insert(field.into(),value);out.push(Inst::Store{object,field:field.into(),value});
+            }else{
+                let tag=self.tag(target,out)?;
+                for object in ids{
+                    let key=self.number(object as f64,out);let cond=self.binary("===",tag,key,Kind::Bool,out);
+                    out.push(Inst::Join{cond,yes:vec![Inst::Store{object,field:field.into(),value}],no:vec![]});
+                }
+            }
+            return Ok(());
+        }
         if matches!(v,Value::Choice{..}|Value::Buffer{..}){return err("guarded reference or borrowed buffer fields are unsupported");}
         if let Value::Ref{object}=target{
             s.heap.get_mut(&object).unwrap().insert(field.to_owned(),v);
@@ -407,6 +481,7 @@ impl Lower<'_>{
         if !drop.is_empty(){
             let root_ids=ids.iter().enumerate().filter(|(i,_)|roots[*i]!=0).map(|(_,id)|*id).collect();
             for id in &drop{s.heap.remove(id);}
+            s.dynamic.retain(|(id,_),_|!drop.contains(id));
             out.push(Inst::Release{roots:root_ids,drop});
         }
         s.vars.retain(|id,_|needed.contains(id));
@@ -421,7 +496,7 @@ impl Lower<'_>{
         for _ in 0..1024{
             let mut changed=false;
             for (id,e) in &edges{
-                let add=abstract_refs(e,&env,&s.heap);
+                let add=abstract_refs(e,&env,&s.heap,&s.dynamic);
                 let dest=env.entry(*id).or_default();let n=dest.len();dest.extend(add);changed|=dest.len()!=n;
             }
             if !changed{stable=true;break;}
@@ -497,6 +572,8 @@ impl Lower<'_>{
                 // Non-escaping branch-local heaps and scalar live-outs use a
                 // shared continuation. The verifier checks both fallthrough heaps.
                 if falls_through(yes)&&falls_through(no){
+                    let mut fields=BTreeSet::new();written_fields(yes,&mut fields);written_fields(no,&mut fields);
+                    self.widen_edges(s,&fields,out)?;
                     // Try the invariant-preserving join first; on failure use
                     // the existing path-specialized lowering. No speculative
                     // instructions are committed until both branches succeed.
@@ -541,6 +618,8 @@ impl Lower<'_>{
             Statement::While{cond,body}=>{
                 // Inductive shape invariant: identities, reference edges
                 // and field kinds are unchanged at the loop backedge.
+                let mut fields=BTreeSet::new();written_fields(body,&mut fields);
+                self.widen_edges(s,&fields,out)?;
                 let mut carry=self.carry(s,out);
                 carry.ref_domains=self.loop_domains(s,body)?;
                 for (&id,_) in &carry.ref_domains{
