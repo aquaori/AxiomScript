@@ -29,3 +29,136 @@ theorem guarded_cut_sound {W : Type} {root : W → V → Prop}
     (disjoint : ∀ w v, keep w v → ¬ drop w v)
     (w : W) (v : V) (r : Reach (root w) (edge w) v) : ¬ drop w v :=
   cut_sound (roots_kept w) (closed w) (disjoint w) r
+
+
+/- A closed retained set preserves all root observations of the original graph. -/
+theorem restriction_preserves_reach
+    {root : V → Prop} {edge : V → V → Prop} {keep : V → Prop}
+    (roots_kept : ∀ v, root v → keep v)
+    (closed : ∀ a b, keep a → edge a b → keep b)
+    {v : V} (r : Reach root edge v) :
+    Reach root (fun a b => edge a b ∧ keep a ∧ keep b) v ∧ keep v := by
+  induction r with
+  | root h => exact ⟨Reach.root h, roots_kept _ h⟩
+  | step r e ih =>
+    have kb := closed _ _ ih.2 e
+    exact ⟨Reach.step ih.1 ⟨e, ih.2, kb⟩, kb⟩
+
+theorem restriction_reflects_reach
+    {root : V → Prop} {edge : V → V → Prop} {keep : V → Prop}
+    {v : V} (r : Reach root (fun a b => edge a b ∧ keep a ∧ keep b) v) :
+    Reach root edge v := by
+  induction r with
+  | root h => exact Reach.root h
+  | step _ e ih => exact Reach.step ih e.1
+
+/- A cut certificate and constructive lower-bound witnesses give exactness. -/
+theorem exact_frontier
+    {root : V → Prop} {edge : V → V → Prop} {keep : V → Prop}
+    (roots_kept : ∀ v, root v → keep v)
+    (closed : ∀ a b, keep a → edge a b → keep b)
+    (witness : ∀ v, keep v → Reach root edge v)
+    (v : V) : keep v ↔ Reach root edge v :=
+  ⟨witness v, fun r => (restriction_preserves_reach roots_kept closed r).2⟩
+
+namespace AXSModel
+structure Heap (V : Type u) where
+  live : V → Prop
+  edge : V → V → Prop
+
+def Heap.Valid (h : Heap V) : Prop :=
+  ∀ a b, h.edge a b → h.live a ∧ h.live b
+
+def Heap.reclaim (h : Heap V) (keep : V → Prop) : Heap V :=
+  ⟨fun v => h.live v ∧ keep v,
+   fun a b => h.edge a b ∧ keep a ∧ keep b⟩
+
+def Heap.allocate (h : Heap V) (v : V) : Heap V :=
+  ⟨fun a => h.live a ∨ a = v, h.edge⟩
+
+/- Relational model of explicit allocation, memory access, edge updates and cuts.
+   This is a specification, not an extraction of the Rust checker. -/
+inductive Step : Heap V → Heap V → Prop
+  | alloc (h : Heap V) (v : V) (fresh : ¬ h.live v) :
+      Step h (h.allocate v)
+  | read (h : Heap V) (v : V) (live : h.live v) : Step h h
+  | write (h : Heap V) (e : V → V → Prop)
+      (endpoints : ∀ a b, e a b → h.live a ∧ h.live b) :
+      Step h ⟨h.live, e⟩
+  | release (h : Heap V) (keep : V → Prop)
+      (closed : ∀ a b, keep a → h.edge a b → keep b) :
+      Step h (h.reclaim keep)
+
+theorem step_preserves {a b : Heap V} (s : Step a b)
+    (valid : a.Valid) : b.Valid := by
+  cases s with
+  | alloc h v fresh =>
+    intro x y e
+    have p := valid x y e
+    exact ⟨Or.inl p.1, Or.inl p.2⟩
+  | read h v live => exact valid
+  | write h e endpoints => exact endpoints
+  | release h keep closed =>
+    intro x y e
+    have p := valid x y e.1
+    exact ⟨⟨p.1, e.2.1⟩, ⟨p.2, e.2.2⟩⟩
+
+inductive Trace : Heap V → Heap V → Prop
+  | nil (h : Heap V) : Trace h h
+  | cons {a b c : Heap V} : Step a b → Trace b c → Trace a c
+
+theorem trace_preserves {a b : Heap V} (t : Trace a b) :
+    a.Valid → b.Valid := by
+  induction t with
+  | nil h => exact fun v => v
+  | cons s _ ih => exact fun v => ih (step_preserves s v)
+
+theorem retained_edge_unchanged (h : Heap V) (keep : V → Prop)
+    (closed : ∀ a b, keep a → h.edge a b → keep b)
+    (a b : V) (ka : keep a) :
+    (h.reclaim keep).edge a b ↔ h.edge a b := by
+  constructor
+  · exact fun e => e.1
+  · exact fun e => ⟨e, ka, closed a b ka e⟩
+
+/- The storage certificate is an injection on simultaneous live objects.
+   This is the exact condition for sharing a region without overlap. -/
+def RegionSafe (live : V → Prop) (region : V → Nat) : Prop :=
+  ∀ a b, live a → live b → region a = region b → a = b
+
+theorem release_preserves_regions (h : Heap V) (keep : V → Prop)
+    (region : V → Nat) (safe : RegionSafe h.live region) :
+    RegionSafe (h.reclaim keep).live region := by
+  intro a b ha hb eq
+  exact safe a b ha.1 hb.1 eq
+
+theorem allocation_preserves_regions (h : Heap V) (v : V)
+    (region : V → Nat) (safe : RegionSafe h.live region)
+    (fresh_region : ∀ a, h.live a → region a ≠ region v) :
+    RegionSafe (h.allocate v).live region := by
+  intro a b ha hb eq
+  rcases ha with ha | ha
+  · rcases hb with hb | hb
+    · exact safe a b ha hb eq
+    · subst b
+      exact False.elim (fresh_region a ha eq)
+  · rcases hb with hb | hb
+    · subst a
+      exact False.elim (fresh_region b hb eq.symm)
+    · exact ha.trans hb.symm
+
+/- Inductive loop boundary contract. It covers every finite iteration count,
+   not termination and not the derivation of the invariant from TS. -/
+theorem loop_invariant {S : Type} (I : S → Prop) (body : S → S)
+    (preserve : ∀ s, I s → I (body s)) (s : S) (initial : I s)
+    (n : Nat) : I (Nat.rec s (fun _ x => body x) n) := by
+  induction n with
+  | zero => exact initial
+  | succ n ih => exact preserve _ ih
+
+theorem index_byte_bound (i n : Nat) (h : i < n) :
+    8 * i + 8 ≤ 8 * n := by
+  have p := Nat.mul_le_mul_left 8 (Nat.succ_le_of_lt h)
+  simpa [Nat.mul_succ] using p
+
+end AXSModel
