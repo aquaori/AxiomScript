@@ -20,3 +20,12 @@ theorem cut_sound
 
 /- This proves only graph cut soundness. Source extraction, resource progress,
    lowering and the Rust implementation are not yet machine-verified. -/
+
+/- Pointwise extension to predicate worlds: a cut can differ in every world. -/
+theorem guarded_cut_sound {W : Type} {root : W → V → Prop}
+    {edge : W → V → V → Prop} {keep drop : W → V → Prop}
+    (roots_kept : ∀ w v, root w v → keep w v)
+    (closed : ∀ w a b, keep w a → edge w a b → keep w b)
+    (disjoint : ∀ w v, keep w v → ¬ drop w v)
+    (w : W) (v : V) (r : Reach (root w) (edge w) v) : ¬ drop w v :=
+  cut_sound (roots_kept w) (closed w) (disjoint w) r

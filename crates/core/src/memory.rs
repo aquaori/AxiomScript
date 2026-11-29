@@ -1,0 +1,235 @@
+//! JRRS storage planning for the verified finite-site CIR subset.
+//! Fixed layouts, scalar replacement, noninterfering frame regions and heap
+//! fallback are alternative representations of the same symbolic identities.
+use crate::{cir::{self,Inst},cir_verify::Verified,hir::Kind,llvm::Target};
+use serde::{Serialize,Deserialize};
+use std::collections::{BTreeMap,BTreeSet};
+type Res<T>=Result<T,String>;
+#[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum Mode{Auto,Stack,Scalar,Heap}
+impl Mode{
+    pub fn parse(s:&str)->Res<Self>{match s{"auto"=>Ok(Self::Auto),"stack"=>Ok(Self::Stack),"scalar"=>Ok(Self::Scalar),"heap"=>Ok(Self::Heap),_=>Err("invalid memory mode".into())}}
+}
+#[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(tag="kind",rename_all="snake_case")]
+pub enum Place{Elided,Scalar,Stack{region:usize},Heap}
+#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
+pub struct Field{pub name:String,pub kind:Kind,pub offset:usize}
+#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
+pub struct Object{pub fields:Vec<Field>,pub bytes:usize,pub place:Place}
+#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
+pub struct Region{pub members:Vec<usize>,pub bytes:usize}
+#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
+pub struct FunctionPlan{
+    pub name:String,pub objects:BTreeMap<usize,Object>,pub regions:Vec<Region>,
+    pub frame_bytes:usize,pub unshared_bytes:usize,pub heap_sites:usize,pub elided_sites:usize,
+    pub strategy:String,
+}
+#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
+pub struct ModulePlan{pub version:u32,pub mode:Mode,pub frame_budget:usize,pub functions:Vec<FunctionPlan>}
+#[derive(Default)]
+struct Facts{fields:BTreeMap<usize,BTreeSet<(String,Kind)>>,conflicts:BTreeSet<(usize,usize)>}
+fn pair(a:usize,b:usize)->(usize,usize){(a.min(b),a.max(b))}
+fn scan(xs:&[Inst],live:&mut BTreeSet<usize>,f:&mut Facts){
+    for x in xs{match x{
+        Inst::Alloc{object}=>{
+            f.fields.entry(*object).or_default();
+            for &id in live.iter(){f.conflicts.insert(pair(id,*object));}
+            live.insert(*object);
+        }
+        Inst::Store{object,field,value}=>if let Some(v)=value.scalar(){f.fields.entry(*object).or_default().insert((field.clone(),v.kind));},
+        Inst::Load{object,field,dst}=>{f.fields.entry(*object).or_default().insert((field.clone(),dst.kind));}
+        Inst::Release{drop,..}=>for id in drop{live.remove(id);},
+        Inst::If{yes,no,..}=>{scan(yes,&mut live.clone(),f);scan(no,&mut live.clone(),f);}
+        Inst::Loop{header,body,..}=>{scan(header,&mut BTreeSet::new(),f);scan(body,&mut BTreeSet::new(),f);}
+        _=>{}
+    }}
+}
+fn facts(f:&cir::Function)->Facts{let mut facts=Facts::default();scan(&f.body,&mut BTreeSet::new(),&mut facts);facts}
+pub fn width(k:Kind)->usize{if k==Kind::Num{8}else{1}}
+fn align(x:usize,a:usize)->usize{(x+a-1)/a*a}
+fn layout(fields:&BTreeSet<(String,Kind)>)->Object{
+    let mut sorted:Vec<_>=fields.iter().cloned().collect();
+    sorted.sort_by(|a,b|width(b.1).cmp(&width(a.1)).then_with(||a.cmp(b)));
+    let mut end=0;let mut fs=Vec::new();
+    for (name,kind) in sorted{let offset=align(end,width(kind));fs.push(Field{name,kind,offset});end=offset+width(kind);}
+    Object{fields:fs,bytes:align(end,8),place:Place::Elided}
+}
+fn exact_groups(ids:&[usize],objects:&BTreeMap<usize,Object>,f:&Facts)->Vec<Region>{
+    let n=ids.len();let len=1usize<<n;
+    let mut valid=vec![None;len];valid[0]=Some(0usize);
+    for mask in 1..len{
+        let i=mask.trailing_zeros() as usize;let rest=mask^(1<<i);
+        if let Some(prev)=valid[rest]{
+            if (0..n).all(|j|rest&(1<<j)==0||!f.conflicts.contains(&pair(ids[i],ids[j]))){valid[mask]=Some(prev.max(objects[&ids[i]].bytes));}
+        }
+    }
+    let mut dp=vec![None::<(usize,usize)>;len];let mut choice=vec![0;len];dp[0]=Some((0,0));
+    for mask in 1..len{
+        let anchor=mask&mask.wrapping_neg();let mut sub=mask;
+        while sub!=0{
+            if sub&anchor!=0{
+                if let (Some(cost),Some((bytes,count)))=(valid[sub],dp[mask^sub]){
+                    let candidate=(bytes+cost,count+1);
+                    if dp[mask].map_or(true,|old|candidate<old){dp[mask]=Some(candidate);choice[mask]=sub;}
+                }
+            }
+            sub=(sub-1)&mask;
+        }
+    }
+    let mut result=Vec::new();let mut mask=len-1;
+    while mask!=0{let sub=choice[mask];let members=(0..n).filter(|i|sub&(1<<i)!=0).map(|i|ids[i]).collect();
+        result.push(Region{members,bytes:valid[sub].unwrap()});mask^=sub;}
+    result
+}
+fn greedy_groups(ids:&[usize],objects:&BTreeMap<usize,Object>,f:&Facts)->Vec<Region>{
+    let mut ids=ids.to_vec();ids.sort_by_key(|id|(std::cmp::Reverse(objects[id].bytes),*id));
+    let mut out=Vec::<Region>::new();
+    for id in ids{
+        let bytes=objects[&id].bytes;
+        let best=out.iter().enumerate().filter(|(_,r)|r.members.iter().all(|&j|!f.conflicts.contains(&pair(id,j))))
+            .min_by_key(|(i,r)|(bytes.saturating_sub(r.bytes),*i)).map(|(i,_)|i);
+        if let Some(i)=best{out[i].members.push(id);out[i].bytes=out[i].bytes.max(bytes);}
+        else{out.push(Region{members:vec![id],bytes});}
+    }
+    out
+}
+fn calculate(p:&mut FunctionPlan){
+    p.unshared_bytes=p.objects.values().map(|o|o.bytes).sum();
+    p.frame_bytes=p.regions.iter().map(|r|r.bytes).sum::<usize>()+p.objects.values().filter(|o|o.place==Place::Scalar).map(|o|o.fields.len()*8).sum::<usize>();
+    p.heap_sites=p.objects.values().filter(|o|o.place==Place::Heap).count();
+    p.elided_sites=p.objects.values().filter(|o|o.place==Place::Elided).count();
+}
+fn plan_function(f:&cir::Function,mode:Mode,target:Target,budget:usize)->Res<FunctionPlan>{
+    let fct=facts(f);
+    let mut p=FunctionPlan{name:f.name.clone(),objects:fct.fields.iter().map(|(&id,fs)|(id,layout(fs))).collect(),
+        regions:Vec::new(),frame_bytes:0,unshared_bytes:0,heap_sites:0,elided_sites:0,strategy:String::new()};
+    let ids:Vec<_>=p.objects.iter().filter(|(_,o)|o.bytes>0).map(|(&id,_)|id).collect();
+    let exact=ids.len()<=14;
+    let mut groups=if exact{exact_groups(&ids,&p.objects,&fct)}else{greedy_groups(&ids,&p.objects,&fct)};
+    let grouped:usize=groups.iter().map(|r|r.bytes).sum();
+    let scalar:usize=ids.iter().map(|id|p.objects[id].fields.len()*8).sum();
+    let mode=match mode{
+        Mode::Auto if scalar<=budget&&scalar<=grouped.saturating_mul(2).max(128)&&ids.iter().all(|id|p.objects[id].fields.len()<=8)=>Mode::Scalar,
+        Mode::Auto=>Mode::Stack,
+        x=>x,
+    };
+    match mode{
+        Mode::Scalar=>{
+            if scalar>budget{return Err(format!("{}: scalar storage exceeds frame budget",f.name));}
+            for id in ids{p.objects.get_mut(&id).unwrap().place=Place::Scalar;}
+            p.strategy="scalar".into();
+        }
+        Mode::Heap=>{
+            if target==Target::Wasm{return Err("heap representation is not available on wasm32".into());}
+            for id in ids{p.objects.get_mut(&id).unwrap().place=Place::Heap;}
+            p.strategy="heap".into();
+        }
+        Mode::Stack=>{
+            groups.sort_by_key(|r|(r.bytes,r.members[0]));
+            let mut used=0usize;
+            for r in groups{
+                if r.bytes<=budget.saturating_sub(used){
+                    let region=p.regions.len();used+=r.bytes;
+                    for id in &r.members{p.objects.get_mut(id).unwrap().place=Place::Stack{region};}
+                    p.regions.push(r);
+                }else{
+                    if target==Target::Wasm{return Err(format!("{}: wasm object frame exceeds budget",f.name));}
+                    for id in r.members{p.objects.get_mut(&id).unwrap().place=Place::Heap;}
+                }
+            }
+            p.strategy=if exact{"exact-weighted-coloring"}else{"greedy-weighted-coloring"}.into();
+        }
+        Mode::Auto=>unreachable!(),
+    }
+    calculate(&mut p);Ok(p)
+}
+pub fn synthesize(m:&Verified<'_>,target:Target,mode:Mode,budget:usize)->Res<ModulePlan>{
+    if budget>64*1024*1024{return Err("object frame budget too large".into());}
+    let p=ModulePlan{version:1,mode,frame_budget:budget,functions:m.module().functions.iter().map(|f|plan_function(f,mode,target,budget)).collect::<Res<_>>()?};
+    verify(m,target,mode,budget,&p)?;Ok(p)
+}
+fn occupancy(xs:&[Inst],p:&FunctionPlan,active:&mut BTreeMap<usize,usize>)->Res<()>{
+    for x in xs{match x{
+        Inst::Alloc{object}=>if let Place::Stack{region}=p.objects[object].place{
+            if active.insert(region,*object).is_some(){return Err("overlapping live objects share a physical region".into());}
+        },
+        Inst::Release{drop,..}=>for object in drop{
+            if let Place::Stack{region}=p.objects[object].place{
+                if active.remove(&region)!=Some(*object){return Err("invalid region occupancy at release".into());}
+            }
+        },
+        Inst::If{yes,no,..}=>{occupancy(yes,p,&mut active.clone())?;occupancy(no,p,&mut active.clone())?;}
+        Inst::Loop{header,body,..}=>{
+            if !active.is_empty(){return Err("region survives loop entry".into());}
+            occupancy(header,p,&mut BTreeMap::new())?;occupancy(body,p,&mut BTreeMap::new())?;
+        }
+        Inst::Continue|Inst::Return{..}=>if !active.is_empty(){return Err("region remains occupied at control-flow exit".into());},
+        _=>{}
+    }}
+    Ok(())
+}
+pub fn verify(m:&Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan)->Res<()>{
+    if p.version!=1||p.mode!=mode||p.frame_budget!=budget||budget>64*1024*1024||p.functions.len()!=m.module().functions.len(){return Err("memory plan version, mode or function count mismatch".into());}
+    for (f,plan) in m.module().functions.iter().zip(&p.functions){
+        let fact=facts(f);
+        if f.name!=plan.name||plan.objects.len()!=fact.fields.len(){return Err("memory plan object set mismatch".into());}
+        for (&id,expected) in &fact.fields{
+            let o=plan.objects.get(&id).ok_or("missing object layout")?;
+            if o.bytes>64*1024*1024||o.bytes%8!=0{return Err("invalid object byte size".into());}
+            let actual:BTreeSet<_>=o.fields.iter().map(|x|(x.name.clone(),x.kind)).collect();
+            if actual!=*expected||actual.len()!=o.fields.len(){return Err("layout field mismatch".into());}
+            let mut ranges=Vec::new();
+            for field in &o.fields{
+                let w=width(field.kind);
+                let end=field.offset.checked_add(w).ok_or("field offset overflow")?;
+                if field.offset%w!=0||end>o.bytes{return Err("invalid field offset or alignment".into());}
+                ranges.push((field.offset,end));
+            }
+            ranges.sort();if ranges.windows(2).any(|w|w[0].1>w[1].0){return Err("overlapping layout fields".into());}
+            if (o.place==Place::Elided)!=o.fields.is_empty()||o.fields.is_empty()&&o.bytes!=0{return Err("invalid elided object".into());}
+            if o.place==Place::Heap&&target==Target::Wasm{return Err("wasm cannot use heap plan".into());}
+            if o.place!=Place::Elided&&match mode{Mode::Scalar=>o.place!=Place::Scalar,Mode::Heap=>o.place!=Place::Heap,Mode::Auto|Mode::Stack=>false}{return Err("placement violates memory mode".into());}
+        }
+        let mut members=BTreeSet::new();
+        for (region,r) in plan.regions.iter().enumerate(){
+            if r.members.is_empty()||r.bytes==0||r.bytes%8!=0||r.bytes>budget{return Err("invalid region".into());}
+            let mut size=0;
+            for id in &r.members{
+                let o=plan.objects.get(id).ok_or("unknown region member")?;
+                if o.place!=(Place::Stack{region})||!members.insert(*id){return Err("invalid or duplicate region member".into());}
+                size=size.max(o.bytes);
+            }
+            if r.bytes!=size{return Err("region capacity mismatch".into());}
+        }
+        for (&id,o) in &plan.objects{if matches!(o.place,Place::Stack{..})&&!members.contains(&id){return Err("missing region member".into());}}
+        let mut checked=plan.clone();calculate(&mut checked);
+        if checked.frame_bytes!=plan.frame_bytes||checked.unshared_bytes!=plan.unshared_bytes||checked.heap_sites!=plan.heap_sites||checked.elided_sites!=plan.elided_sites||checked.frame_bytes>budget{return Err("invalid memory plan resource accounting".into());}
+        occupancy(&f.body,plan,&mut BTreeMap::new())?;
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests{
+    use super::*;use crate::{cir::{Inst,Scalar,Value},cir_verify};
+    fn module()->cir::Module{
+        let v=Scalar{reg:0,kind:Kind::Num};let mut body=Vec::new();
+        for id in 0..3{body.push(Inst::Alloc{object:id});body.push(Inst::Store{object:id,field:"x".into(),value:Value::Num{reg:0}});if id==1{body.push(Inst::Release{roots:vec![],drop:vec![0,1]});}}
+        body.push(Inst::Release{roots:vec![],drop:vec![2]});body.push(Inst::Return{value:v});
+        cir::Module{version:1,functions:vec![cir::Function{name:"f".into(),exported:true,params:vec![v],ret:Kind::Num,body}]}
+    }
+    #[test]fn exact_reuse_and_reject_overlap(){
+        let m=module();let v=cir_verify::verify(&m).unwrap();
+        let mut p=synthesize(&v,Target::Native,Mode::Stack,1024).unwrap();
+        assert_eq!(p.functions[0].frame_bytes,16);assert_eq!(p.functions[0].unshared_bytes,24);
+        let f=&mut p.functions[0];f.regions=vec![Region{members:vec![0,1,2],bytes:8}];
+        for o in f.objects.values_mut(){o.place=Place::Stack{region:0};}calculate(f);
+        assert!(verify(&v,Target::Native,Mode::Stack,1024,&p).is_err());
+    }
+    #[test]fn frame_budget_fallback(){
+        let m=module();let v=cir_verify::verify(&m).unwrap();
+        let p=synthesize(&v,Target::Native,Mode::Auto,0).unwrap();assert_eq!(p.functions[0].heap_sites,3);
+        assert!(synthesize(&v,Target::Wasm,Mode::Auto,0).is_err());
+    }
+}

@@ -1,0 +1,49 @@
+//! Certified IR. References are symbolic identity tokens in this restricted
+//! path-specialized subset; scalar object fields have physical memory layout.
+use crate::hir::Kind;
+use serde::{Serialize,Deserialize};
+pub type Reg=usize;
+pub type Obj=usize;
+pub type Slot=usize;
+#[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
+pub struct Scalar {pub reg:Reg,pub kind:Kind}
+#[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(tag="kind",rename_all="snake_case")]
+pub enum Value { Num{reg:Reg}, Bool{reg:Reg,constant:Option<bool>}, Ref{object:Obj}, Null }
+impl Value {
+    pub fn scalar(self)->Option<Scalar>{
+        match self {Self::Num{reg}=>Some(Scalar{reg,kind:Kind::Num}),Self::Bool{reg,..}=>Some(Scalar{reg,kind:Kind::Bool}),_=>None}
+    }
+    pub fn from_scalar(s:Scalar)->Self{match s.kind{Kind::Num=>Self::Num{reg:s.reg},Kind::Bool=>Self::Bool{reg:s.reg,constant:None}}}
+}
+#[derive(Debug,Clone,Serialize,Deserialize)]
+#[serde(tag="op",rename_all="snake_case")]
+pub enum Inst {
+    Number{dst:Reg,#[serde(with="hex_bits")] bits:u64}, Boolean{dst:Reg,value:bool},
+    Unary{dst:Scalar,operator:String,value:Scalar},
+    Binary{dst:Scalar,operator:String,left:Scalar,right:Scalar},
+    Alloc{object:Obj}, Store{object:Obj,field:String,value:Value},
+    Load{object:Obj,field:String,dst:Scalar},
+    ReadRef{object:Obj,field:String,value:Value},
+    Release{roots:Vec<Obj>,drop:Vec<Obj>},
+    Call{dst:Scalar,function:String,args:Vec<Scalar>},
+    If{cond:Scalar,yes:Vec<Inst>,no:Vec<Inst>},
+    SlotInit{slot:Slot,value:Scalar}, SlotLoad{slot:Slot,dst:Scalar}, SlotStore{slot:Slot,value:Scalar},
+    Loop{header:Vec<Inst>,cond:Scalar,body:Vec<Inst>}, Continue,
+    Return{value:Scalar},
+}
+#[derive(Debug,Clone,Serialize,Deserialize)]
+pub struct Function {pub name:String,pub exported:bool,pub params:Vec<Scalar>,pub ret:Kind,pub body:Vec<Inst>}
+#[derive(Debug,Clone,Serialize,Deserialize)]
+pub struct Module {pub version:u32,pub functions:Vec<Function>}
+
+ // JSON numbers cannot round-trip every u64 in JavaScript. Use exact hex.
+mod hex_bits {
+    use serde::{Deserialize,Serializer,Deserializer};
+    pub fn serialize<S:Serializer>(bits:&u64,s:S)->Result<S::Ok,S::Error>{s.serialize_str(&format!("{bits:016x}"))}
+    pub fn deserialize<'de,D:Deserializer<'de>>(d:D)->Result<u64,D::Error>{
+        let s=String::deserialize(d)?;
+        if s.len()!=16{return Err(serde::de::Error::custom("expected 16 hex digits"));}
+        u64::from_str_radix(&s,16).map_err(serde::de::Error::custom)
+    }
+}

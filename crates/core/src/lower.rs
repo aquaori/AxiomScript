@@ -1,0 +1,262 @@
+//! HIR -> path-specialized CIR. Every generated release is subsequently
+//! checked by an independent forward memory verifier.
+use crate::{hir::{self,Expr,Statement,Stmt,Kind},cir::{self,Inst,Value,Scalar,Slot},Graph,Edge};
+use std::collections::{BTreeMap,BTreeSet};
+type Res<T>=Result<T,String>;
+#[derive(Debug,Clone)]
+struct Binding {value:Value,mutable:bool}
+#[derive(Debug,Clone,Default)]
+struct State {vars:BTreeMap<u32,Binding>,heap:BTreeMap<usize,BTreeMap<String,Value>>}
+#[derive(Clone)]
+enum End {Return(Kind),Loop(Vec<(u32,Slot,Kind)>)}
+struct Lower<'a> {
+    cache: &'a mut crate::pac::Cache,
+    signatures:BTreeMap<String,(Vec<Kind>,Kind)>, reg:usize,obj:usize,slot:usize,branches:usize,budget:usize,
+}
+fn scalar(v:Value)->Res<Scalar>{v.scalar().ok_or_else(||"scalar value required".into())}
+fn err<T>(s:&str)->Res<T>{Err(s.to_owned())}
+fn collect_expr(e:&Expr,s:&mut BTreeSet<u32>){
+    match e{
+        Expr::Var{id}=>{s.insert(*id);}
+        Expr::Object{fields}=>for f in fields{collect_expr(&f.value,s)},
+        Expr::Get{object,..}=>collect_expr(object,s),
+        Expr::Unary{value,..}=>collect_expr(value,s),
+        Expr::Binary{left,right,..}=>{collect_expr(left,s);collect_expr(right,s);}
+        Expr::Call{args,..}=>for a in args{collect_expr(a,s)},
+        _=>{}
+    }
+}
+fn collect_stmts(stmts:&[Stmt],s:&mut BTreeSet<u32>){
+    for st in stmts{match &st.node{
+        Statement::Let{value,..}|Statement::Return{value}|Statement::Eval{value}=>collect_expr(value,s),
+        Statement::Assign{id,value}=>{s.insert(*id);collect_expr(value,s);}
+        Statement::Set{object,value,..}=>{collect_expr(object,s);collect_expr(value,s);}
+        Statement::If{cond,yes,no}=>{collect_expr(cond,s);collect_stmts(yes,s);collect_stmts(no,s);}
+        Statement::While{cond,body}=>{collect_expr(cond,s);collect_stmts(body,s);}
+        Statement::Block{body}=>collect_stmts(body,s),
+    }}
+}
+impl Lower<'_>{
+    fn new_reg(&mut self,k:Kind)->Scalar{let reg=self.reg;self.reg+=1;Scalar{reg,kind:k}}
+    fn boolean(&mut self,v:bool,out:&mut Vec<Inst>)->Value{
+        let dst=self.new_reg(Kind::Bool).reg;out.push(Inst::Boolean{dst,value:v});Value::Bool{reg:dst,constant:Some(v)}
+    }
+    fn expr(&mut self,e:&Expr,s:&mut State,out:&mut Vec<Inst>)->Res<Value>{
+        match e{
+            Expr::Num{bits}=>{
+                if bits.len()!=16{return err("invalid binary64 literal");}
+                let bits=u64::from_str_radix(bits,16).map_err(|_|"invalid binary64 literal".to_owned())?;
+                if !f64::from_bits(bits).is_finite(){return err("nonfinite numeric literal");}
+                let dst=self.new_reg(Kind::Num).reg;out.push(Inst::Number{dst,bits});Ok(Value::Num{reg:dst})
+            }
+            Expr::Bool{value}=>Ok(self.boolean(*value,out)),
+            Expr::Null=>Ok(Value::Null),
+            Expr::Var{id}=>s.vars.get(id).map(|b|b.value).ok_or_else(||"unknown local binding".into()),
+            Expr::Object{fields}=>{
+                let object=self.obj;self.obj+=1;
+                if self.obj>100_000{return err("object site budget exceeded");}
+                out.push(Inst::Alloc{object});s.heap.insert(object,BTreeMap::new());
+                for f in fields{
+                    if f.name=="__proto__"||s.heap[&object].contains_key(&f.name){return err("invalid object field");}
+                    let value=self.expr(&f.value,s,out)?;
+                    s.heap.get_mut(&object).unwrap().insert(f.name.clone(),value);
+                    out.push(Inst::Store{object,field:f.name.clone(),value});
+                }
+                Ok(Value::Ref{object})
+            }
+            Expr::Get{object,field}=>{
+                let Value::Ref{object}=self.expr(object,s,out)? else{return err("property access requires known reference");};
+                let value=*s.heap.get(&object).and_then(|h|h.get(field)).ok_or("unknown property or dead object")?;
+                if let Some(v)=value.scalar(){
+                    let dst=self.new_reg(v.kind);out.push(Inst::Load{object,field:field.clone(),dst});Ok(Value::from_scalar(dst))
+                }else{
+                    out.push(Inst::ReadRef{object,field:field.clone(),value});Ok(value)
+                }
+            }
+            Expr::Unary{operator,value}=>{
+                let v=self.expr(value,s,out)?;
+                let a=scalar(v)?;
+                match (operator.as_str(),a.kind){
+                    ("-",Kind::Num)|("!",Kind::Bool)=>{},
+                    _=>return err("unsupported unary operation"),
+                }
+                let dst=self.new_reg(a.kind);
+                out.push(Inst::Unary{dst,operator:operator.clone(),value:a});
+                if let Value::Bool{constant:Some(b),..}=v{Ok(Value::Bool{reg:dst.reg,constant:Some(!b)})}else{Ok(Value::from_scalar(dst))}
+            }
+            Expr::Binary{operator,left,right}=>{
+                let a=self.expr(left,s,out)?;let b=self.expr(right,s,out)?;
+                let op=operator.as_str();
+                if op=="==="||op=="!=="{
+                    match (a.scalar(),b.scalar()){
+                        (Some(x),Some(y)) if x.kind==y.kind=>{},
+                        _=>{
+                            let eq=match (a,b){(Value::Ref{object:x},Value::Ref{object:y})=>x==y,(Value::Null,Value::Null)=>true,_=>false};
+                            return Ok(self.boolean(if op=="==="{eq}else{!eq},out));
+                        }
+                    }
+                }
+                let a=scalar(a)?;let b=scalar(b)?;
+                if a.kind!=b.kind{return err("binary type mismatch");}
+                let k=match (op,a.kind){
+                    ("+"|"-"|"*"|"/",Kind::Num)=>Kind::Num,
+                    ("<"|">"|"<="|">=",Kind::Num)=>Kind::Bool,
+                    ("==="|"!==",_)=>Kind::Bool,
+                    _=>return err("unsupported binary operation"),
+                };
+                let dst=self.new_reg(k);out.push(Inst::Binary{dst,operator:operator.clone(),left:a,right:b});Ok(Value::from_scalar(dst))
+            }
+            Expr::Call{function,args}=>{
+                let (params,ret)=self.signatures.get(function).cloned().ok_or("unsupported call target")?;
+                if params.len()!=args.len(){return err("call arity mismatch");}
+                let mut vals=Vec::new();
+                for (a,k) in args.iter().zip(params){let v=scalar(self.expr(a,s,out)?)?;if v.kind!=k{return err("call type mismatch");}vals.push(v);}
+                let dst=self.new_reg(ret);out.push(Inst::Call{dst,function:function.clone(),args:vals});Ok(Value::from_scalar(dst))
+            }
+        }
+    }
+    fn reclaim(&mut self,s:&mut State,needed:&BTreeSet<u32>,out:&mut Vec<Inst>)->Res<()>{
+        let ids:Vec<_>=s.heap.keys().copied().collect();
+        let index:BTreeMap<_,_>=ids.iter().enumerate().map(|(i,&id)|(id,i)).collect();
+        let mut roots=vec![0;ids.len()];
+        for (id,b) in &s.vars{if needed.contains(id){if let Value::Ref{object}=b.value{
+            let i=*index.get(&object).ok_or("live binding points to dead object")?;roots[i]=1;
+        }}}
+        let mut edges=Vec::new();
+        for (&id,fields) in &s.heap{for v in fields.values(){if let Value::Ref{object}=v{
+            edges.push(Edge{from:index[&id],to:*index.get(object).ok_or("dangling heap edge")?,when:1});
+        }}}
+        let g=Graph{worlds:1,allocated:vec![1;ids.len()],roots:roots.clone(),edges};
+        let cert=self.cache.solve(&g).map_err(str::to_owned)?;
+        let drop:Vec<_>=ids.iter().enumerate().filter(|(i,_)|cert.drop[*i]!=0).map(|(_,id)|*id).collect();
+        if !drop.is_empty(){
+            let root_ids=ids.iter().enumerate().filter(|(i,_)|roots[*i]!=0).map(|(_,id)|*id).collect();
+            for id in &drop{s.heap.remove(id);}
+            out.push(Inst::Release{roots:root_ids,drop});
+        }
+        s.vars.retain(|id,_|needed.contains(id));
+        Ok(())
+    }
+    fn end(&mut self,s:&mut State,out:&mut Vec<Inst>,end:&End)->Res<()>{
+        match end{
+            End::Return(_)=>err("reachable function exit without explicit return"),
+            End::Loop(slots)=>{
+                for (id,slot,k) in slots{
+                    let v=scalar(s.vars.get(id).ok_or("missing loop-carried binding")?.value)?;
+                    if v.kind!=*k{return err("loop-carried scalar type changed");}
+                    out.push(Inst::SlotStore{slot:*slot,value:v});
+                }
+                self.reclaim(s,&BTreeSet::new(),out)?;
+                out.push(Inst::Continue);Ok(())
+            }
+        }
+    }
+    fn needed(rest:&[Stmt],end:&End)->BTreeSet<u32>{
+        let mut needed=BTreeSet::new();collect_stmts(rest,&mut needed);
+        if let End::Loop(slots)=end{needed.extend(slots.iter().map(|(id,_,_)|*id));}
+        needed
+    }
+    fn list(&mut self,stmts:&[Stmt],s:&mut State,out:&mut Vec<Inst>,end:&End)->Res<()>{
+        // Iterative on linear sequences, recursive only at structured control flow.
+        let mut i=0;
+        while i<stmts.len(){
+            let st=&stmts[i];let rest=&stmts[i+1..];
+            let result=self.statement(st,rest,s,out,end);
+            match result.map_err(|e|format!("{}: {}",st.span,e))?{
+                true=>return Ok(()),false=>{}
+            }
+            i+=1;
+        }
+        self.end(s,out,end)
+    }
+    // true = this statement already emitted the continuation/terminator.
+    fn statement(&mut self,st:&Stmt,rest:&[Stmt],s:&mut State,out:&mut Vec<Inst>,end:&End)->Res<bool>{
+        match &st.node{
+            Statement::Block{body}=>{
+                let seq:Vec<_>=body.iter().chain(rest).cloned().collect();self.list(&seq,s,out,end)?;return Ok(true);
+            }
+            Statement::If{cond,yes,no}=>{
+                let v=self.expr(cond,s,out)?;let c=scalar(v)?;
+                if c.kind!=Kind::Bool{return err("if condition must be boolean");}
+                if let Value::Bool{constant:Some(b),..}=v{
+                    let seq:Vec<_>=(if b{yes}else{no}).iter().chain(rest).cloned().collect();
+                    self.list(&seq,s,out,end)?;return Ok(true);
+                }
+                self.branches+=1;if self.branches>self.budget{return err("path specialization budget exceeded");}
+                let mut a=s.clone();let mut b=s.clone();let mut ai=Vec::new();let mut bi=Vec::new();
+                let y:Vec<_>=yes.iter().chain(rest).cloned().collect();let n:Vec<_>=no.iter().chain(rest).cloned().collect();
+                self.list(&y,&mut a,&mut ai,end)?;self.list(&n,&mut b,&mut bi,end)?;
+                out.push(Inst::If{cond:c,yes:ai,no:bi});return Ok(true);
+            }
+            Statement::While{cond,body}=>{
+                // First loop contract: all live outer state is scalar, no
+                // object graph can survive an iteration. Nested loops work.
+                if !s.heap.is_empty(){return err("loop with live outer heap requires future region analysis");}
+                let mut slots=Vec::new();
+                for (&id,b) in &s.vars{
+                    let v=scalar(b.value).map_err(|_|"loop-carried references are unsupported".to_owned())?;
+                    let slot=self.slot;self.slot+=1;out.push(Inst::SlotInit{slot,value:v});slots.push((id,slot,v.kind));
+                }
+                let mut hs=s.clone();let mut header=Vec::new();
+                for (id,slot,k) in &slots{let dst=self.new_reg(*k);header.push(Inst::SlotLoad{slot:*slot,dst});hs.vars.get_mut(id).unwrap().value=Value::from_scalar(dst);}
+                let c=scalar(self.expr(cond,&mut hs,&mut header)?)?;
+                if c.kind!=Kind::Bool||!hs.heap.is_empty(){return err("loop condition must be scalar and allocation-free");}
+                let mut bi=Vec::new();self.list(body,&mut hs,&mut bi,&End::Loop(slots.clone()))?;
+                out.push(Inst::Loop{header,cond:c,body:bi});
+                for (id,slot,k) in slots{let dst=self.new_reg(k);out.push(Inst::SlotLoad{slot,dst});s.vars.get_mut(&id).unwrap().value=Value::from_scalar(dst);}
+            }
+            Statement::Let{id,mutable,value}=>{
+                if s.vars.contains_key(id){return err("duplicate local id");}
+                let v=self.expr(value,s,out)?;s.vars.insert(*id,Binding{value:v,mutable:*mutable});
+            }
+            Statement::Assign{id,value}=>{
+                if !s.vars.get(id).is_some_and(|b|b.mutable){return err("assignment to unknown or immutable local");}
+                let v=self.expr(value,s,out)?;s.vars.get_mut(id).unwrap().value=v;
+            }
+            Statement::Set{object,field,value}=>{
+                let Value::Ref{object}=self.expr(object,s,out)? else{return err("field assignment requires reference");};
+                if !s.heap.get(&object).is_some_and(|h|h.contains_key(field)){return err("dynamic field creation unsupported");}
+                let v=self.expr(value,s,out)?;s.heap.get_mut(&object).unwrap().insert(field.clone(),v);
+                out.push(Inst::Store{object,field:field.clone(),value:v});
+            }
+            Statement::Eval{value}=>{self.expr(value,s,out)?;}
+            Statement::Return{value}=>{
+                let End::Return(k)=end else{return err("return from loop requires future control-flow support");};
+                let v=scalar(self.expr(value,s,out)?)?;
+                if v.kind!=*k{return err("return type mismatch");}
+                self.reclaim(s,&BTreeSet::new(),out)?;out.push(Inst::Return{value:v});return Ok(true);
+            }
+        }
+        let needed=Self::needed(rest,end);self.reclaim(s,&needed,out)?;
+        Ok(false)
+    }
+}
+fn valid_name(n:&str)->bool{
+    let mut c=n.bytes();c.next().is_some_and(|b|b.is_ascii_alphabetic()||b==b'_')
+        &&c.all(|b|b.is_ascii_alphanumeric()||b==b'_')&&!n.starts_with("axs_")&&n!="main"&&n!="memory"
+}
+pub fn lower(m:&hir::Module,budget:usize)->Res<cir::Module>{
+    lower_with_cache(m,budget,&mut crate::pac::Cache::default())
+}
+pub fn lower_with_cache(m:&hir::Module,budget:usize,cache:&mut crate::pac::Cache)->Res<cir::Module>{
+    if m.version!=1||m.functions.is_empty()||m.functions.len()>1024||!(1..=4096).contains(&budget){return err("invalid HIR version or compilation budget");}
+    let mut signatures=BTreeMap::new();
+    for f in &m.functions{
+        if !valid_name(&f.name)||signatures.insert(f.name.clone(),(f.params.iter().map(|p|p.kind).collect(),f.ret)).is_some(){return err("invalid or duplicate function name");}
+    }
+    let mut l=Lower{cache,signatures,reg:0,obj:0,slot:0,branches:0,budget};
+    let mut functions=Vec::new();
+    for f in &m.functions{
+        l.branches=1;
+        let mut s=State::default();let mut params=Vec::new();
+        for p in &f.params{
+            let v=l.new_reg(p.kind);
+            if s.vars.insert(p.id,Binding{value:Value::from_scalar(v),mutable:true}).is_some(){return err("duplicate parameter");}
+            params.push(v);
+        }
+        let mut body=Vec::new();l.list(&f.body,&mut s,&mut body,&End::Return(f.ret)).map_err(|e|format!("{}: {}",f.name,e))?;
+        functions.push(cir::Function{name:f.name.clone(),exported:f.exported,params,ret:f.ret,body});
+    }
+    if !functions.iter().any(|f|f.exported){return err("no exported functions");}
+    Ok(cir::Module{version:1,functions})
+}

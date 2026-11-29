@@ -1,0 +1,86 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {spawnSync} from 'node:child_process';
+import {extractHIR} from './frontend.mjs';
+export const compiler=()=>process.env.AXS_COMPILER||fileURLToPath(new URL('../target/release/axs-compile'+(process.platform==='win32'?'.exe':''),import.meta.url));
+export function invoke(args,input){
+  const r=spawnSync(compiler(),args,{input,encoding:'utf8',maxBuffer:64*1024*1024,timeout:120000});
+  if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'AXS compiler failed');
+  return r.stdout;
+}
+export function compileIR(file,{target='native',budget=256,cache,memory='auto',frameBudget=65536,plan}={}){
+  if(!['native','wasm'].includes(target)||!Number.isSafeInteger(budget)||budget<1||budget>4096)throw Error('invalid target or budget');
+  const hir=extractHIR(file);
+  const args=['--target',target,'--budget',String(budget)];
+  if(cache)args.push('--proof-cache',path.resolve(cache));
+  args.push('--memory',memory,'--frame-budget',String(frameBudget));
+  if(plan)args.push('--memory-plan',path.resolve(plan));
+  const result=JSON.parse(invoke(args,JSON.stringify(hir)));
+  if(result.version!==1)throw Error('unexpected compiler protocol version');
+  return {...result,hir};
+}
+const ctype=k=>k==='num'?'double':'int';
+export function nativeDispatch(exports,entry){
+  const candidates=entry?exports.filter(f=>f.name===entry):exports;
+  if(!candidates.length)throw Error('unknown entry');
+  const prototypes=candidates.map(f=>'extern '+ctype(f.ret)+' axs_fn_'+f.name+'('+ (f.params.map(ctype).join(', ')||'void')+');');
+  const cases=candidates.map(f=>{
+    const start=entry?1:2;
+    const pars=f.params.map((k,i)=>k==='bool'?'(strtod(argv['+(i+start)+'],0)!=0.0)':'strtod(argv['+(i+start)+'],0)');
+    return 'if ('+(entry?'':'!strcmp(argv[1], "'+f.name+'") && ')+'argc == '+(f.params.length+start)+') { printf("%.17g\\n",(double)axs_fn_'+f.name+'('+pars.join(', ')+')); return 0; }';
+  });
+  return '#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n'+prototypes.join('\n')+'\nint main(int argc,char **argv){if(argc<'+(entry?1:2)+')return 2;\n'+cases.join('\n')+'\nreturn 2;}\n';
+}
+export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false}={}){
+  if(!/^[0-3]$/.test(String(opt)))throw Error('invalid optimization level');
+  if(target==='native'&&!['x64','arm64'].includes(process.arch))throw Error('native backend requires a 64-bit host');
+  out=path.resolve(out);fs.mkdirSync(path.dirname(out),{recursive:true});
+  fs.writeFileSync(out+'.plan.json',JSON.stringify(result.memory_plan,null,2));
+  fs.writeFileSync(out+'.ll',result.llvm);fs.writeFileSync(out+'.cir.json',JSON.stringify(result.cir,null,2));
+  const flags=['-O'+opt,'-fno-fast-math','-ffp-contract=off'];
+  if(target==='wasm')flags.push('--target=wasm32','-nostdlib','-Wl,--no-entry',out+'.ll');
+  else{
+    const wrapper=out+'.wrapper.c';
+    fs.writeFileSync(wrapper,nativeDispatch(result.exports,dispatch?null:entry||result.exports[0].name));
+    flags.push(out+'.ll',wrapper);
+  }
+  const r=spawnSync(process.env.CLANG||'clang',[...flags,'-o',out],{encoding:'utf8',timeout:120000});
+  if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'LLVM linking failed');
+  return out;
+}
+async function main(){
+  const [command,file,...args]=process.argv.slice(2);
+  if(!file||!['build','dev','check','emit','analyze','hir','verify','explore','repair'].includes(command))throw Error('usage: axs build|dev|check|emit|analyze|hir|verify|explore|repair FILE [--target native|wasm|addon] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3] [--cache PATH] [--memory auto|stack|scalar|heap] [--frame-budget N] [--plan PATH] [--agent on|off]');
+  const opts={};
+  for(let i=0;i<args.length;i+=2){if(!['--target','--out','--entry','--budget','--opt','--cache','--memory','--frame-budget','--plan','--agent'].includes(args[i])||!args[i+1])throw Error('invalid option '+args[i]);opts[args[i].slice(2)]=args[i+1];}
+  if(command==='verify'){process.stdout.write(invoke(['--verify-cir'],fs.readFileSync(file,'utf8')));return;}
+  if(command==='hir'){console.log(JSON.stringify(extractHIR(file),null,2));return;}
+  const addon=opts.target==='addon';
+  if(addon&&!['build','dev','explore'].includes(command))throw Error('addon is a build target');
+  const target=addon?'native':opts.target||'native';
+  const buildTarget=async result=>addon?(await import('./addon.mjs')).linkAddon(result,opts.out||'out.node',{opt:opts.opt||(command==='dev'?'0':'2')}):linkIR(result,opts.out||(target==='wasm'?'out.wasm':process.platform==='win32'?'out.exe':'out'),{target,entry:opts.entry,opt:opts.opt||(command==='dev'?'0':'2')});
+  if(opts.agent&&!['on','off'].includes(opts.agent))throw Error('invalid agent option');
+  if(command==='repair'){
+    if(opts.agent!=='on')throw Error('repair requires explicit --agent on; source and diagnostics are sent to configured endpoint');
+    const {repair}=await import('./repair.mjs');console.log(JSON.stringify(await repair(file,{out:opts.out,target}),null,2));return;
+  }
+  if(command==='explore'){
+    const {explore}=await import('./explore.mjs');
+    const {result,report}=await explore(file,{target,budget:Number(opts.budget||256),frameBudget:Number(opts['frame-budget']||65536),cache:opts.cache,agent:opts.agent==='on'});
+    const out=await buildTarget(result);
+    fs.writeFileSync(out+'.explore.json',JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));return;
+  }
+  const result=compileIR(file,{target,budget:Number(opts.budget||256),cache:opts.cache||(command==='dev'?'.axs/proofs.json':undefined),memory:opts.memory||'auto',frameBudget:Number(opts['frame-budget']||65536),plan:opts.plan});
+  if(command==='emit')process.stdout.write(result.llvm);
+  else if(command==='analyze')console.log(JSON.stringify(result.cir,null,2));
+  else if(command==='check')console.log('AXS verified CIR for '+result.exports.length+' exports');
+  else{
+    const out=await buildTarget(result);
+    console.log('AXS '+(addon?'addon':target)+': '+out+' · proof cache '+result.pac.hits+' hits / '+result.pac.misses+' misses');
+  }
+}
+if(process.argv[1]&&pathToFileURL(path.resolve(process.argv[1])).href===import.meta.url){
+  try{await main();}catch(e){console.error(e.message);process.exitCode=1;}
+}

@@ -18,10 +18,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld
-          npm install --ignore-scripts --no-audit --no-fund
-          cargo build --release --bin axs-proof
+          npm ci --ignore-scripts --no-audit --no-fund
+          cargo build --locked --release --bins
       - name: Rust unit and exhaustive tests
-        run: cargo test --release
+        run: cargo test --locked --release
       - name: Test original compiler and independent Rust proof replay
         env:
           AXS_SANITIZE: '1'
@@ -29,9 +29,27 @@ jobs:
           AXS_PROOF_CHECKER: '${{ github.workspace }}/target/release/axs-proof'
         run: |
           npm test
+          node tests/proof-protocol.mjs
           node src/cli.mjs build examples/graph.ts --entry cycle --out build/cycle
           node src/cli.mjs build examples/graph.ts --target wasm --out build/graph.wasm
           test "$(./build/cycle 5)" = 10
+      - name: Direct LLVM IR compiler differential tests
+        env:
+          AXS_IR_REPORT: '${{ github.workspace }}/ir-results.json'
+        run: |
+          npm run test:ir
+          node tests/pac.mjs
+          node tests/memory.mjs
+          node tests/explore.mjs
+          node tests/repair.mjs
+          node tests/generated.mjs
+          node tests/addon.mjs
+          node src/axs.mjs build examples/loops.ts --target addon --out build/loops.node
+          node src/axs.mjs build examples/loops.ts --entry cyclicLoop --out build/loop
+          node src/axs.mjs build examples/loops.ts --target wasm --out build/loops.wasm
+          test "$(./build/loop 5)" = 20
+      - name: Run measured compiler and kernel benchmark
+        run: node benchmarks/run.mjs
       - name: Reproduce finite-world research experiment
         run: |
           python3 research/ownerscript_frontier_experiment.py > research-ci.json
@@ -42,6 +60,8 @@ jobs:
           path: |
             build/
             bootstrap-results.json
+            ir-results.json
+            target/release/axs-compile
             research-ci.json
             target/release/axs-proof
   lean:
@@ -55,3 +75,31 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/elan-init.sh
           sh /tmp/elan-init.sh -y --default-toolchain none
           "$HOME/.elan/bin/lean" Frontier.lean
+
+  windows-native:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Compile and exercise Windows x64 executable
+        shell: pwsh
+        run: |
+          clang --version
+          npm ci --ignore-scripts --no-audit --no-fund
+          cargo build --locked --release --bins
+          cargo test --locked --release
+          node src/axs.mjs build examples/loops.ts --entry cyclicLoop --out build/loops.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $actual = & .\build\loops.exe 25
+          if ($LASTEXITCODE -ne 0 -or $actual -ne '350') { throw "Unexpected native result: $actual" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: axs-windows-native
+          path: |
+            build/
+            target/release/axs-compile.exe
+            target/release/axs-proof.exe
