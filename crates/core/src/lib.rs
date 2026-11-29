@@ -2,23 +2,24 @@
 //! Experimental finite-world kernel. World masks represent *supplied* abstract
 //! state facts, not independently established facts about arbitrary TS.
 use std::collections::{BTreeMap, VecDeque};
+use serde::{Serialize,Deserialize};
 
 pub type Mask = u64;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Edge {
     pub from: usize,
     pub to: usize,
     pub when: Mask,
 }
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Graph {
     pub worlds: Mask,
     pub allocated: Vec<Mask>,
     pub roots: Vec<Mask>,
     pub edges: Vec<Edge>,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Certificate {
     pub keep: Vec<Mask>,
     pub drop: Vec<Mask>,
@@ -189,3 +190,5 @@ pub mod cir_verify;
 pub mod llvm;
 
 pub mod symbolic;
+
+pub mod pac;

@@ -10,10 +10,12 @@ export function invoke(args,input){
   if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'AXS compiler failed');
   return r.stdout;
 }
-export function compileIR(file,{target='native',budget=256}={}){
+export function compileIR(file,{target='native',budget=256,cache}={}){
   if(!['native','wasm'].includes(target)||!Number.isSafeInteger(budget)||budget<1||budget>4096)throw Error('invalid target or budget');
   const hir=extractHIR(file);
-  const result=JSON.parse(invoke(['--target',target,'--budget',String(budget)],JSON.stringify(hir)));
+  const args=['--target',target,'--budget',String(budget)];
+  if(cache)args.push('--proof-cache',path.resolve(cache));
+  const result=JSON.parse(invoke(args,JSON.stringify(hir)));
   if(result.version!==1)throw Error('unexpected compiler protocol version');
   return {...result,hir};
 }
@@ -47,19 +49,19 @@ export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false}
 }
 function main(){
   const [command,file,...args]=process.argv.slice(2);
-  if(!file||!['build','check','emit','analyze','hir','verify'].includes(command))throw Error('usage: axs build|check|emit|analyze|hir|verify FILE [--target native|wasm] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3]');
+  if(!file||!['build','dev','check','emit','analyze','hir','verify'].includes(command))throw Error('usage: axs build|dev|check|emit|analyze|hir|verify FILE [--target native|wasm] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3] [--cache PATH]');
   const opts={};
-  for(let i=0;i<args.length;i+=2){if(!['--target','--out','--entry','--budget','--opt'].includes(args[i])||!args[i+1])throw Error('invalid option '+args[i]);opts[args[i].slice(2)]=args[i+1];}
+  for(let i=0;i<args.length;i+=2){if(!['--target','--out','--entry','--budget','--opt','--cache'].includes(args[i])||!args[i+1])throw Error('invalid option '+args[i]);opts[args[i].slice(2)]=args[i+1];}
   if(command==='verify'){process.stdout.write(invoke(['--verify-cir'],fs.readFileSync(file,'utf8')));return;}
   if(command==='hir'){console.log(JSON.stringify(extractHIR(file),null,2));return;}
   const target=opts.target||'native';
-  const result=compileIR(file,{target,budget:Number(opts.budget||256)});
+  const result=compileIR(file,{target,budget:Number(opts.budget||256),cache:opts.cache||(command==='dev'?'.axs/proofs.json':undefined)});
   if(command==='emit')process.stdout.write(result.llvm);
   else if(command==='analyze')console.log(JSON.stringify(result.cir,null,2));
   else if(command==='check')console.log('AXS verified CIR for '+result.exports.length+' exports');
   else{
-    const out=linkIR(result,opts.out||(target==='wasm'?'out.wasm':process.platform==='win32'?'out.exe':'out'),{target,entry:opts.entry,opt:opts.opt||'2'});
-    console.log('AXS '+target+': '+out);
+    const out=linkIR(result,opts.out||(target==='wasm'?'out.wasm':process.platform==='win32'?'out.exe':'out'),{target,entry:opts.entry,opt:opts.opt||(command==='dev'?'0':'2')});
+    console.log('AXS '+target+': '+out+' · proof cache '+result.pac.hits+' hits / '+result.pac.misses+' misses');
   }
 }
 if(process.argv[1]&&pathToFileURL(path.resolve(process.argv[1])).href===import.meta.url){

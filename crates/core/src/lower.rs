@@ -9,7 +9,8 @@ struct Binding {value:Value,mutable:bool}
 struct State {vars:BTreeMap<u32,Binding>,heap:BTreeMap<usize,BTreeMap<String,Value>>}
 #[derive(Clone)]
 enum End {Return(Kind),Loop(Vec<(u32,Slot,Kind)>)}
-struct Lower {
+struct Lower<'a> {
+    cache: &'a mut crate::pac::Cache,
     signatures:BTreeMap<String,(Vec<Kind>,Kind)>, reg:usize,obj:usize,slot:usize,branches:usize,budget:usize,
 }
 fn scalar(v:Value)->Res<Scalar>{v.scalar().ok_or_else(||"scalar value required".into())}
@@ -35,7 +36,7 @@ fn collect_stmts(stmts:&[Stmt],s:&mut BTreeSet<u32>){
         Statement::Block{body}=>collect_stmts(body,s),
     }}
 }
-impl Lower{
+impl Lower<'_>{
     fn new_reg(&mut self,k:Kind)->Scalar{let reg=self.reg;self.reg+=1;Scalar{reg,kind:k}}
     fn boolean(&mut self,v:bool,out:&mut Vec<Inst>)->Value{
         let dst=self.new_reg(Kind::Bool).reg;out.push(Inst::Boolean{dst,value:v});Value::Bool{reg:dst,constant:Some(v)}
@@ -126,7 +127,7 @@ impl Lower{
             edges.push(Edge{from:index[&id],to:*index.get(object).ok_or("dangling heap edge")?,when:1});
         }}}
         let g=Graph{worlds:1,allocated:vec![1;ids.len()],roots:roots.clone(),edges};
-        let cert=g.solve().map_err(str::to_owned)?;
+        let cert=self.cache.solve(&g).map_err(str::to_owned)?;
         let drop:Vec<_>=ids.iter().enumerate().filter(|(i,_)|cert.drop[*i]!=0).map(|(_,id)|*id).collect();
         if !drop.is_empty(){
             let root_ids=ids.iter().enumerate().filter(|(i,_)|roots[*i]!=0).map(|(_,id)|*id).collect();
@@ -235,12 +236,15 @@ fn valid_name(n:&str)->bool{
         &&c.all(|b|b.is_ascii_alphanumeric()||b==b'_')&&!n.starts_with("axs_")&&n!="main"&&n!="memory"
 }
 pub fn lower(m:&hir::Module,budget:usize)->Res<cir::Module>{
+    lower_with_cache(m,budget,&mut crate::pac::Cache::default())
+}
+pub fn lower_with_cache(m:&hir::Module,budget:usize,cache:&mut crate::pac::Cache)->Res<cir::Module>{
     if m.version!=1||m.functions.is_empty()||m.functions.len()>1024||!(1..=4096).contains(&budget){return err("invalid HIR version or compilation budget");}
     let mut signatures=BTreeMap::new();
     for f in &m.functions{
         if !valid_name(&f.name)||signatures.insert(f.name.clone(),(f.params.iter().map(|p|p.kind).collect(),f.ret)).is_some(){return err("invalid or duplicate function name");}
     }
-    let mut l=Lower{signatures,reg:0,obj:0,slot:0,branches:0,budget};
+    let mut l=Lower{cache,signatures,reg:0,obj:0,slot:0,branches:0,budget};
     let mut functions=Vec::new();
     for f in &m.functions{
         l.branches=1;
