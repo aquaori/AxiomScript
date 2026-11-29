@@ -92,13 +92,13 @@ inductive Step : Heap V → Heap V → Prop
 theorem step_preserves {a b : Heap V} (s : Step a b)
     (valid : a.Valid) : b.Valid := by
   cases s with
-  | alloc h v fresh =>
+  | alloc v fresh =>
     intro x y e
     have p := valid x y e
     exact ⟨Or.inl p.1, Or.inl p.2⟩
-  | read h v live => exact valid
-  | write h e endpoints => exact endpoints
-  | release h keep closed =>
+  | read v live => exact valid
+  | write e endpoints => exact endpoints
+  | release keep closed =>
     intro x y e
     have p := valid x y e.1
     exact ⟨⟨p.1, e.2.1⟩, ⟨p.2, e.2.2⟩⟩
