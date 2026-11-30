@@ -12,3 +12,7 @@ The G18–G29 / R2 work remains in force. The 2026-11-30 user decision moves the
 Pinned Aevia main 8e2f00bab647c07805552da520f13e227a0a7707, same commit as prior eraseGeometry benchmark. Freeze all 17 production TS files in apps/frontend/src/scene plus existing tests by Git blob SHA. Run original upstream tests in V8 as an oracle inventory; the compiler project census records all callables and import edges, then attempts original top-level callable entries (including internal ones) with current strict compiler, without modifying sources. This is diagnostic infrastructure, not an end-to-end SDK or a milestone claim. Full-module/class/method, persistent state and browser boundaries remain explicit unmet work. No claim of a percentage of restoration until native behavior is measured.
 
 Run: node benchmarks/project-audit/run.mjs benchmarks/aevia/scene-manifest.json <pinned-checkout> <out>
+
+## First performance checkpoint (2026-11-30)
+
+[Full report](G21-Scene-Performance-2026-11-30.md). Tested compiler ea7713e reached major V8 performance milestone: matched 84-case default versus disabled GM +64.9%, 72/72 specialized faster, all exact checks passed. G4/G9 coverage unchanged. Scene census 4→9/70 links, 312 total callables, 6 separately validated original-source kernels (12512/12512), original V8 oracle 87/87. Neither Scene restoration nor real-source 50% gate met. Next focus is fresh aggregate/tuple ABI, math and persistent object state. All five named acceptance runs completed; continue with unchanged source/denominator.
