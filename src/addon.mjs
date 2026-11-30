@@ -25,7 +25,7 @@ export function wrapper(exports,batches=[],checked=false){
     }
     if(checked)out.push('  int32_t status=0;');
     out.push('  '+ctype(f.ret)+' v='+symbol+f.name+'('+[...(checked?['&status']:[]),...f.params.flatMap((k,i)=>k==='buffer'?['a'+i,'(uint32_t)n'+i]:['a'+i])].join(',')+');');
-    if(checked)out.push('  if(status){if(status==1)napi_throw_range_error(env,0,"AXS owned array length");else napi_throw_error(env,0,"AXS native allocation failed");return NULL;}');
+    if(checked)out.push('  if(status){if(status==1)napi_throw_range_error(env,0,"AXS owned array length");else if(status==3)napi_throw_type_error(env,0,"AXS record index");else napi_throw_error(env,0,"AXS native allocation failed");return NULL;}');
     out.push('  CHECK('+(f.ret==='num'?'napi_create_double':'napi_get_boolean')+'(env,v'+(f.ret==='bool'?'!=0':'')+',&result));return result;}');
   }
   if(batches.length||exports.some(f=>f.params.includes('buffer'))){
@@ -42,7 +42,7 @@ export function wrapper(exports,batches=[],checked=false){
         'CHECK(napi_get_cb_info(env,info,&argc,args,NULL,NULL));',
         'if(argc!=2||!buffer(env,args[0],&input,&n)||!buffer(env,args[1],&output,&m)||m>'+f.max_rows+'||n!=m*'+f.arity+'){napi_throw_type_error(env,0,"AXS batch requires correctly sized Float64Arrays");return NULL;}',
         'uintptr_t a=(uintptr_t)input,b=(uintptr_t)output; if(m&&((a<=b&&b-a<n*8)||(b<a&&a-b<m*8))){napi_throw_type_error(env,0,"AXS batch buffers overlap");return NULL;}',
-        'int status=axs_batch_'+f.name+'(input,output,(uint32_t)m);if(status){if(status==3)napi_throw_error(env,0,"AXS native allocation failed");else napi_throw_range_error(env,0,"AXS batch or owned array length");return NULL;}CHECK(napi_get_undefined(env,&result));return result;}');
+        'int status=axs_batch_'+f.name+'(input,output,(uint32_t)m);if(status){if(status==3)napi_throw_error(env,0,"AXS native allocation failed");else if(status==4)napi_throw_type_error(env,0,"AXS record index");else napi_throw_range_error(env,0,"AXS batch or owned array length");return NULL;}CHECK(napi_get_undefined(env,&result));return result;}');
     }
   }
   out.push('static napi_value init(napi_env env,napi_value exports){');
