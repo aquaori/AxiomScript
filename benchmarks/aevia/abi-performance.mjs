@@ -58,7 +58,7 @@ for(const f of fixtures){
  const c=compileIR(file,{...opts,entries:[f.name],valueEntries:[f.name]}),sdks=await build(c,f.name),funcs={v8:js,...Object.fromEntries(Object.entries(sdks).map(([k,v])=>[k,v[f.name]]))};
  const w=compileIR(file,{...opts,entries:[f.name],valueEntries:[f.name],target:'wasm'});assert.deepEqual(w.cir,c.cir);
  const wp=linkIR(w,path.join(out,f.name+'.wasm'),{target:'wasm',opt:'3',wasmLookup:true});
- if(fs.existsSync(wp+'.mjs')){const sdk=await import(pathToFileURL(wp+'.mjs').href);if(sdk[f.name])funcs.wasm=sdk[f.name];const l=await import(pathToFileURL(wp+'.lookup.mjs').href);if(l[f.name])funcs.wasmLookup=l[f.name];}
+ if(fs.existsSync(wp+'.mjs')){const sdk=await import(pathToFileURL(wp+'.mjs').href);if(sdk[f.name])funcs.wasm=sdk[f.name];const l=await import(pathToFileURL(wp+'.lookup.mjs').href);if(l[f.name])funcs.wasmLookup=l[f.name];const shape=await import(pathToFileURL(wp+'.shape.mjs').href);if(shape[f.name])funcs.wasmShape=shape[f.name];}
  for(const [k,fn] of Object.entries(funcs))for(let i=0;i<cases.length;i++){const a=cases[i],got=fn(...a);assert.deepEqual(got,expected[i],k+' '+f.name+' '+i);if(f.alias)assert.equal(got===a[1],expected[i]===a[1]);checks++;}
  const run=fn=>{let checksum=0;for(const a of cases){const v=fn(...a);checksum+=v===null?0:typeof v==='object'?Object.values(v).reduce((n,x)=>n+Number(x),0):Number(v);}return checksum;};
  const want=run(js),engines=Object.fromEntries(Object.entries(funcs).map(([k,fn])=>[k,()=>run(fn)]));
@@ -93,7 +93,7 @@ assert.equal(git(['status','--porcelain','--untracked-files=no']),'');
 const matrixNames=['multiplyMatrices','transformPoint','invertMatrix','isIdentityMatrix','matrixScale','transformBounds','unionBounds'];
 const matrix=rows.filter(r=>r.scope.startsWith('ordinary')&&matrixNames.includes(r.name));assert.equal(matrix.length,matrixNames.length);
 const gm=xs=>Math.exp(xs.reduce((s,x)=>s+Math.log(x),0)/xs.length),sum=(xs,f)=>xs.reduce((s,x)=>s+f(x),0);
-const chosen=r=>r.name==='unionBounds'?'wasm':'wasmLookup'; // policy: descriptor reads for records; getter-safe direct reads for tuples.
+const chosen=()=> 'wasmShape'; // uniform generated policy: descriptor reads for records, getter-safe direct reads for tuples.
 const matrixSummary={functions:matrixNames,scope:'all seven previously compiled original matrix.ts functions; cloneMatrix default parameter still unsupported, excluded before timing',before:gm(matrix.map(r=>r.ratios[r.previous])),after:gm(matrix.map(r=>r.ratios[chosen(r)])),geomeanSpeedup:gm(matrix.map(r=>r.ratios[chosen(r)]/r.ratios[r.previous])),totalWorkloadSpeedup:sum(matrix,r=>med(r.samples[r.previous]))/sum(matrix,r=>med(r.samples[chosen(r)])),pairedTotalWins:Array.from({length:15},(_,i)=>sum(matrix,r=>r.samples[r.previous][i])>sum(matrix,r=>r.samples[chosen(r)][i])).filter(Boolean).length};
 console.log('MATRIX_MODULE_PERF '+JSON.stringify(matrixSummary));
 const summary={commit:manifest.commit,cpu:os.cpus()[0]?.model,checks,rows:rows.length,variants,matrixSummary,scope:'same original source, previous fixed inputs and boundary accounting; paired candidate measurements; not full Scene restoration'};

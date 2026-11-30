@@ -4,7 +4,7 @@
 export function emitSnapshot(p,v,prefix,{lookup=false}={}){
  const lines=[],args=[],field=(name,kind,exact)=>{
   const t=prefix+'_'+args.length,key=JSON.stringify(name);
-  if(lookup){
+  if(lookup===true||lookup==='tuple'&&p.kind==='tuple'){
    // Proxy was rejected and the prototype is plain. An own accessor
    // with a defined getter is rejected before property access; one
    // with an undefined getter reads undefined, then fails the scalar
@@ -60,7 +60,7 @@ export function emitValueFunction(f,i,{reuseResultBuffer=false,wasm=false,dynami
     args.push(dst+'.subarray(0,'+size+')');
    }
    lines.push('for(let '+pos+'=0;'+pos+'<'+len+';'+pos+'++){');
-   if(lookup)lines.push('if(!own('+v+','+pos+')||getter('+v+','+pos+')!==undefined)throw new TypeError("AXS record array own element");','const '+row+'='+v+'['+pos+'];');
+   if(lookup===true)lines.push('if(!own('+v+','+pos+')||getter('+v+','+pos+')!==undefined)throw new TypeError("AXS record array own element");','const '+row+'='+v+'['+pos+'];');
    else lines.push('const '+row+'_d=Object.getOwnPropertyDescriptor('+v+',String('+pos+'));if(!'+row+'_d||!Object.hasOwn('+row+'_d,"value"))throw new TypeError("AXS record array own element");const '+row+'='+row+'_d.value;');
    const s=emitSnapshot({...p,kind:'record'},row,base+'_field',{lookup});if(!s)return null;lines.push(...s.lines);
    for(const [k,val] of s.args.entries())lines.push(dst+'['+pos+'*'+width+'+'+k+']='+val+';');
@@ -106,7 +106,7 @@ export function emitPersistentMethod(m,i,{wasm=false,lookup=false,fastReserve=fa
   const s=emitSnapshot(p,v,'p'+j,{lookup});if(!s)throw Error('unsupported persistent facade parameter');lines.push(...s.lines);args.push(...s.args);
  }
  if(nativeStateHandle){
-  lines.push('let value;try{value=raw['+JSON.stringify('__axs_state_call_'+m.name)+'](this.#handle'+(args.length?','+args.join(','):'')+');}catch(e){this.dispose();throw e;}');
+  lines.push('const value=raw['+JSON.stringify('__axs_state_call_'+m.name)+'](this.#handle'+(args.length?','+args.join(','):'')+');');
   if(m.kind==='records')lines.push('const len=value.length/spec.vector.width,rows=new Array(len);for(let j=0;j<len;j++){const k=j*spec.vector.width;rows[j]={'+m.recordFields.map((f,k)=>JSON.stringify(f.name)+':value[k+'+k+']').join(',')+'};}return rows;');
   else lines.push('return value;');
   return [m.name+'('+params.join(',')+'){if(!this.#handle)throw new Error("AXS persistent instance disposed");if(arguments.length>'+params.length+')throw new TypeError("AXS persistent method arity");',...lines,'}'].join('\n');
