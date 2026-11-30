@@ -74,20 +74,22 @@ These are source-level driver results, not whole-library compatibility. The d3-p
 
 | ID | First compiler rejection (condensed) |
 |---|---|
-| map-object | /A/X/S/1/0/0/ /b/u/i/l/d///n/a/t/i/v/e/-/k/e/r/n/e/l/-/s/h/a/r/d/-/0/1///m/a/p/-/o/b/j/e/c/t///d/r/i/v/e/r/./t/s/:/1/:/4/5/:/ /n/a/t/i/v/e/ /c/o/l/l/e/c/t/i/o/n/ /r/e/q/u/i/r/e/s/ /n/u/m/e/r/i/c/ /k/e/y/s/ /o/r/ /o/p/t/-/i/n/ /f/i/n/i/t/e/ /s/t/r/i/n |
-| utf16 | /A/X/S/1/0/0/ /b/u/i/l/d///n/a/t/i/v/e/-/k/e/r/n/e/l/-/s/h/a/r/d/-/0/1///u/t/f/1/6///d/r/i/v/e/r/./t/s/:/1/:/4/7/:/ /u/n/s/u/p/p/o/r/t/e/d/ /e/x/p/r/e/s/s/i/o/n/ /S/t/r/i/n/g/L/i/t/e/r/a/l/ |
-| string-slice | /A/X/S/1/0/0/ /b/u/i/l/d///n/a/t/i/v/e/-/k/e/r/n/e/l/-/s/h/a/r/d/-/0/1///s/t/r/i/n/g/-/s/l/i/c/e///d/r/i/v/e/r/./t/s/:/1/:/4/7/:/ /u/n/s/u/p/p/o/r/t/e/d/ /e/x/p/r/e/s/s/i/o/n/ /S/t/r/i/n/g/L/i/t/e/r/a/l/ |
-| closure-escape | /A/X/S/1/0/0/ /b/u/i/l/d///n/a/t/i/v/e/-/k/e/r/n/e/l/-/s/h/a/r/d/-/0/1///c/l/o/s/u/r/e/-/e/s/c/a/p/e///d/r/i/v/e/r/./t/s/:/1/:/5/1/:/ /u/n/s/u/p/p/o/r/t/e/d/ /e/x/p/r/e/s/s/i/o/n/ /A/r/r/o/w/F/u/n/c/t/i/o/n/ |
-| generator | /A/X/S/1/0/0/ /b/u/i/l/d///n/a/t/i/v/e/-/k/e/r/n/e/l/-/s/h/a/r/d/-/0/1///g/e/n/e/r/a/t/o/r///d/r/i/v/e/r/./t/s/:/1/:/1/:/ /o/n/l/y/ /p/l/a/i/n/ /s/y/n/c/h/r/o/n/o/u/s/ /f/u/n/c/t/i/o/n/s/ /a/r/e/ /s/u/p/p/o/r/t/e/d/ |
-| exception-finally | /A/X/S/1/0/0/ /b/u/i/l/d///n/a/t/i/v/e/-/k/e/r/n/e/l/-/s/h/a/r/d/-/0/1///e/x/c/e/p/t/i/o/n/-/f/i/n/a/l/l/y///d/r/i/v/e/r/./t/s/:/1/:/4/7/:/ /u/n/s/u/p/p/o/r/t/e/d/ /s/t/a/t/e/m/e/n/t/ /T/r/y/S/t/a/t/e/m/e/n/t/ |
-| json-roundtrip | /A/X/S/1/0/0/ /b/u/i/l/d///n/a/t/i/v/e/-/k/e/r/n/e/l/-/s/h/a/r/d/-/0/1///j/s/o/n/-/r/o/u/n/d/t/r/i/p///d/r/i/v/e/r/./t/s/:/1/:/4/7/:/ /u/n/s/u/p/p/o/r/t/e/d/ /e/x/p/r/e/s/s/i/o/n/ /C/a/l/l/E/x/p/r/e/s/s/i/o/n/ |
-| robust-predicates | /A/X/S/1/0/0/ /b/u/i/l/d///n/a/t/i/v/e/-/k/e/r/n/e/l/-/s/h/a/r/d/-/0/1///r/o/b/u/s/t/-/p/r/e/d/i/c/a/t/e/s///u/p/s/t/r/e/a/m///e/s/m///o/r/i/e/n/t/2/d/./j/s/:/3/:/7/:/ /t/o/p/-/l/e/v/e/l/ /c/o/n/s/t/a/n/t/s/ /r/e/q/u/i/r/e/ /i/m/m/u/t/a/b/l/e/ /n/u/m |
-| d3-quadtree | /A/X/S/1/0/0/ /b/u/i/l/d///n/a/t/i/v/e/-/k/e/r/n/e/l/-/s/h/a/r/d/-/0/1///d/3/-/q/u/a/d/t/r/e/e///u/p/s/t/r/e/a/m///s/r/c///q/u/a/d/t/r/e/e/./j/s/:/3/5/:/1/:/ /o/n/l/y/ /p/l/a/i/n/ /s/y/n/c/h/r/o/n/o/u/s/ /f/u/n/c/t/i/o/n/s/,/ /l/i/t/e/r/a/l/ /c/o/n/s |
+| map-object | native collection requires numeric keys or opt-in finite string keys, numeric values |
+| utf16 | unsupported expression StringLiteral |
+| string-slice | unsupported expression StringLiteral |
+| closure-escape | unsupported expression ArrowFunction |
+| generator | only plain synchronous functions are supported |
+| exception-finally | unsupported statement TryStatement |
+| json-roundtrip | unsupported expression CallExpression |
+| robust-predicates | top-level constants require immutable numeric or boolean literals |
+| d3-quadtree | only plain synchronous functions, literal constants and type declarations are supported |
 
 G4/G9: 12/12 generated exception units rejected. External rejection families include generic/async and class/prototype declarations, nonliteral module initialization, Date, callbacks/iterators, unsupported throw, implicit-any and collection semantics. Full Octane unsupported. The ratio results expose closure-heavy (~0.3–0.4×), control-heavy (~0.5–0.6×), and simple numeric (<1×) weaknesses. Owned arrays have high ratios but limited workloads, not general acceleration.
 
 ## 5. Workflow snapshot
 
+| Workflow | Run | Status at evaluation |
+|---|---|---|
 | AXS G18 shared semantic foundation | [46394662533](https://github.com/aquaori/AxiomScript/actions/runs/46394662533) | success |
 | AXS G11 automatic hybrid partition study | [46394662505](https://github.com/aquaori/AxiomScript/actions/runs/46394662505) | success |
 | AXS G5-G9 compiler research | [46394662619](https://github.com/aquaori/AxiomScript/actions/runs/46394662619) | in_progress (not accepted yet) |
