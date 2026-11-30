@@ -1,0 +1,247 @@
+{
+  "version": 1,
+  "compilerCheckpoint": "94f9e55047ba947cd532e37f88957bcd3823e",
+  "seed": 3831339033,
+  "policy": "Metadata-only stratified selection after compiler checkpoint; no source inspection or compiler feedback used to select files. Fixed prospective evaluation, not externally blinded or representative of all TS. JetStream source compilation probes are not a benchmark score. TS full checkout preserves relative dependencies; external package/type diagnostics classified separately. Keep all cases in denominators.",
+  "frames": [
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "prefix": "workloads/",
+      "eligible": 431,
+      "count": 12
+    },
+    {
+      "repository": "remeda/remeda",
+      "ref": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+      "group": "external-ts",
+      "prefix": "packages/remeda/src/",
+      "eligible": 399,
+      "count": 8
+    },
+    {
+      "repository": "immerjs/immer",
+      "ref": "b80ac34777bbab332d0aa3ded8dc81dc246c1eb9",
+      "group": "external-ts",
+      "prefix": "src/",
+      "eligible": 16,
+      "count": 8
+    }
+  ],
+  "sources": [
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/ARES-6/Basic/basic.js",
+      "blob": "88288d1176cdc31deaf0ea0b0cbca3b9800ee6c2"
+    },
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/WSL/PropertyAccessExpression.js",
+      "blob": "ee4ad90b7a12aa47f212e26070ff5b405e91e39c"
+    },
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/bomb-workers/bomb-subtests/math-spectral-norm.js",
+      "blob": "95641e6c7ca98a47f6feee3b74da45fc580c01fc"
+    },
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/ARES-6/Air/tmp.js",
+      "blob": "997219ab7c04c03ed576b470b6704e59b84455de"
+    },
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/web-tooling-benchmark/third_party/preact-8.2.5.js",
+      "blob": "efa3c0db04bba1e03a6753220976d10f3557adbc"
+    },
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/WSL/SPIRVVariableAnalyzer.js",
+      "blob": "8236d9c3c432a2eb3a5fc5ddd1bf9224d28aed06"
+    },
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/WSL/CheckWrapped.js",
+      "blob": "e203ac1cbf811e7b8ad26aa71095e11a72f77d90"
+    },
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/WSL/NormalUsePropertyResolver.js",
+      "blob": "df45d7e4eb1149bef31582961515f7f96f4e0115"
+    },
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/RexBench/driver.js",
+      "blob": "2ef7d6374965e9714ed376a72ba8214114b94a80"
+    },
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/WSL/AutoWrapper.js",
+      "blob": "80ae7d92a4fa62666db2a2ff5220d149a7f38e9c"
+    },
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/WSL/CommaExpression.js",
+      "blob": "3f3ca3632faf6111ed8be0cb32dcb50d2b19875c"
+    },
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/WSL/LogicalExpression.js",
+      "blob": "937dd5404a5c8fbaf05e40bb97fce08e863c59f2"
+    },
+    {
+      "repository": "remeda/remeda",
+      "ref": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+      "group": "external-ts",
+      "path": "packages/remeda/src/partition.ts",
+      "blob": "653ffe29ca4f9cdcac1a335656838814200d0307"
+    },
+    {
+      "repository": "remeda/remeda",
+      "ref": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+      "group": "external-ts",
+      "path": "packages/remeda/src/evolve.test-d.ts",
+      "blob": "cf9560367392c77614965cf162f5513fa936106f"
+    },
+    {
+      "repository": "remeda/remeda",
+      "ref": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+      "group": "external-ts",
+      "path": "packages/remeda/src/concat.ts",
+      "blob": "af7c37666722f72970215698ab41183dcb8e953e"
+    },
+    {
+      "repository": "remeda/remeda",
+      "ref": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+      "group": "external-ts",
+      "path": "packages/remeda/src/isString.test-d.ts",
+      "blob": "ee5497ac7c755cf4d6f3c61e838fe4626bbf0d0e"
+    },
+    {
+      "repository": "remeda/remeda",
+      "ref": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+      "group": "external-ts",
+      "path": "packages/remeda/src/isDeepEqual.ts",
+      "blob": "a0cf7dec979c5c8f33a99c7ed0fbc4b39b51fe45"
+    },
+    {
+      "repository": "remeda/remeda",
+      "ref": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+      "group": "external-ts",
+      "path": "packages/remeda/src/isBigInt.ts",
+      "blob": "8fc5a28586348147d598df0b37b4d5bd136c053c"
+    },
+    {
+      "repository": "remeda/remeda",
+      "ref": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+      "group": "external-ts",
+      "path": "packages/remeda/src/internal/purryWithLazyByArity.test-d.ts",
+      "blob": "9f6fd541efc1975d06727f57adf6d1476dcbeff5"
+    },
+    {
+      "repository": "remeda/remeda",
+      "ref": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+      "group": "external-ts",
+      "path": "packages/remeda/src/isNonNullish.test-d.ts",
+      "blob": "dec41e003eee1da8dd48ad08b1d999f7fa04cb72"
+    },
+    {
+      "repository": "immerjs/immer",
+      "ref": "b80ac34777bbab332d0aa3ded8dc81dc246c1eb9",
+      "group": "external-ts",
+      "path": "src/utils/plugins.ts",
+      "blob": "3cc89200a43c2fe694ffda2d43ec5c28f81ebf46"
+    },
+    {
+      "repository": "immerjs/immer",
+      "ref": "b80ac34777bbab332d0aa3ded8dc81dc246c1eb9",
+      "group": "external-ts",
+      "path": "src/plugins/patches.ts",
+      "blob": "c7c254b9b16702d0dcc6f98e1fe3b6c3fda7f6be"
+    },
+    {
+      "repository": "immerjs/immer",
+      "ref": "b80ac34777bbab332d0aa3ded8dc81dc246c1eb9",
+      "group": "external-ts",
+      "path": "src/plugins/mapset.ts",
+      "blob": "ecb1a42eda3fa4253472f5a1f10e9714fa166d6c"
+    },
+    {
+      "repository": "immerjs/immer",
+      "ref": "b80ac34777bbab332d0aa3ded8dc81dc246c1eb9",
+      "group": "external-ts",
+      "path": "src/types/types-external.ts",
+      "blob": "f34112fe6ce7ff0640d44c8256ea5c78e29ac275"
+    },
+    {
+      "repository": "immerjs/immer",
+      "ref": "b80ac34777bbab332d0aa3ded8dc81dc246c1eb9",
+      "group": "external-ts",
+      "path": "src/utils/errors.ts",
+      "blob": "49ae383c7a9e3afe05afb36d1c0106c2f5a44633"
+    },
+    {
+      "repository": "immerjs/immer",
+      "ref": "b80ac34777bbab332d0aa3ded8dc81dc246c1eb9",
+      "group": "external-ts",
+      "path": "src/core/current.ts",
+      "blob": "39ad03fbd782c22ddcccdd308e34cecd5398a2a0"
+    },
+    {
+      "repository": "immerjs/immer",
+      "ref": "b80ac34777bbab332d0aa3ded8dc81dc246c1eb9",
+      "group": "external-ts",
+      "path": "src/immer.ts",
+      "blob": "124f1312cc4a3d2ece7015ecd03d0ebd2cde23f4"
+    },
+    {
+      "repository": "immerjs/immer",
+      "ref": "b80ac34777bbab332d0aa3ded8dc81dc246c1eb9",
+      "group": "external-ts",
+      "path": "src/types/types-internal.ts",
+      "blob": "8ff912bd96e401c9e321d59680c84e8a25efe65d"
+    }
+  ],
+  "generated": {
+    "families": [
+      "numeric-branch",
+      "alias-join",
+      "mixed-shape",
+      "nested-lifetime",
+      "owned-array",
+      "closure",
+      "map",
+      "exception"
+    ],
+    "perFamily": 4
+  },
+  "stressInputs": [
+    100000,
+    1000000
+  ]
+}
