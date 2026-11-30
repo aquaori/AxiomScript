@@ -4,6 +4,8 @@ Bounded research compiler. No claim of complete TypeScript compatibility or end-
 
 ## Acceptance
 
+- [CI 46330095743](https://github.com/aquaori/AxiomScript/actions/runs/46330095743), commit 412521e: Native/WASM, Windows and Lean passed with dominating record guard reuse and transitive failure analysis. Aevia traversal output exact; 524288-point Native batch 48.776 ms versus V8 37.077 ms on this runner. Not yet faster than V8.
+
 - [CI 46329806261](https://github.com/aquaori/AxiomScript/actions/runs/46329806261), commit 71bf757: Linux native/WASM, Windows and Lean passed. Direct unchanged Aevia selected traversal and its distance helper compiled and matched original JS. The interval workload still executes outer TS.
 - Packed numeric record arrays, shared-buffer batch ABI, scalar-record snapshots, arrow functions, module constants, inferred returns and selected entry compilation: differential and rejection tests passed.
 - Parameter-sensitive effects: direct/transitive/aliased receivers, one widened receiver instead of two, four differential cases.
