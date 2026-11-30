@@ -3,7 +3,7 @@
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {ts} from './compiler.mjs';
-export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false,dynamicMaps=false,optionalRecords=false,nativeClasses=false}={}) {
+export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false,dynamicMaps=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false}={}) {
   if(!Array.isArray(valueEntries)||new Set(valueEntries).size!==valueEntries.length||valueEntries.some(x=>typeof x!=='string'))throw Error('invalid value entries');
   if(entries!==undefined&&(!Array.isArray(entries)||!entries.length||new Set(entries).size!==entries.length||entries.some(x=>typeof x!=='string'||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(x))))throw Error('invalid selected entries');
   file=path.resolve(file);
@@ -43,7 +43,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   const paramKind=p=>{const t=paramType(p);if(t)return primitive(t)?kind(t):null;const inferred=checker.getTypeAtLocation(p.name);if(inferred.flags&ts.TypeFlags.NumberLike)return 'num';if(inferred.flags&ts.TypeFlags.BooleanLike||inferred.isUnion()&&inferred.types.every(x=>x.flags&ts.TypeFlags.BooleanLike))return 'bool';return null;};
   const scalarParam=p=>paramKind(p)!==null;
   const modules=[],seen=new Set(),imports=[],rows=[],constants=new Map(),valueFns=new Set(),valueAbi=[];
-  const classes=new Map(),methods=new Map();let thisId=null;
+  const classes=new Map(),methods=new Map(),stringKeys=new Map();let thisId=null;
   let recordBindings=new Map(),recordArrays=new Map(),recordViews=new Map(),closures=new Map(),maps=new Map();
   function visit(src){
     if(seen.has(src))return;seen.add(src);modules.push(src);
@@ -242,8 +242,8 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       if(ts.isVariableDeclaration(n)&&n.initializer&&ts.isNewExpression(n.initializer)){
         const e=n.initializer;
         if(ts.isIdentifier(e.expression)&&(e.expression.text==='Map'||dynamicMaps&&e.expression.text==='Set')&&builtin(e.expression)){
-          const set=e.expression.text==='Set';if(!ts.isIdentifier(n.name)||!(n.parent.flags&ts.NodeFlags.Const)||e.arguments?.length||e.typeArguments?.length!==(set?1:2)||e.typeArguments.some(t=>t.kind!==ts.SyntaxKind.NumberKeyword))fail(n,'native collection requires const new Map<number,number>() or Set<number>()');
-          result.set(resolve(n.name),{decl:n,values:next++,present:next++,size:next++,head:next++,capacity:1,dynamic:dynamicMaps,set});
+          const set=e.expression.text==='Set',keyKind=e.typeArguments?.[0]?.kind===ts.SyntaxKind.StringKeyword&&dynamicMaps&&finiteStringKeys?'string':'number';if(!ts.isIdentifier(n.name)||!(n.parent.flags&ts.NodeFlags.Const)||e.arguments?.length||e.typeArguments?.length!==(set?1:2)||e.typeArguments.some((t,i)=>t.kind!==(i===0&&keyKind==='string'?ts.SyntaxKind.StringKeyword:ts.SyntaxKind.NumberKeyword)))fail(n,'native collection requires numeric keys or opt-in finite string keys, numeric values');
+          result.set(resolve(n.name),{decl:n,values:next++,present:next++,size:next++,head:next++,capacity:1,dynamic:dynamicMaps,set,keyKind});
         }
       }
       ts.forEachChild(n,find);
@@ -296,6 +296,20 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       ts.forEachChild(n,uses);
     }
     uses(owner);return result;
+  }
+  // Only closed literal strings are represented by injective numeric IDs.
+  // No general coercion, concatenation, indexing, string ABI, or mutable
+  // aliases. IDs cannot be observed as user values.
+  function mapKey(n,m,depth=0){
+    if(m.keyKind!=='string')return expr(n);
+    if(depth>32)fail(n,'finite string key depth');
+    if(ts.isParenthesizedExpression(n))return mapKey(n.expression,m,depth+1);
+    if(ts.isStringLiteral(n)||ts.isNoSubstitutionTemplateLiteral(n)){
+      if(!stringKeys.has(n.text))stringKeys.set(n.text,stringKeys.size+1);
+      return num(stringKeys.get(n.text));
+    }
+    if(ts.isConditionalExpression(n))return {op:'conditional',cond:expr(n.condition),yes:mapKey(n.whenTrue,m,depth+1),no:mapKey(n.whenFalse,m,depth+1)};
+    fail(n,'string key requires closed literal or conditional literal domain');
   }
   const mapCall=n=>ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)?maps.get(resolve(n.expression.expression)):null;
   const variable=id=>({op:'var',id});
@@ -367,7 +381,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       if(op==='??'){
         let left=n.left;while(ts.isParenthesizedExpression(left))left=left.expression;
         const m=mapCall(left);
-        if(m&&left.expression.name.text==='get'){const key=expr(left.arguments[0]);if(m.dynamic)return {op:'map_get',id:m.head,key,fallback:expr(n.right)};return {op:'conditional',cond:occupied(m,key),yes:loadMap(m.values,structuredClone(key)),no:expr(n.right)};}
+        if(m&&left.expression.name.text==='get'){const key=mapKey(left.arguments[0],m);if(m.dynamic)return {op:'map_get',id:m.head,key,fallback:expr(n.right)};return {op:'conditional',cond:occupied(m,key),yes:loadMap(m.values,structuredClone(key)),no:expr(n.right)};}
         if(optionalRecords&&ts.isPropertyAccessExpression(left)&&!left.questionDotToken&&optionalField(checker.getTypeAtLocation(left.expression),left.name.text))return {op:'get_optional',object:expr(left.expression),field:left.name.text,fallback:expr(n.right)};
         if(!ts.isElementAccessExpression(left)||left.questionDotToken)fail(n,'nullish fallback currently requires a local indexed numeric array');
         return {op:'index_or',object:expr(left.expression),index:expr(left.argumentExpression),fallback:expr(n.right)};
@@ -377,8 +391,8 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       if(!['+','-','*','/','%','<','>','<=','>=','===','!==','&&','||','**'].includes(op)&&!(graphNumeric&&['&','|','^','<<','>>','>>>'].includes(op)))fail(n,'unsupported expression operator '+op);
       return {op:'binary',operator:op,left:expr(n.left),right:expr(n.right)};
     }
-    if(nativeClasses&&ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&methods.has(resolve(n.expression.name))){const m=methods.get(resolve(n.expression.name));if(classOrigin(n.expression.expression)!==m.c||n.questionDotToken||n.expression.questionDotToken||n.typeArguments||n.arguments.length!==m.n.parameters.length||n.arguments.some(ts.isSpreadElement))fail(n,'method requires exact closed class receiver and ordinary call');return {op:'call',function:m.name,args:[expr(n.expression.expression),...n.arguments.map(expr)]};}
-    if(ts.isCallExpression(n)){const m=mapCall(n);if(m?.dynamic&&['has','delete'].includes(n.expression.name.text))return {op:n.expression.name.text==='has'?'map_has':'map_remove',id:m.head,key:expr(n.arguments[0])};}
+    if(nativeClasses&&ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&methods.has(resolve(n.expression.name))){const m=methods.get(resolve(n.expression.name));const sig=checker.getSignatureFromDeclaration(m.n);if(checker.getReturnTypeOfSignature(sig).flags&ts.TypeFlags.Void&&!ts.isExpressionStatement(n.parent))fail(n,'void method cannot be used as a value');if(classOrigin(n.expression.expression)!==m.c||n.questionDotToken||n.expression.questionDotToken||n.typeArguments||n.arguments.length!==m.n.parameters.length||n.arguments.some(ts.isSpreadElement))fail(n,'method requires exact closed class receiver and ordinary call');return {op:'call',function:m.name,args:[expr(n.expression.expression),...n.arguments.map(expr)]};}
+    if(ts.isCallExpression(n)){const m=mapCall(n);if(m?.dynamic&&['has','delete'].includes(n.expression.name.text))return {op:n.expression.name.text==='has'?'map_has':'map_remove',id:m.head,key:mapKey(n.arguments[0],m)};}
     if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)&&n.expression.expression.text==='Math'&&['min','max'].includes(n.expression.name.text)&&n.arguments.length===2&&!n.questionDotToken&&!n.expression.questionDotToken&&!n.typeArguments){
       const sym=checker.getSymbolAtLocation(n.expression.expression);
       if(!sym?.declarations?.every(d=>program.isSourceFileDefaultLibrary(d.getSourceFile())))fail(n,'Math must resolve to the standard library');
@@ -424,7 +438,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     if(optionalRecords&&ts.isDeleteExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&!n.expression.questionDotToken&&optionalField(checker.getTypeAtLocation(n.expression.expression),n.expression.name.text))return node(n,{op:'delete_optional',object:expr(n.expression.expression),field:n.expression.name.text});
     const m=mapCall(n);
     if(m){
-      const method=n.expression.name.text;if(m.dynamic){if(method==='clear')return node(n,{op:'map_clear',id:m.head});if(method==='set'||method==='add')return node(n,{op:'map_set',id:m.head,key:expr(n.arguments[0]),value:method==='set'?expr(n.arguments[1]):num(1)});if(method==='delete')return node(n,{op:'map_delete',id:m.head,key:expr(n.arguments[0])});fail(n,'unsupported collection statement');}const key=next++,val=next++;
+      const method=n.expression.name.text;if(m.dynamic){if(method==='clear')return node(n,{op:'map_clear',id:m.head});if(method==='set'||method==='add')return node(n,{op:'map_set',id:m.head,key:mapKey(n.arguments[0],m),value:method==='set'?expr(n.arguments[1]):num(1)});if(method==='delete')return node(n,{op:'map_delete',id:m.head,key:mapKey(n.arguments[0],m)});fail(n,'unsupported collection statement');}const key=next++,val=next++;
       const set=(id,value)=>node(n,{op:'set_dynamic_index',object:variable(id),index:variable(key),value});
       const adjust=op=>node(n,{op:'assign',id:m.size,value:{op:'binary',operator:op,left:variable(m.size),right:num(1)}});
       const xs=[node(n,{op:'let',id:key,mutable:false,value:expr(n.arguments[0])})];

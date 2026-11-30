@@ -42,13 +42,13 @@ export function sdkSources(result,backend){
  header.push('#ifdef __cplusplus','}','#endif','#endif');
  return {header:header.join('\n')+'\n',body:body.join('\n')+'\n',exports,batch};
 }
-export function buildSDK(file,out,{backend='cir',entries,valueEntries,opt='3',triple,simd=false,wasm=false,dynamicMaps=false,referenceLoops=false,optionalRecords=false}={}){
+export function buildSDK(file,out,{backend='cir',entries,valueEntries,opt='3',triple,simd=false,wasm=false,dynamicMaps=false,referenceLoops=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false}={}){
  if(!['cir','graph'].includes(backend)||!['0','1','2','3'].includes(String(opt)))throw Error('invalid SDK options');
  if(triple&&!/^(?:(?:aarch64|x86_64)-(?:unknown-)?linux-gnu|aarch64-linux-android(?:2[4-9]|3[0-9])|arm64-apple-ios(?:1[5-9]|2[0-9])\.0(?:-simulator)?)$/.test(triple))throw Error('unsupported static cross SDK triple');
  if(triple&&backend!=='cir')throw Error('cross SDK requires freestanding CIR');
  if(triple&&simd)throw Error('cross SDK cannot use host SIMD flags');
  out=path.resolve(out);fs.mkdirSync(out,{recursive:true});
- const r=backend==='cir'?compileIR(file,{entries,valueEntries,batch:true,scalarInline:true,joint:true,boundedMaps:true}):compileRegionGraph(file,{entries,dynamicMaps,referenceLoops,optionalRecords,integerStorage:true});
+ const r=backend==='cir'?compileIR(file,{entries,valueEntries,batch:true,scalarInline:true,joint:true,boundedMaps:true}):compileRegionGraph(file,{entries,dynamicMaps,referenceLoops,optionalRecords,nativeClasses,finiteStringKeys,integerStorage:true});
  if(backend==='cir')invoke(['--verify-cir'],JSON.stringify(r.cir));
  if(triple&&(r.checked_native||r.exports.some(f=>f.params.includes('buffer'))||/\b(?:malloc|free)\b/.test(r.llvm)))throw Error('cross SDK only supports freestanding unchecked CIR');
  const s=sdkSources(r,backend),src=path.join(out,backend==='cir'?'kernel.ll':'kernel.c'),wrap=path.join(out,'abi.c');

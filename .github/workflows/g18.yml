@@ -6,6 +6,7 @@ on:
       - 'crates/**'
       - 'tests/g18-semantic.mjs'
       - 'tests/g19-class.mjs'
+      - 'tests/g20-string-keys.mjs'
       - 'benchmarks/native-kernel/**'
       - '.github/workflows/g18.yml'
   workflow_dispatch:
@@ -28,6 +29,7 @@ jobs:
           cargo build --locked --release --bins
           node tests/g18-semantic.mjs
           node tests/g19-class.mjs
+          node tests/g20-string-keys.mjs
           npm run test:ir
   corpus:
     runs-on: ubuntu-latest
