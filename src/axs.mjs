@@ -4,6 +4,7 @@ import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import {extractHIR} from './frontend.mjs';
+import {analyzeSemanticHIR,analyzeSemanticFile} from './semantic.mjs';
 import {writeMetadata} from './metadata.mjs';
 import {linkNative} from './pgo.mjs';
 import {inlineScalarHIR} from './scalar-inline.mjs';
@@ -14,7 +15,8 @@ export function invoke(args,input){
   return r.stdout;
 }
 export function compileIR(file,{entries,valueEntries,boundedMaps=false,...options}={}){return compileHIR(extractHIR(file,{entries,valueEntries,boundedMaps}),options);}
-export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',frameBudget=65536,plan,batch=false,joint=false,induction=true,zeroElision=true,scalarInline=false}={}){
+export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',frameBudget=65536,plan,batch=false,joint=false,induction=true,zeroElision=true,scalarInline=false,semanticAudit=false}={}){
+  const semantic=semanticAudit?analyzeSemanticHIR(hir):null;
   const optimized=scalarInline?inlineScalarHIR(hir):{hir,inlined:0};
   if(!['native','wasm'].includes(target)||!Number.isSafeInteger(budget)||budget<1||budget>4096)throw Error('invalid target or budget');
   const args=['--target',target,'--budget',String(budget)];
@@ -27,7 +29,7 @@ export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',f
   if(!zeroElision)args.push('--no-zero-elision');
   const result=JSON.parse(invoke(args,JSON.stringify(optimized.hir)));
   if(result.version!==1)throw Error('unexpected compiler protocol version');
-  return {...result,hir:optimized.hir,scalarInlined:optimized.inlined};
+  return {...result,hir:optimized.hir,scalarInlined:optimized.inlined,...(semantic?{semantic}:{})};
 }
 const ctype=k=>k==='num'?'double':'int';
 export function nativeDispatch(exports,entry,checked=false){
@@ -66,9 +68,17 @@ export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false,
 }
 async function main(){
   const [command,file,...args]=process.argv.slice(2);
-  if(!file||!['build','dev','check','emit','analyze','hir','verify','explore','repair','graph','feedback','hybrid','feedback-build','partition','partition-project','quickjs-build','sdk'].includes(command))throw Error('usage: axs build|dev|check|emit|analyze|hir|verify|explore|repair|graph|feedback|hybrid|feedback-build|partition|partition-project|quickjs-build|sdk FILE [--target native|wasm|addon] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3] [--level O0..O4] [--partition-profile JSON] [--partition-train JSON] [--optimization conservative|balanced|aggressive] [--pgo-train JSON] [--profile-train JSON] [--semantic-profile JSON] [--local-gc on|off] [--cache PATH] [--memory auto|stack|scalar|heap] [--frame-budget N] [--plan PATH] [--agent on|off] [--batch on|off] [--joint on|off] [--agent-lock PATH] [--replay on|off] [--select NAME[,NAME]] [--value-entries NAME[,NAME]] [--induction on|off] [--zero-elision on|off] [--layout auto|aos|soa]');
+  if(!file||!['build','dev','check','emit','analyze','hir','verify','explore','repair','graph','feedback','hybrid','feedback-build','partition','partition-project','quickjs-build','sdk','semantic'].includes(command))throw Error('usage: axs build|dev|check|emit|analyze|hir|verify|explore|repair|graph|feedback|hybrid|feedback-build|partition|partition-project|quickjs-build|sdk|semantic FILE [--target native|wasm|addon] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3] [--level O0..O4] [--partition-profile JSON] [--partition-train JSON] [--optimization conservative|balanced|aggressive] [--pgo-train JSON] [--profile-train JSON] [--semantic-profile JSON] [--local-gc on|off] [--cache PATH] [--memory auto|stack|scalar|heap] [--frame-budget N] [--plan PATH] [--agent on|off] [--batch on|off] [--joint on|off] [--agent-lock PATH] [--replay on|off] [--select NAME[,NAME]] [--value-entries NAME[,NAME]] [--induction on|off] [--zero-elision on|off] [--layout auto|aos|soa]');
   const opts={};
   for(let i=0;i<args.length;i+=2){if(!['--target','--out','--entry','--budget','--opt','--cache','--memory','--frame-budget','--plan','--agent','--batch','--joint','--agent-lock','--replay','--select','--value-entries','--induction','--zero-elision','--layout','--optimization','--pgo-train','--profile-train','--semantic-profile','--local-gc','--level','--partition-profile','--partition-train','--backend','--triple','--simd','--wasm','--dynamic-maps','--reference-loops','--optional-records'].includes(args[i])||!args[i+1])throw Error('invalid option '+args[i]);opts[args[i].slice(2)]=args[i+1];}
+  if(command==='semantic'){
+    if(Object.keys(opts).some(k=>!['out','backend','select','value-entries','dynamic-maps','optional-records'].includes(k)))throw Error('unsupported semantic option');
+    if(opts.backend&&!['cir','graph'].includes(opts.backend))throw Error('invalid semantic backend');
+    for(const k of ['dynamic-maps','optional-records'])if(opts[k]&&!['on','off'].includes(opts[k]))throw Error('invalid '+k);
+    const graph=opts.backend==='graph';if(!graph&&(opts['dynamic-maps']==='on'||opts['optional-records']==='on'))throw Error('graph semantic features require --backend graph');
+    const report=analyzeSemanticFile(file,{entries:opts.select?.split(','),valueEntries:opts['value-entries']?.split(','),graphNumeric:graph,dynamicMaps:opts['dynamic-maps']==='on',optionalRecords:opts['optional-records']==='on'});
+    const output=JSON.stringify(report,null,2)+'\n';if(opts.out){fs.mkdirSync(path.dirname(path.resolve(opts.out)),{recursive:true});fs.writeFileSync(opts.out,output);}else process.stdout.write(output);return;
+  }
   if(command==='sdk'){
     if(Object.keys(opts).some(k=>!['out','backend','select','value-entries','opt','triple','simd','wasm','dynamic-maps','reference-loops','optional-records'].includes(k)))throw Error('unsupported sdk option');
     for(const k of ['simd','wasm','dynamic-maps','reference-loops','optional-records'])if(opts[k]&&!['on','off'].includes(opts[k]))throw Error('invalid '+k);
