@@ -178,7 +178,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
         return {op:'index_or',object:expr(left.expression),index:expr(left.argumentExpression),fallback:expr(n.right)};
       }
       if(op==='**'&&(!ts.isNumericLiteral(n.right)||Number(n.right.text)!==2))fail(n,'only exponent 2 supported');
-      if(!['+','-','*','/','<','>','<=','>=','===','!==','&&','||','**'].includes(op)&&!(graphNumeric&&['%','&','|','^','<<','>>','>>>'].includes(op)))fail(n,'unsupported expression operator '+op);
+      if(!['+','-','*','/','%','<','>','<=','>=','===','!==','&&','||','**'].includes(op)&&!(graphNumeric&&['&','|','^','<<','>>','>>>'].includes(op)))fail(n,'unsupported expression operator '+op);
       return {op:'binary',operator:op,left:expr(n.left),right:expr(n.right)};
     }
     if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)&&n.expression.expression.text==='Math'&&['min','max'].includes(n.expression.name.text)&&n.arguments.length===2&&!n.questionDotToken&&!n.expression.questionDotToken&&!n.typeArguments){
@@ -229,7 +229,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
       if(['+=','-=','*=','/='].includes(op)&&ts.isPropertyAccessExpression(n.left)&&!n.left.questionDotToken){
         return node(n,{op:'update_field',object:expr(n.left.expression),field:name(n.left.name),operator:op[0],value:expr(n.right)});
       }
-      if((['+=','-=','*=','/='].includes(op)||graphNumeric&&['%=','&=','|=','^=','<<=','>>=','>>>='].includes(op))&&ts.isIdentifier(n.left)){
+      if((['+=','-=','*=','/=','%='].includes(op)||graphNumeric&&['&=','|=','^=','<<=','>>=','>>>='].includes(op))&&ts.isIdentifier(n.left)){
         return node(n,{op:'assign',id:id(n.left),value:{op:'binary',operator:op.slice(0,-1),left:expr(n.left),right:expr(n.right)}});
       }
     }

@@ -9,7 +9,7 @@ try{
  const {instance}=await WebAssembly.instantiate(fs.readFileSync(w));
  const vs=[NaN,Infinity,-Infinity,0,-0,1,-1,0.1,Number.MIN_VALUE,Number.MAX_VALUE];
  let count=0;
- for(const a of vs)for(const b of vs)for(const [name,f] of [['min',Math.min],['max',Math.max],['square',x=>x**2],['both',(x,y)=>x===0&&y===0],['either',(x,y)=>x===0||y===0]]){
+ for(const a of vs)for(const b of vs)for(const [name,f] of [['min',Math.min],['max',Math.max],['remainder',(a,b)=>a%b],['remainderAssign',(a,b)=>a%b],['square',x=>x**2],['both',(x,y)=>x===0&&y===0],['either',(x,y)=>x===0||y===0]]){
    const args=name==='square'?[a]:[a,b],exp=f(...args);
    assert(Object.is(interpret(r.cir,name,args).value,exp),name+' interpreter');
    assert(Object.is(instance.exports[name](...args),typeof exp==='boolean'?Number(exp):exp),name+' wasm');count++;
@@ -17,5 +17,12 @@ try{
  for(const code of ['export function f(x:number):number{return x**3;}']){
    const p=path.join(dir,'bad.ts');fs.writeFileSync(p,code);assert.throws(()=>compileIR(p));
  }
- console.log('AXS math: '+count+' edge-case pairs checked');
+ const raw=new DataView(new ArrayBuffer(8));let seed=0x9319201;
+ const rnd=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return seed>>>0;};
+ const fp=()=>{raw.setUint32(0,rnd());raw.setUint32(4,rnd());return raw.getFloat64(0);};
+ assert.equal(WebAssembly.Module.imports(new WebAssembly.Module(fs.readFileSync(w))).length,0);
+ for(let i=0;i<200000;i++)for(const [a,b] of [[fp(),fp()],[rnd()|0,(rnd()|0)/7],[(rnd()|0)/3,rnd()|0]]){
+  assert(Object.is(instance.exports.remainder(a,b),a%b),'random remainder');count++;
+ }
+ console.log('AXS math: '+count+' edge-case and generated pairs checked');
 }finally{fs.rmSync(dir,{recursive:true,force:true});}

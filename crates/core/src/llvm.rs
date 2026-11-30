@@ -142,6 +142,7 @@ impl<'a> Emitter<'a>{
                     self.line(format!("%r{} = select i1 %t{unordered}, double 0x7FF8000000000000, double %t{merged}",dst.reg));
                     continue;
                 }
+                if operator=="%"{self.line(format!("%r{} = call double @axs_number_rem(double %r{}, double %r{})",dst.reg,left.reg,right.reg));continue;}
                 let op=match (operator.as_str(),left.kind){
                     ("+",_)=>"fadd",("-",_)=>"fsub",("*",_)=>"fmul",("/",_)=>"fdiv",
                     ("<",_)=>"fcmp olt",(">",_)=>"fcmp ogt",("<=",_)=>"fcmp ole",(">=",_)=>"fcmp oge",
@@ -460,5 +461,6 @@ pub fn emit_config(m:Verified<'_>,target:Target,mode:Mode,budget:usize,p:&Module
         e.function(f,plan,attr);
     }
     for (id,name) in attrs{let _=writeln!(e.out,"attributes #{id} = {{ \"wasm-export-name\"=\"{name}\" }}");}
+    if e.out.contains("call double @axs_number_rem("){e.out.push_str(include_str!("number_rem.ll"));}
     Ok(e.out)
 }
