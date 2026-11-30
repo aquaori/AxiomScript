@@ -93,4 +93,32 @@ try{
 
 
 
+
+ // G2: sequential scopes have distinct allocation sites, but their owned
+ // buffers cannot be live together. Reallocation must retain JS zeroing.
+ const regions='export function run(n:number):number{let s=0;for(let k=0;k<n;k++){{const a=new Float64Array(128);a[0]=k+1;s+=a[0]??0;}{const b=new Float64Array(256);s+=b[0]??0;b[0]=k+2;s+=b[0]??0;}}return s;}';
+ fs.writeFileSync(p,regions);
+ const rc=compileIR(p,{frameBudget:2048}),rh=compileIR(p,{memory:'heap'}),rw=compileIR(p,{target:'wasm',frameBudget:32768});
+ assert.equal(rc.memory_plan.functions[0].owned_regions.length,1);
+ assert.equal(rc.memory_plan.functions[0].owned_regions[0].members.length,2);
+ assert.equal(rc.memory_plan.functions[0].owned_frame_bytes,2048);
+ assert.equal(rc.memory_plan.functions[0].heap_sites,0);
+ assert.equal(rw.memory_plan.functions[0].owned_frame_bytes,32768);
+ const ra=createRequire(import.meta.url)(linkAddon(rc,path.join(dir,'regions.node')));
+ const ha2=createRequire(import.meta.url)(linkAddon(rh,path.join(dir,'regions-heap.node')));
+ const wa2=(await WebAssembly.instantiate(fs.readFileSync(linkIR(rw,path.join(dir,'regions.wasm'),{target:'wasm'})))).instance;
+ for(const n of [0,1,2,10,100,1.5,NaN]){
+   let exp=0;for(let k=0;k<n;k++)exp+=k+1+k+2;
+   assert.equal(ra.run(n),exp);assert.equal(ha2.run(n),exp);assert.equal(wa2.exports.run(n),exp);
+ }
+ const overlap='export function run(n:number):number{const a=new Float64Array(128);const b=new Float64Array(256);a[0]=n;b[0]=n+1;return (a[0]??0)+(b[0]??0);}';
+ fs.writeFileSync(p,overlap);
+ const ov=compileIR(p,{frameBudget:3072}),of=ov.memory_plan.functions[0];
+ assert.equal(of.owned_regions.length,2);
+ const bad=structuredClone(ov.memory_plan),bf=bad.functions[0];
+ bf.owned_regions=[{members:bf.owned_sites,bytes:2048}];bf.owned_frame_bytes=2048;bf.frame_bytes=2048;
+ const bp=path.join(dir,'overlap.json');fs.writeFileSync(bp,JSON.stringify(bad));
+ assert.throws(()=>compileIR(p,{frameBudget:3072,plan:bp}),/overlapping live owned arrays/);
+ console.log('G2 owned regions: 7 differential cases, zero-fill on reuse and forged overlapping plan rejection');
+
 }finally{fs.rmSync(dir,{recursive:true,force:true});}
