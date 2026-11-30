@@ -1,0 +1,7 @@
+{
+  "repo": "aquaori/aevia",
+  "commit": "8e2f00bab647c07805552da520f13e227a0a7707",
+  "path": "apps/frontend/src/service/dirtyRenderQueue.ts",
+  "blob": "54a681c9960ef652f558b432d6996d5118a31086",
+  "scope": "original module enqueue/renderBatch oracle; graph implementation is an adaptation, not direct compilation"
+}
