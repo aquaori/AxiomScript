@@ -20,7 +20,7 @@ function write(name,data){const p=path.join(dir,name);fs.writeFileSync(p,data);r
 const driver=write('driver.c','#define _POSIX_C_SOURCE 200809L\n#include <stdio.h>\n#include <stdlib.h>\n#include <time.h>\n#ifdef AXS\nextern double axs_fn_run(double);\n#define run axs_fn_run\n#else\nextern double run(double);\n#endif\nstatic double now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec*1000.0+t.tv_nsec/1000000.0;}\nint main(int argc,char**argv){if(argc!=4)return 2;double n=atof(argv[1]);int warm=atoi(argv[2]),samples=atoi(argv[3]);for(int j=0;j<warm+samples;j++){double t=now();double v=run(n+j%7);double ms=now()-t;printf("%.17g %.9g\\n",v,ms);}return 0;}');
 const jsDriver='const [n,warm,samples]=process.argv.slice(2).map(Number);for(let j=0;j<warm+samples;j++){let t=performance.now();let v=run(n+j%7);let ms=performance.now()-t;console.log(v+" "+ms);}';
 const wasmDriver="import fs from 'node:fs';const {instance}=await WebAssembly.instantiate(fs.readFileSync(new URL('./MODULE',import.meta.url)),{env:{abort(){throw Error('wasm abort')}}});const run=instance.exports.run;";
-const missing=[],rows=[],versions={node:process.version,clang:version(clang),rust:version('rustc'),bun:version('bun'),asc:null};
+const missing=[],rows=[],versions={node:process.version,clang:version(clang),rust:version('rustc'),bun:version('bun'),asc:null,scriptc:version('scriptc')};
 const asc=process.env.AXS_ASC;
 if(asc)versions.asc=version(process.execPath,[asc,'--version']);
 function stat(xs){let s=[...xs].sort((a,b)=>a-b);const q=p=>s[Math.ceil(s.length*p)-1];return {medianMs:(s[Math.floor((s.length-1)/2)]+s[Math.ceil((s.length-1)/2)])/2,p95Ms:q(.95),p99Ms:q(.99),minMs:s[0],maxMs:s.at(-1),samples:xs};}
@@ -39,6 +39,14 @@ for(const c of cases){
    add('bun-jit','bun',[app],null,null);
    for(const aot of [false,true])attempt(aot?'bun-aot':'bun-exe',()=>{const start=performance.now(),bin=path.join(dir,name+(aot?'-bun-aot':'-bun'));cmd('bun',['build','--compile',...(aot?['--aot']:[]),app,'--outfile',bin]);add(aot?'bun-aot':'bun-exe',bin,[],fs.statSync(bin).size,performance.now()-start);});
  }
+ if(versions.scriptc)attempt('scriptc-native',()=>{
+   const start=performance.now();
+   // Same kernel verbatim. Only the executable timing/argument harness differs.
+   const driver='import { performance } from "node:perf_hooks";\nconst n=Number(process.argv[2] ?? "0");const warm=Number(process.argv[3] ?? "0");const samples=Number(process.argv[4] ?? "1");for(let j=0;j<warm+samples;j++){const t=performance.now();const v=run(n+j%7);const ms=performance.now()-t;console.log(v+" "+ms);}';
+   const source=write(name+'.scriptc.ts',c.ts+'\n'+driver),bin=path.join(dir,name+'-scriptc');
+   cmd('scriptc',['build',source,'--optimization=speed','-o',bin]);
+   add('scriptc-native',bin,[],fs.statSync(bin).size,performance.now()-start);
+ });else missing.push({case:name,engine:'scriptc-native',reason:'scriptc unavailable'});
  if(asc)attempt('as-gc',()=>{const start=performance.now(),src=write(name+'.as.ts',c.as),bin=path.join(dir,name+'-as.wasm');cmd(process.execPath,[asc,src,'--outFile',bin,'--optimize','--runtime','incremental']);const app=write(name+'-as.mjs',wasmDriver.replace('MODULE',path.basename(bin))+jsDriver);add('as-gc',process.execPath,[app],fs.statSync(bin).size,performance.now()-start);});
  const oracle=parse(cmd(process.execPath,[app,String(c.n),'0','7'])).map(x=>x[0]);
  const results={};
@@ -65,7 +73,7 @@ for(const c of cases){
  rows.push({name,n:c.n,results,builds,gc,oracle});
  console.log('FEASIBILITY_CASE '+JSON.stringify({name,n:c.n,results:Object.fromEntries(Object.entries(results).map(([k,v])=>[k,{medianMs:v.hot.medianMs,p95Ms:v.hot.p95Ms,p99Ms:v.hot.p99Ms,launchMs:v.launch.medianMs,rssKiB:v.rssKiB,bytes:v.bytes,buildMs:v.buildMs,processMedians:v.processMedians}])),gc,missing:missing.filter(x=>x.case===name)}));
 }
-const report={version:1,cpu:os.cpus()[0]?.model,platform:process.platform,arch:process.arch,versions,method:'3 fresh processes x 12 warmup and 40 measured calls; rotated process order; exact 7 input checks and all timed checksums; CLOCK_MONOTONIC/performance.now wall; 9 separate process launches with n=0; separate one-process peak RSS; empirical p99, not service SLO; C/Rust hand scalarized cycle/record; AS class-based adaptation; no fast-math; no JS engine in native drivers.',rows,missing};
+const report={version:1,cpu:os.cpus()[0]?.model,platform:process.platform,arch:process.arch,versions,method:'3 fresh processes x 12 warmup and 40 measured calls; rotated process order; exact 7 input checks and all timed checksums; CLOCK_MONOTONIC/performance.now wall; 9 separate process launches with n=0; separate one-process peak RSS; empirical p99, not service SLO; C/Rust hand scalarized cycle/record; AS class-based adaptation; no fast-math; no JS engine in native drivers; scriptc static speed mode, unchanged TS kernel and separate typed timing driver.',rows,missing};
 write('report.json',JSON.stringify(report,null,2)+'\n');
 console.log('FEASIBILITY_DONE '+JSON.stringify({cpu:report.cpu,versions,missing}));
 assert(rows.every(r=>r.results['axs-auto']&&r.results.c&&r.results.v8),'required baseline missing');
