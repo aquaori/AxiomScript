@@ -21,7 +21,12 @@ export function choosePartition(candidates,profile,config,{loops=0,nodes=0}={}){
    // Estimate guard cost even for calls that fall back.
    const net=gain*profile.eligible-(profile.calls-profile.eligible)*80;
    return {c,lower,net,gain};
-  }).filter(x=>x.lower>=1.10&&x.gain>=80&&x.net>0).sort((a,b)=>b.net-a.net||a.c.label.localeCompare(b.c.label));
+  }).filter(x=>x.lower>=1.10&&x.gain>=80&&x.net>0).sort((a,b)=>{
+   // Within 5% of estimated speed benefit, prefer smaller peak process
+   // RSS, binary and build cost. RSS includes host runtime; not heap-only.
+   if(Math.abs(a.net-b.net)>Math.max(a.net,b.net)*.05)return b.net-a.net;
+   return (a.c.rssKiB??Infinity)-(b.c.rssKiB??Infinity)||(a.c.bytes??Infinity)-(b.c.bytes??Infinity)||(a.c.buildMs??Infinity)-(b.c.buildMs??Infinity)||a.c.label.localeCompare(b.c.label);
+  });
   return ranked.length?{selected:ranked[0].c.label,reason:'training-only lower-quartile speedup and net gain',lower:ranked[0].lower,estimatedNetNs:ranked[0].net}:{selected:null,reason:'training did not amortize native boundary'};
  }
  // No training: avoid small expressions and preserve predictable builds.

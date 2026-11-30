@@ -2,7 +2,7 @@
 // Explicitly restricted observational contract: no source-text reflection,
 // mutation of JS intrinsics, hostile loader or concurrent shared buffers.
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';
-import {createHash} from 'node:crypto';import {createRequire} from 'node:module';import {pathToFileURL} from 'node:url';import {spawnSync} from 'node:child_process';import {performance} from 'node:perf_hooks';
+import {createHash} from 'node:crypto';import {createRequire} from 'node:module';import {pathToFileURL,fileURLToPath} from 'node:url';import {spawnSync} from 'node:child_process';import {performance} from 'node:perf_hooks';
 import {ts} from './compiler.mjs';import {compileIR} from './axs.mjs';import {compileRegionGraph} from './region-graph.mjs';import {linkAddon,wrapper} from './addon.mjs';
 import {collectFeedback} from './feedback.mjs';
 import {profileAddon} from './addon-pgo.mjs';
@@ -57,6 +57,9 @@ export function analysis(file,moduleMap,{allowDependencies=true}={}){
   row.decl='export function '+name+'('+params.map(p=>p.name+':'+typeName(p.kind)).join(',')+'):'+typeName(ret)+' '+n.body.getText(sf);
  }
  const byName=new Map(rows.map(r=>[r.name,r]));
+ const unsafeNames=new Set(['Object','Array','Float64Array','globalThis','undefined']);
+ const shadows=sf.statements.some(n=>{let hit=false;function scan(x){if(ts.isIdentifier(x)&&unsafeNames.has(x.text))hit=true;else if((ts.isObjectBindingPattern(x)||ts.isArrayBindingPattern(x)))ts.forEachChild(x,scan);}if(ts.isVariableStatement(n))for(const d of n.declarationList.declarations)scan(d.name);else if((ts.isFunctionDeclaration(n)||ts.isClassDeclaration(n))&&n.name)scan(n.name);return hit;});
+ if(shadows)for(const r of rows)r.reason??='module shadows runtime intrinsics';
  for(const row of rows){if(row.reason)continue;const visited=new Set(),stack=new Set();function walk(r){if(!r||r.reason||stack.has(r.name))throw Error('unverified or recursive call dependency '+(r?.name||'?'));if(visited.has(r.name))return;stack.add(r.name);for(const d of r.deps)walk(byName.get(d));stack.delete(r.name);visited.add(r.name);}
   try{walk(row);row.group=[...visited];row.dependencies=row.group.filter(n=>n!==row.name);row.source=types+'\n'+row.group.map(n=>byName.get(n).decl).join('\n');}catch(e){row.reason=e.message;}}
  return {sf,rows,moduleEdits};
@@ -71,7 +74,10 @@ function graphAddon(result,out,opt){
  const headers=[process.env.AXS_NODE_INCLUDE,path.resolve(path.dirname(process.execPath),'../include/node'),'/usr/include/node','/usr/local/include/node'].filter(Boolean).find(d=>fs.existsSync(path.join(d,'node_api.h')));if(!headers)throw Error('Node headers missing');
  processRun(process.env.CLANG||'clang',['-O'+opt,'-fno-fast-math','-ffp-contract=off','-shared','-fPIC','-DNAPI_VERSION=8','-I',headers,src,'-lm',...(process.platform==='darwin'?['-undefined','dynamic_lookup']:[]),'-o',out]);return out;
 }
-function validProfile(p,digest){return p?.version===1&&p.sourceDigest===digest&&p.functions&&typeof p.functions==='object';}
+function validProfile(p,digest){return p?.version===1&&p.sourceDigest===digest&&p.functions&&typeof p.functions==='object'&&!Array.isArray(p.functions);}
+function functionProfile(p,row){const x=p?.functions?.[row.name];if(!x||!Number.isSafeInteger(x.calls)||!Number.isSafeInteger(x.eligible)||x.calls<0||x.eligible<0||x.eligible>x.calls||!Array.isArray(x.samples)||x.samples.length>32||x.samples.length>x.eligible||x.samples.some(a=>!Array.isArray(a)||a.length!==row.params.length||a.some((v,i)=>row.params[i].kind==='bool'?typeof v!=='boolean':typeof v!=='string'||v.length>128||!/^(?:[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?|NaN|[+-]?Infinity)$/i.test(v))))return null;return x;}
+function sampleProfile(p){const a=p?.samples??[];return a.length<=8?a:Array.from({length:8},(_,i)=>a[Math.floor(i*(a.length-1)/7)]);}
+function measureCandidate(bin,row,profile,js,request,batch){const req={bin,name:row.name,kinds:row.params.map(x=>x.kind),ret:row.ret,samples:sampleProfile(profile),js,batch};fs.writeFileSync(request,JSON.stringify(req));try{const r=spawnSync(process.execPath,[fileURLToPath(new URL('./partition-measure.mjs',import.meta.url)),request],{encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024});if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'training worker failed');return JSON.parse(r.stdout);}finally{fs.rmSync(request,{force:true});}}
 function profileSource(source,rows,prefix){
  const edits=rows.filter(r=>!r.reason).map(r=>({at:r.n.body.getStart()+1,code:prefix+'record('+JSON.stringify(r.name)+',arguments);'}));
  return insert(source,edits)+ '\nexport const '+prefix+'profile='+prefix+'data;\n';
@@ -80,16 +86,11 @@ export function insert(source,edits){for(const e of [...edits].sort((a,b)=>b.at-
 function collect(file,source,rows,prefix,out,training,digest){
  if(!training||typeof training.entry!=='string'||!Array.isArray(training.args)||training.args.length<4||training.args.length>128||training.args.some(x=>!Array.isArray(x)))throw Error('O4 training requires {entry,args:[...]} with 4..128 argument arrays');
  const signatures=Object.fromEntries(rows.filter(r=>!r.reason).map(r=>[r.name,r.params.map(p=>typeName(p.kind))]));
- const pre='const '+prefix+'data=Object.create(null),'+prefix+'sig='+JSON.stringify(signatures)+';\nfunction '+prefix+'record(name,args){const p='+prefix+'data[name]??= {calls:0,eligible:0,samples:[]};p.calls++;const sig='+prefix+'sig[name];if(args.length!==sig.length||sig.some((k,i)=>typeof args[i]!==k))return;p.eligible++;const a=Array.from(args,x=>typeof x==="boolean"?x:Object.is(x,-0)?"-0":String(x));if(p.samples.length<32&&!p.samples.some(x=>JSON.stringify(x)===JSON.stringify(a)))p.samples.push(a);}\n';
+ const pre='const '+prefix+'data=Object.create(null),'+prefix+'sig='+JSON.stringify(signatures)+';\nfunction '+prefix+'record(name,args){const p='+prefix+'data[name]??= {calls:0,eligible:0,samples:[]};p.calls++;const sig='+prefix+'sig[name];if(args.length!==sig.length||sig.some((k,i)=>typeof args[i]!==k))return;p.eligible++;const a=Array.from(args,x=>typeof x==="boolean"?x:Object.is(x,-0)?"-0":String(x));if(p.samples.length<32)p.samples.push(a);else{let s=p.seed??2654435769;s^=s<<13;s^=s>>>17;s^=s<<5;p.seed=s>>>0;const i=p.seed%p.eligible;if(i<32)p.samples[i]=a;}}\n';
  const module=path.join(out,prefix+'training.mjs'),manifest=path.join(out,prefix+'training.json'),profile=path.join(out,'profile.json');
  fs.writeFileSync(module,pre+transpile(profileSource(source,rows,prefix),file));fs.writeFileSync(manifest,JSON.stringify(training));
  const runner='import fs from "node:fs";const m=await import('+JSON.stringify(pathToFileURL(module).href)+');const t=JSON.parse(fs.readFileSync('+JSON.stringify(manifest)+'));if(typeof m[t.entry]!=="function")throw Error("training export missing");for(const a of t.args)await m[t.entry](...a);fs.writeFileSync('+JSON.stringify(profile)+',JSON.stringify({version:1,sourceDigest:'+JSON.stringify(digest)+',functions:m['+JSON.stringify(prefix+'profile')+']},null,2));';
  try{processRun(process.execPath,['--input-type=module','-e',runner]);return JSON.parse(fs.readFileSync(profile));}finally{fs.rmSync(module,{force:true});fs.rmSync(manifest,{force:true});}
-}
-function timed(fn,args,ref){
- for(let i=0;i<16;i++)if(!exact(fn(...args),ref))return {correct:false,ns:0};
- let ns=0;for(let r=0;r<3;r++){let v;const start=performance.now();for(let i=0;i<128;i++)v=fn(...args);const dt=(performance.now()-start)*1e6/128;if(!exact(v,ref))return {correct:false,ns:0};ns+=dt;}
- return {correct:true,ns:Math.max(1,ns/3)};
 }
 function matchBatch(r,chosen,sf){
  // Exact canonical fresh output map: no observable intermediate output,
@@ -114,6 +115,7 @@ export async function partitionBuild(file,out,{level='O2',profilePath,training,f
  let prefix='__axs_'+digest.slice(0,10)+'_';while(source.includes(prefix))prefix+='_';
  let profile=null;
  if(profilePath&&cfg.profile){profile=JSON.parse(fs.readFileSync(profilePath,'utf8'));if(!validProfile(profile,digest))throw Error('partition profile source mismatch');}
+ else if(cfg.profile){const sidecar=file+'.axs-profile.json';try{if(fs.statSync(sidecar).size<=8*1024*1024){const p=JSON.parse(fs.readFileSync(sidecar,'utf8'));if(validProfile(p,digest))profile=p;}}catch{}}
  if(cfg.train&&training&&moduleEdits.length)throw Error('O4 active training of multi-module graph is not supported; use O0-O3');
  if(cfg.train&&training)profile=collect(file,source,rows,prefix,out,training,digest);
  if(cfg.train&&!profile)throw Error('O4 requires explicit training or existing profile');
@@ -123,37 +125,33 @@ export async function partitionBuild(file,out,{level='O2',profilePath,training,f
   const decision={name:r.name,sourceBytes:r.n.getWidth(sf),status:'host',reason:r.reason,dependencies:r.dependencies??[],candidates:[],calls:profile?.functions?.[r.name]?.calls??null};decisions.push(decision);
   if(r.reason||!cfg.partition){decision.reason=r.reason||'O0 host-only';continue;}
   const work=path.join(dir,'kernel-'+idx+'.ts');fs.writeFileSync(work,r.source);
-  const pf=profile?.functions?.[r.name];let semantic=null;
-  if(cfg.search&&pf?.samples?.length>=4&&r.ret==='num'&&r.params.every(x=>x.kind==='num'))try{semantic=collectFeedback(work,{entry:r.name,training:pf.samples.slice(0,16).map(xs=>xs.map(Number))});}catch(e){decision.profileReason=String(e.message||e).slice(0,400);}
+  const pf=functionProfile(profile,r);let semantic=null;
+  if(cfg.search&&pf?.samples?.length>=4&&r.ret==='num'&&r.params.every(x=>x.kind==='num'))try{semantic=collectFeedback(work,{entry:r.name,training:sampleProfile(pf).map(xs=>xs.map(Number))});}catch(e){decision.profileReason=String(e.message||e).slice(0,400);}
   const variants=[['cir','cir',{}],...(cfg.search?[['cir-joint','cir',{joint:true,scalarInline:true}],['graph-int','graph',{integerStorage:true,guardedIntegers:true}],...(semantic?[['graph-profile','graph',{integerStorage:true,guardedIntegers:true,semanticProfile:semantic}]]:[]),['graph','graph',{}],['graph-gc','graph',{localGC:true}]]:[['graph','graph',{}]])];
-  const p=pf;let ref=null;
-  if(p?.samples?.length){try{ref=(await import('data:text/javascript;base64,'+Buffer.from(transpile(r.source,work)).toString('base64')))[r.name];}catch{}}
+  const p=pf;let js=null;
+  if(p?.samples?.length){try{js=transpile(r.source,work);}catch{}}
   const built=[];
   for(const [label,backend,opts] of variants){
-   const c={label,backend,available:false};decision.candidates.push(c);
+   const c={label,backend,available:false};decision.candidates.push(c);const started=performance.now();
    try{
     const bin=path.join(dir,'k'+idx+'-'+label+'.node');let result;
     if(backend==='cir'){result=compileIR(work,{entries:[r.name],batch:r.params.length>0&&r.params.every(p=>p.kind==='num'),scalarInline:cfg.search,...opts});linkAddon(result,bin,{opt:cfg.llvm});}
     else{result=compileRegionGraph(work,{entries:[r.name],...opts});graphAddon(result,bin,cfg.llvm);}
     const native=require(bin),fn=native[r.name];if(typeof fn!=='function')throw Error('native export missing');
-    c.available=true;c.bytes=fs.statSync(bin).size;c.batch=typeof native[r.name+'_batch']==='function';
-    if(ref&&p.samples.length){c.training=[];for(const sample of p.samples.slice(0,16)){const args=sample.map((x,i)=>decode(x,r.params[i].kind));const expected=ref(...args),h=timed(ref,args,expected),n=timed(fn,args,expected);c.training.push({hostNs:h.ns,nativeNs:n.ns,correct:h.correct&&n.correct});}}
-    if(c.batch&&ref&&r.params.length===1&&r.params[0].kind==='num'&&r.ret==='num'&&p?.samples?.length){
-     c.batchTraining=[];const bulk=native[r.name+'_batch'];for(const n of [256,1024,4096]){const input=Float64Array.from({length:n},(_,i)=>Number(p.samples[i%p.samples.length][0])),out=new Float64Array(n),expected=Float64Array.from(input,x=>ref(x));
-      const host=()=>{for(let i=0;i<n;i++)out[i]=ref(input[i]);};const nat=()=>bulk(input,out);let ok=true;for(const fn of [host,nat]){fn();if(!out.every((v,i)=>Object.is(v,expected[i])))ok=false;}const t=fn=>{for(let i=0;i<8;i++)fn();const t=performance.now();for(let i=0;i<32;i++)fn();return (performance.now()-t)*1e6/32;};c.batchTraining.push({rows:n,hostNs:t(host),nativeNs:t(nat),correct:ok});}
-    }
+    c.available=true;c.bytes=fs.statSync(bin).size;c.buildMs=performance.now()-started;c.batch=typeof native[r.name+'_batch']==='function';
+    if(js&&p.samples.length)try{Object.assign(c,measureCandidate(bin,r,p,js,bin+'.train.json',c.batch));}catch(e){c.trainingError=String(e.message||e).slice(0,500);}
     built.push({c,bin});
    }catch(e){c.reason=String(e.message||e).slice(0,600);}
    if(!cfg.search&&c.available)break;
   }
-  if(cfg.train&&ref&&p?.samples?.length>=4){
+  if(cfg.train&&js&&p?.samples?.length>=4){
    // Only profile the best training candidate; keep its non-PGO version
    // as a control, and never adopt PGO just because training succeeded.
    const ranked=built.filter(x=>x.c.training?.every(t=>t.correct)).sort((a,b)=>median(a.c.training.map(t=>t.nativeNs))-median(b.c.training.map(t=>t.nativeNs)));
    const base=ranked[0];if(base){
-    const c={label:base.c.label+'-llvm-pgo',backend:base.c.backend,available:false};decision.candidates.push(c);
-    try{const bin=base.bin.replace(/\.node$/,'-pgo.node');c.pgo=profileAddon(base.bin,bin,{backend:c.backend,opt:cfg.llvm,entry:r.name,samples:p.samples.slice(0,16),kinds:r.params.map(x=>x.kind)});
-     const native=require(bin),fn=native[r.name];c.available=true;c.bytes=fs.statSync(bin).size;c.batch=typeof native[r.name+'_batch']==='function';c.training=p.samples.slice(0,16).map(sample=>{const args=sample.map((x,i)=>decode(x,r.params[i].kind)),expected=ref(...args),host=timed(ref,args,expected),n=timed(fn,args,expected);return {hostNs:host.ns,nativeNs:n.ns,correct:host.correct&&n.correct};});built.push({c,bin});
+    const c={label:base.c.label+'-llvm-pgo',backend:base.c.backend,available:false};decision.candidates.push(c);const started=performance.now();
+    try{const bin=base.bin.replace(/\.node$/,'-pgo.node');c.pgo=profileAddon(base.bin,bin,{backend:c.backend,opt:cfg.llvm,entry:r.name,samples:sampleProfile(p),kinds:r.params.map(x=>x.kind)});
+     const native=require(bin),fn=native[r.name];c.available=true;c.bytes=fs.statSync(bin).size;c.batch=typeof native[r.name+'_batch']==='function';c.buildMs=performance.now()-started;Object.assign(c,measureCandidate(bin,r,p,js,bin+'.train.json',c.batch));built.push({c,bin});
     }catch(e){c.reason=String(e.message||e).slice(0,600);}
    }
   }
