@@ -58,7 +58,63 @@ function expandReferenceHelpers(hir,inlineScalar){
  }
  return hir.functions.map(f=>({...f,body:clone(f.body,null,[])}));
 }
-function infer(f,signatures,readOnlyMarks){
+// Old/young reference provenance at a loop mark. OLD includes null.
+// Old rows are closed under reference edges at entry. A store preserves
+// closure if its receiver is definitely young or its value is old.
+// Unsupported effects conservatively reject this additional optimization.
+function provenanceRollback(loop,a,outer){
+ const OLD=1,YOUNG=2,UNKNOWN=3;
+ const ref=id=>isRef(a.bindings.get(id)?.kind);
+ let alloc=false,valid=true,fuel=16384;
+ const entry=new Map([...outer].filter(ref).map(id=>[id,OLD]));
+ function expression(e,state,condition=false){
+  if(!e||typeof e!=='object'||--fuel<0){valid=false;return UNKNOWN;}
+  const sub=x=>expression(x,state,condition);
+  switch(e.op){
+   case 'num':case 'bool':return 0;
+   case 'null':return OLD;
+   case 'var':return ref(e.id)?state.get(e.id)??UNKNOWN:0;
+   case 'object':
+    if(condition)valid=false;alloc=true;
+    for(const fld of e.fields)sub(fld.value);
+    return YOUNG;
+   case 'get':{const base=sub(e.object);return isRef(a.kinds.get(e))?(base===OLD?OLD:UNKNOWN):0;}
+   case 'unary':sub(e.value);return 0;
+   case 'binary':sub(e.left);sub(e.right);return 0;
+   case 'conditional':{sub(e.cond);const y=sub(e.yes),n=sub(e.no);return y|n;}
+   case 'call':for(const x of e.args)sub(x);return 0;
+   default:valid=false;return UNKNOWN;
+  }
+ }
+ function block(xs,input){
+  const state=new Map(input);
+  for(const x of xs){
+   if(!valid||--fuel<0){valid=false;break;}
+   switch(x.op){
+    case 'let':{const v=expression(x.value,state);if(ref(x.id))state.set(x.id,v||UNKNOWN);break;}
+    case 'declare':if(ref(x.id))state.set(x.id,UNKNOWN);break;
+    case 'assign':{const v=expression(x.value,state);if(ref(x.id)){if(outer.has(x.id))valid=false;state.set(x.id,v||UNKNOWN);}break;}
+    case 'set':case 'update_field':{
+     const target=expression(x.object,state),value=expression(x.value,state);
+     if(x.op==='set'&&isRef(a.kinds.get(x.value))&&target!==YOUNG&&value!==OLD)valid=false;
+     break;}
+    case 'if':{
+     expression(x.cond,state);
+     const y=block(x.yes,state),n=block(x.no,state);
+     for(const id of state.keys())state.set(id,(y.get(id)??UNKNOWN)|(n.get(id)??UNKNOWN));
+     break;}
+    case 'block':{const b=block(x.body,state);for(const id of state.keys())state.set(id,b.get(id)??UNKNOWN);break;}
+    case 'break':case 'continue':break;
+    case 'return':expression(x.value,state);break;
+    default:valid=false;break;
+   }
+  }
+  return state;
+ }
+ expression(loop.cond,entry,true);block(loop.body,entry);
+ return valid&&alloc;
+}
+function infer(f,signatures,readOnlyMarks,provenanceMarks){
  const vars=new Map(),types=new Map(),shapes=[],byKey=new Map(),pending=[],loops=[];
  let next=0;
  const tv=()=>({id:next++,p:null,k:null,ref:false});
@@ -147,7 +203,7 @@ function infer(f,signatures,readOnlyMarks){
  // scalar fields are read or mutated. With external handles in scope,
  // conservatively forbid all reference-valued field writes and assignments
  // to external reference bindings. No fresh handle can enter the old prefix.
- const marks=new Set();
+ const marks=new Set(),provenance=new Set();
  for(const l of loops){
    const local=new Set(),used=new Set(),assigned=new Set();let alloc=false,refStore=false;
    const walk=v=>{if(!v||typeof v!=='object')return;
@@ -164,8 +220,9 @@ function infer(f,signatures,readOnlyMarks){
    let condAlloc=false;const ca=v=>{if(!v||typeof v!=='object')return;if(v.op==='object')condAlloc=true;for(const x of Object.values(v))if(typeof x==='object')Array.isArray(x)?x.forEach(ca):ca(x);};ca(l.cond);
    const outer=id=>!local.has(id)&&isRef(bindings.get(id)?.kind);
    if(alloc&&!condAlloc&&(![...used].some(outer)||readOnlyMarks&&!refStore&&![...assigned].some(outer)))marks.add(l);
+   else if(readOnlyMarks&&provenanceMarks&&alloc&&!condAlloc&&provenanceRollback(l,{kinds,bindings},new Set([...bindings.keys()].filter(outer)))){marks.add(l);provenance.add(l);}
  }
- return {kinds,bindings,schema,marks};
+ return {kinds,bindings,schema,marks,provenance};
 }
 // The resolved type certificate is replayed without union-find or shape
 // discovery. The verifier checks every operation against its final kinds
@@ -236,7 +293,11 @@ function audit(f,a,signatures){
        for(const y of Object.values(v))if(typeof y==='object')Array.isArray(y)?y.forEach(z=>scan(z,inCond)):scan(y,inCond);
       }
       scan(x.cond,true);scan(x.body,false);
-      if(!allocates||touchesOld&&storesRef)fail('audit: unsafe rollback effect');
+      if(!allocates)fail('audit: empty rollback effect');
+      if(touchesOld&&storesRef){
+       // Replay against the actual lexical entry environment.
+       if(!a.provenance.has(x)||!provenanceRollback(x,a,new Set(env.keys())))fail('audit: unsafe rollback effect');
+      }
      }
      same(e(x.cond,env,ban),'bool');block(x.body,env,ban,depth+1);break;}
     case 'break':case 'continue':if(!depth)fail('audit: invalid loop exit');break;
@@ -602,7 +663,7 @@ function declarations(p,ring,group){
  }
  return l.join('\n');
 }
-export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=true,ringReuse=true,extentChecks=false,integerFacts=true,inlineScalar=true,ringStack=true,bitwiseBits=true,readOnlyMarks=true,generationRing=true}={}){
+export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=true,ringReuse=true,extentChecks=false,integerFacts=true,inlineScalar=true,ringStack=true,bitwiseBits=true,readOnlyMarks=true,generationRing=true,provenanceMarks=true}={}){
  if(hir.version!==1||!Array.isArray(hir.functions)||!hir.functions.length)fail('unsupported HIR module or reference-valued call');
  if(hir.value_abi?.length)fail('value ABI is not supported by graph backend');
  const functions=[],chunks=[],signatures=new Map(),edges=new Map(),expanded=expandReferenceHelpers(hir,inlineScalar);
@@ -615,7 +676,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  function visit(n){if(done.has(n))return;if(visiting.has(n)||!edges.has(n))fail('recursive or unresolved graph scalar call');visiting.add(n);for(const v of edges.get(n))visit(v);visiting.delete(n);done.add(n);}
  for(const n of edges.keys())visit(n);
  for(const f of expanded){
-  const a=infer(f,signatures,readOnlyMarks);audit(f,a,signatures);auditDefinite(f);const p=plan?plan.find(x=>x.name===f.name)?.schemas:planFor(a,layout,prune);
+  const a=infer(f,signatures,readOnlyMarks,provenanceMarks);audit(f,a,signatures);auditDefinite(f);const p=plan?plan.find(x=>x.name===f.name)?.schemas:planFor(a,layout,prune);
   verifyPlan(a,p);
   const ring=ringReuse?boundedRing(f,a):null,group=ringReuse&&generationRing&&!ring?closedGenerationRing(f,a):null,integers=integerFacts?deriveIntegerFacts(f):null;
   // Conservative upper bound: at most eight bytes per stored scalar field,
@@ -623,7 +684,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
   // Larger rings retain the original checked heap-backed implementation.
   const rings=group?.regions??(ring?[{...ring,id:0}]:[]);
    const stackRing=!!(rings.length&&ringStack&&rings.reduce((n,r)=>n+r.capacity*Math.max(1,p[r.id].fields.filter(x=>x.stored).length)*8,0)<=4096);
-  functions.push({generationRing:group?{capacities:group.regions.map(r=>({shape:r.id,capacity:r.capacity})),roots:group.roots}:null,ringStorage:rings.length?(stackRing?'stack':'heap'):null,integerCounters:integers?.counters??0,ringCapacity:ring?.capacity??null,pinnedSlots:ring?.pinnedSlots??0,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size});
+  functions.push({generationRing:group?{capacities:group.regions.map(r=>({shape:r.id,capacity:r.capacity})),roots:group.roots}:null,ringStorage:rings.length?(stackRing?'stack':'heap'):null,integerCounters:integers?.counters??0,ringCapacity:ring?.capacity??null,pinnedSlots:ring?.pinnedSlots??0,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size,provenanceMarks:a.provenance.size});
   // Different functions may use different schemas; scope generated helpers
   // via deterministic function prefix, not user-controlled identifiers.
   const prefix='g'+functions.length+'_';
