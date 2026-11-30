@@ -301,6 +301,53 @@ function boundedRing(f,a){
  }
  return null;
 }
+// Conservative integer certificates, derived only from definitions in HIR.
+// The induction rule uses JS binary64 round-to-nearest: 0,+1,...,2^53
+// are nonnegative exact integers; adding one at 2^53 leaves it unchanged.
+function deriveIntegerFacts(f){
+ const defs=new Map(),inits=new Map(),assigns=new Map(),memo=new Map(),visiting=new Set();
+ const M=2**53;
+ const add=(id,e)=>{if(!defs.has(id))defs.set(id,[]);defs.get(id).push(e);};
+ const scan=x=>{if(!x||typeof x!=='object')return;
+  if(x.op==='let'){add(x.id,x.value);inits.set(x.id,x.value);}
+  if(x.op==='assign'){add(x.id,x.value);assigns.set(x.id,(assigns.get(x.id)||0)+1);}
+  if(x.op==='inline')x.params.forEach((id,i)=>add(id,x.args[i]));
+  for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(scan):scan(v);
+ };
+ scan(f.body);
+ const literal=e=>e?.op==='num'?Buffer.from(e.bits,'hex').readDoubleBE(0):null;
+ const positive=(lo,hi)=>({lo,hi,positiveZero:true});
+ const counters=new Set();
+ for(const [id,init] of inits){
+  const d=defs.get(id),x=d[1];
+  if(literal(init)===0&&!Object.is(literal(init),-0)&&d.length===2&&assigns.get(id)===1&&x?.op==='binary'&&x.operator==='+'&&x.left.op==='var'&&x.left.id===id&&literal(x.right)===1)counters.add(id);
+ }
+ function binding(id){
+  if(counters.has(id))return positive(0,M);
+  if(visiting.has(id))return null;
+  if(memo.has(id))return memo.get(id);
+  visiting.add(id);const ds=defs.get(id);let out=null;
+  if(ds?.length){const facts=ds.map(fact);if(facts.every(Boolean))out={lo:Math.min(...facts.map(x=>x.lo)),hi:Math.max(...facts.map(x=>x.hi)),positiveZero:facts.every(x=>x.positiveZero)};}
+  visiting.delete(id);memo.set(id,out);return out;
+ }
+ function fact(e){
+  if(!e)return null;
+  if(e.op==='num'){const x=literal(e);return Number.isInteger(x)&&Math.abs(x)<=M?{lo:x,hi:x,positiveZero:!Object.is(x,-0)}:null;}
+  if(e.op==='var')return binding(e.id);
+  if(e.op==='inline')return fact(e.result);
+  if(e.op==='unary'&&e.operator==='~')return {lo:-2147483648,hi:2147483647,positiveZero:true};
+  if(e.op==='binary'){
+   const op=e.operator;
+   if(Object.hasOwn(bitOps,op))return {lo:op==='>>>'?0:-2147483648,hi:op==='>>>'?4294967295:2147483647,positiveZero:true};
+   const l=fact(e.left),r=fact(e.right);if(!l||!r)return null;
+   if(op==='%'&&l.lo>=0&&l.positiveZero&&r.lo>0)return positive(0,Math.min(l.hi,r.hi-1));
+   if(op==='+'&&l.lo>=0&&r.lo>=0&&l.positiveZero&&r.positiveZero&&l.hi+r.hi<=M)return positive(l.lo+r.lo,l.hi+r.hi);
+  }
+  if(e.op==='conditional'){const l=fact(e.yes),r=fact(e.no);if(l&&r)return {lo:Math.min(l.lo,r.lo),hi:Math.max(l.hi,r.hi),positiveZero:l.positiveZero&&r.positiveZero};}
+  return null;
+ }
+ return {fact,counters:counters.size};
+}
 function planFor(a,mode,prune){
  if(!['auto','aos','soa'].includes(mode))fail('invalid layout');
  return a.schema.map(s=>{
@@ -330,8 +377,9 @@ function verifyPlan(a,p){
 // Separate checked emitter: all handles are one-based, zero is null,
 // accesses are guarded against the current region extent, all rows fully
 // initialized before publication. No raw addresses cross allocation calls.
-function emitFunction(f,a,p,instrument,ring,extentChecks){
+function emitFunction(f,a,p,instrument,ring,extentChecks,integers){
  const lines=[],line=s=>lines.push(s);let seq=0;
+ const u32=(e,v)=>integers?.fact(e)?'(uint32_t)(int64_t)('+v+')':'axs_u32('+v+')';
  const temp=(k,s)=>{const v='t'+seq++;line(ct(k)+' '+v+' = '+s+';');return v;};
  const field=(e,k)=>{const t=a.kinds.get(e);if(!t?.startsWith('r'))fail('invalid field base');const i=Number(t.slice(1)),j=p[i].fields.findIndex(f=>f.name===k);if(j<0)fail('unknown field');return [i,j];};
  const cell=(i,j,v)=>p[i].layout==='aos'?'r'+i+'.rows['+v+'-1].f'+j:'r'+i+'.f'+j+'['+v+'-1]';
@@ -360,14 +408,24 @@ function emitFunction(f,a,p,instrument,ring,extentChecks){
       return h;
     }
     case 'get':{const v=expr(e.object),[i,j]=field(e.object,e.field);guard(i,v);return temp(k,cell(i,j,v));}
-    case 'unary':{const v=expr(e.value);if(e.operator==='~')return temp(k,'axs_signed(~axs_u32('+v+'))');if(e.operator==='!'&&a.kinds.get(e.value)==='num')return temp(k,'('+v+'==0 || isnan('+v+'))');return temp(k,e.operator+'('+v+')');}
+    case 'unary':{const v=expr(e.value);if(e.operator==='~')return temp(k,'axs_signed(~'+u32(e.value,v)+')');if(e.operator==='!'&&a.kinds.get(e.value)==='num')return temp(k,'('+v+'==0 || isnan('+v+'))');return temp(k,e.operator+'('+v+')');}
     case 'binary':{
       const l=expr(e.left),op=e.operator;
       if(op==='&&'||op==='||'){const v=temp(k,l);line('if('+ (op==='&&'?v:'!'+v)+'){');const r=expr(e.right);line(v+' = '+r+';');line('}');return v;}
       const r=expr(e.right);
       if(op==='min'||op==='max')return temp(k,'axs_'+op+'('+l+','+r+')');
-      if(op==='%')return temp(k,'fmod('+l+','+r+')');
-      if(Object.hasOwn(bitOps,op))return temp(k,'axs_'+bitOps[op]+'('+l+','+r+')');
+      if(op==='%'){
+       const a=integers?.fact(e.left),b=integers?.fact(e.right);
+       if(a&&b&&a.lo>=0&&a.positiveZero&&b.lo>0)return temp(k,'(double)((uint64_t)'+l+' % (uint64_t)'+r+')');
+       return temp(k,'fmod('+l+','+r+')');
+      }
+      if(Object.hasOwn(bitOps,op)){
+       const a=u32(e.left,l),b=u32(e.right,r);
+       if(['&','|','^'].includes(op))return temp(k,'axs_signed(('+a+') '+op+' ('+b+'))');
+       if(op==='>>')return temp(k,'axs_shr_bits('+a+','+b+')');
+       if(op==='<<')return temp(k,'axs_signed(('+a+') << (('+b+')&31))');
+       return temp(k,'(double)(('+a+') >> (('+b+')&31))');
+      }
       if(op==='**'){if(e.right.op!=='num'||e.right.bits!=='4000000000000000')fail('only square');return temp(k,l+' * '+l);}
       return temp(k,l+' '+({'===':'==','!==':'!='}[op]||op)+' '+r);
     }
@@ -421,7 +479,7 @@ function declarations(p,ring){
  }
  return l.join('\n');
 }
-export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=true,ringReuse=true,extentChecks=false}={}){
+export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=true,ringReuse=true,extentChecks=false,integerFacts=true}={}){
  if(hir.version!==1||!Array.isArray(hir.functions)||!hir.functions.length)fail('unsupported HIR module or reference-valued call');
  if(hir.value_abi?.length)fail('value ABI is not supported by graph backend');
  const functions=[],chunks=[],signatures=new Map(),edges=new Map(),expanded=expandReferenceHelpers(hir);
@@ -436,17 +494,17 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  for(const f of expanded){
   const a=infer(f,signatures);audit(f,a,signatures);auditDefinite(f);const p=plan?plan.find(x=>x.name===f.name)?.schemas:planFor(a,layout,prune);
   verifyPlan(a,p);
-  const ring=ringReuse?boundedRing(f,a):null;
-  functions.push({ringCapacity:ring?.capacity??null,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size});
+  const ring=ringReuse?boundedRing(f,a):null,integers=integerFacts?deriveIntegerFacts(f):null;
+  functions.push({integerCounters:integers?.counters??0,ringCapacity:ring?.capacity??null,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size});
   // Different functions may use different schemas; scope generated helpers
   // via deterministic function prefix, not user-controlled identifiers.
   const prefix='g'+functions.length+'_';
-  const text=declarations(p,ring)+'\n'+emitFunction(f,a,p,instrument,ring,extentChecks);
+  const text=declarations(p,ring)+'\n'+emitFunction(f,a,p,instrument,ring,extentChecks,integers);
   chunks.push(text.replace(/\b(Region\d+|Row\d+|grow\d+)\b/g,prefix+'$1'));
  }
  if(new Set(functions.map(f=>f.name)).size!==functions.length||!functions.some(f=>f.exported))fail('invalid exports');
  const prototypes=instrument?'':([...signatures].map(([n,s])=>ct(s.ret)+' axs_graph_checked_'+n+'(int *'+(s.params.length?', '+s.params.map(ct).join(', '):'')+');').join('\n')+'\n');
- const numeric='static uint32_t axs_u32(double x){if(x>=-4294967296.0&&x<4294967296.0)return (uint32_t)(int64_t)x;if(!isfinite(x)||x==0)return 0;double y=fmod(trunc(x),4294967296.0);if(y<0)y+=4294967296.0;return (uint32_t)y;}\nstatic double axs_signed(uint32_t x){return x>=UINT32_C(2147483648)?(double)x-4294967296.0:(double)x;}\nstatic double axs_and(double a,double b){return axs_signed(axs_u32(a)&axs_u32(b));}\nstatic double axs_or(double a,double b){return axs_signed(axs_u32(a)|axs_u32(b));}\nstatic double axs_xor(double a,double b){return axs_signed(axs_u32(a)^axs_u32(b));}\nstatic double axs_shl(double a,double b){return axs_signed(axs_u32(a)<<(axs_u32(b)&31));}\nstatic double axs_ushr(double a,double b){return (double)(axs_u32(a)>>(axs_u32(b)&31));}\nstatic double axs_shr(double a,double b){uint32_t x=axs_u32(a),n=axs_u32(b)&31;uint32_t y=x>>n;if(n&&(x&UINT32_C(2147483648)))y|=UINT32_MAX<<(32-n);return axs_signed(y);}\n';
+ const numeric='static uint32_t axs_u32(double x){if(x>=-4294967296.0&&x<4294967296.0)return (uint32_t)(int64_t)x;if(!isfinite(x)||x==0)return 0;double y=fmod(trunc(x),4294967296.0);if(y<0)y+=4294967296.0;return (uint32_t)y;}\nstatic double axs_signed(uint32_t x){return x>=UINT32_C(2147483648)?(double)x-4294967296.0:(double)x;}\nstatic double axs_and(double a,double b){return axs_signed(axs_u32(a)&axs_u32(b));}\nstatic double axs_or(double a,double b){return axs_signed(axs_u32(a)|axs_u32(b));}\nstatic double axs_xor(double a,double b){return axs_signed(axs_u32(a)^axs_u32(b));}\nstatic double axs_shl(double a,double b){return axs_signed(axs_u32(a)<<(axs_u32(b)&31));}\nstatic double axs_ushr(double a,double b){return (double)(axs_u32(a)>>(axs_u32(b)&31));}\nstatic double axs_shr_bits(uint32_t x,uint32_t b){uint32_t n=b&31;uint32_t y=x>>n;if(n&&(x&UINT32_C(2147483648)))y|=UINT32_MAX<<(32-n);return axs_signed(y);}\n';
  const pre='#include <stdint.h>\n#include <stddef.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\nstatic double axs_bits(uint64_t u){double d;memcpy(&d,&u,8);return d;}\nstatic double axs_min(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)||signbit(b)?-0.0:0.0;return a<b?a:b;}\nstatic double axs_max(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)&&signbit(b)?-0.0:0.0;return a>b?a:b;}\n';
  return {version:1,backend:'region-graph-c',instrument,hir,functions,c:pre+numeric+(instrument?'typedef struct {size_t objects,resets,peakLive,peakBytes;} AXSGraphStats;\nstatic void axs_graph_peak(AXSGraphStats *s,size_t live,size_t bytes){if(live>s->peakLive)s->peakLive=live;if(bytes>s->peakBytes)s->peakBytes=bytes;}\n':'')+prototypes+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; acyclic scalar calls and bounded internal reference helper specialization; no external references; checked handles; function/iteration region lifetime and bounded-age ring; not end-to-end formally verified'};
 }
