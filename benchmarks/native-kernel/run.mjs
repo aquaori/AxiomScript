@@ -17,7 +17,7 @@ for(const c of [...manifest.fixtures,...manifest.real]){
   for(const backend of ['cir','graph']){
    const attempt={backend,compiled:false,correct:false};row.attempts.push(attempt);
    try{
-    const r=backend==='cir'?compileIR(file,{entries:['run'],boundedMaps:true,narrowArrays:true,scalarInline:true,joint:true}):compileRegionGraph(file,{entries:['run'],dynamicMaps:true,optionalRecords:true,nativeClasses:true,finiteStringKeys:true,referenceLoops:true,integerStorage:true,guardedIntegers:true});
+    const r=backend==='cir'?compileIR(file,{entries:['run'],boundedMaps:true,narrowArrays:true,scalarInline:true,joint:true}):compileRegionGraph(file,{entries:['run'],dynamicMaps:true,optionalRecords:true,nativeClasses:true,finiteStringKeys:true,nativeVectors:true,referenceLoops:true,integerStorage:true,guardedIntegers:true});
     attempt.compiled=true;try{const a=analyzeSemanticHIR(r.hir);attempt.semantic={functions:a.functions.length,rounds:a.fixedPointRounds};}catch(e){attempt.semanticError=message(e);}
     const exe=path.join(dir,backend),link=backend==='cir'?linkIR:linkRegionGraph;link(r,exe,{entry:'run',opt:'3'});
     for(let i=0;i<expected.length;i++){const actual=decode(run(exe,[manifest.inputs[i]]));if(!Object.is(actual,expected[i]))throw Error('output mismatch input '+manifest.inputs[i]);}

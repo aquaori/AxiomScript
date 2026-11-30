@@ -62,6 +62,7 @@ export function summarizeHeapEffects(hir,report){
     case 'unary':sub(x.value,'value');return new Set([scalar]);
     case 'binary':sub(x.left,'left');sub(x.right,'right');return new Set([scalar]);
     case 'call':return invoke(x.function,x.args.map((v,i)=>sub(v,'args.'+i)));
+    case 'vec_size':case 'vec_get':case 'vec_pop':case 'vec_reduce':{const t=env.get(x.id)??new Set([unknown]);emit(out.reads,t,'vector');if(x.op==='vec_get')sub(x.index,'index');if(x.op==='vec_pop')emit(out.writes,t,'vector');if(x.op==='vec_get'||x.op==='vec_pop')return union(new Set([scalar]),sub(x.fallback,'fallback'));if(x.op==='vec_reduce'){sub(x.initial,'initial');invoke(x.function,[new Set([scalar]),new Set([scalar])]);}return new Set([scalar]);}
     case 'map_size':case 'map_has':case 'map_remove':case 'map_get':{
      const t=env.get(x.id)??new Set([unknown]);emit(out.reads,t,'collection');
      if(x.op!=='map_size')sub(x.key,'key');if(x.op==='map_remove')emit(out.writes,t,'collection');
@@ -75,6 +76,8 @@ export function summarizeHeapEffects(hir,report){
    switch(s.op){
     case 'let':case 'assign':env.set(s.id,sub(s.value,'value'));break;
     case 'declare':env.set(s.id,new Set([unknown]));break;
+    case 'vec_init':{const site='a:'+f.name+':'+at;out.allocations.add(site);env.set(s.id,new Set([site]));for(const [i,v] of s.items.entries())store(new Set([site]),'vector',sub(v,'items.'+i));break;}
+    case 'vec_push':{const t=env.get(s.id)??new Set([unknown]);store(t,'vector',sub(s.value,'value'));emit(out.writes,t,'vector');break;}
     case 'map_init':{const site='a:'+f.name+':'+at;out.allocations.add(site);env.set(s.id,new Set([site]));break;}
     case 'map_set':case 'map_delete':case 'map_clear':{const t=env.get(s.id)??new Set([unknown]);if(s.key)sub(s.key,'key');if(s.value)store(t,'collection',sub(s.value,'value'));emit(out.writes,t,'collection');break;}
     case 'set':case 'update_field':case 'delete_optional':case 'set_index':case 'set_dynamic_index':{
