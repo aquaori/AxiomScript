@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {compileIR,compiler} from './axs.mjs';
+import {compileIR,compileHIR,compiler} from './axs.mjs';
 import {createHash} from 'node:crypto';
 const digest=x=>createHash('sha256').update(x).digest('hex');
 const jsonHash=x=>digest(JSON.stringify(x));
@@ -57,6 +57,7 @@ export async function explore(file,{target='native',budget=256,frameBudget=65536
   const base=compileIR(file,{...opts,memory:'auto'});
   const identity={version:1,target,budget,frameBudget,hir:jsonHash(base.hir),cir:jsonHash(base.cir),compiler:digest(fs.readFileSync(compiler())),harness:digest(fs.readFileSync(new URL(import.meta.url)))};
   const trace=[];
+  const snapshot=structuredClone(base.hir);
   let saved=null;
   if(replay){
     if(fs.statSync(lock).size>2*1024*1024)throw Error('agent lock exceeds limit');
@@ -67,8 +68,9 @@ export async function explore(file,{target='native',budget=256,frameBudget=65536
   const trials=[{name:'auto',accepted:true,score:bestScore}];
   function consider(name,c){const s=score(c.memory_plan);trials.push({name,accepted:true,score:s});if(better(s,bestScore)){best=c;bestScore=s;}}
   for(const memory of ['stack','scalar',...(target==='native'?['heap']:[])]){
-    try{consider(memory,compileIR(file,{...opts,memory}));}catch(e){trials.push({name:memory,accepted:false,reason:e.message.slice(0,500)});}
+    try{consider(memory,compileHIR(snapshot,{...opts,memory}));}catch(e){trials.push({name:memory,accepted:false,reason:e.message.slice(0,500)});}
   }
+  try{consider('joint',compileHIR(snapshot,{...opts,memory:'auto',joint:true}));}catch(e){trials.push({name:'joint',accepted:false,reason:e.message.slice(0,500)});}
   if(agent||replay){
     if(!Number.isSafeInteger(attempts)||attempts<1||attempts>5)throw Error('agent attempt budget must be 1..5');
     const dir=fs.mkdtempSync(path.join(os.tmpdir(),'axs-explore-'));
@@ -77,7 +79,7 @@ export async function explore(file,{target='native',budget=256,frameBudget=65536
       for(let i=0;i<(replay?saved.proposals.length:attempts);i++){
         const name=i===0?'agent':'agent-'+(i+1);
         let proposal;
-        try{proposal=replay?saved.proposals[i]:await provider({target,budget:frameBudget,plan:base.memory_plan,cir:base.cir,attempt:i+1,feedback,bestScore});}
+        try{proposal=replay?saved.proposals[i]:await provider({target,budget:frameBudget,plan:structuredClone(base.memory_plan),cir:structuredClone(base.cir),attempt:i+1,feedback,bestScore});}
         catch(e){trials.push({name,accepted:false,reason:e.message.slice(0,500)});break;}
         const key=JSON.stringify(proposal);
         if(typeof key!=='string'||key.length>256000){trials.push({name,accepted:false,reason:'candidate exceeds limit'});break;}
@@ -87,7 +89,7 @@ export async function explore(file,{target='native',budget=256,frameBudget=65536
         try{
           const plan=applyProposal(base.memory_plan,proposal),p=path.join(dir,'plan.json');
           fs.writeFileSync(p,JSON.stringify(plan));
-          consider(name,compileIR(file,{...opts,memory:'auto',plan:p}));
+          consider(name,compileHIR(snapshot,{...opts,memory:'auto',plan:p}));
           feedback={accepted:true,score:trials.at(-1).score,bestScore};
           // A valid candidate is enough; additional calls are reserved for repairs.
           break;
