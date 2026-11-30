@@ -36,6 +36,7 @@ jobs:
           node tests/g20-string-keys.mjs
           node tests/g20-narrow-array.mjs
           node tests/g20-vectors.mjs
+          node tests/g21-aggregate.mjs
           npm run test:ir
   corpus:
     runs-on: ubuntu-latest

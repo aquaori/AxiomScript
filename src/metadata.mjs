@@ -3,7 +3,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 const batchDecl=f=>'export function '+f.name+'_batch(input: Float64Array, output: Float64Array'+Array.from({length:f.buffers||0},(_,i)=>', shared'+i+': Float64Array').join('')+'): void;';
 const type=k=>k==='num'?'number':k==='bool'?'boolean':'Float64Array';
-const paramType=p=>p.kind==='record_array'?'ReadonlyArray<'+paramType({...p,kind:'record'})+'>':p.kind==='record'?'{ '+p.fields.map(f=>'readonly '+JSON.stringify(f.name)+': '+type(f.kind)).join('; ')+' }':type(p.kind);
+const paramType=p=>p.kind==='tuple'?'readonly ['+p.fields.map(f=>type(f.kind)).join(', ')+']':p.kind==='record_array'?'ReadonlyArray<'+paramType({...p,kind:'record'})+'>':p.kind==='record'?'{ '+p.fields.map(f=>'readonly '+JSON.stringify(f.name)+': '+type(f.kind)).join('; ')+' }':type(p.kind);
 function writeValueFacade(result,out,valueABI){
   if(!valueABI.length)return;
   const logical=new Map(valueABI.map(f=>[f.name,f]));
@@ -28,6 +28,11 @@ function writeValueFacade(result,out,valueABI){
     "  const values=[];",
     "  for(let i=0;i<args.length;i++){",
     "    const p=spec.params[i],v=args[i];",
+    "    if(p.kind==='tuple'){",
+    "      if(!v||types.isProxy(v)||!Array.isArray(v)||Object.getPrototypeOf(v)!==Array.prototype||v.length!==p.fields.length||Object.hasOwn(v,Symbol.iterator))throw new TypeError('AXS tuple requires a fixed dense plain array');",
+    "      for(let j=0;j<p.fields.length;j++){const d=Object.getOwnPropertyDescriptor(v,String(j));if(!d||!Object.hasOwn(d,'value')||typeof d.value!==(p.fields[j].kind==='num'?'number':'boolean'))throw new TypeError('AXS tuple element');values.push(d.value);}",
+    "      continue;",
+    "    }",
     "    if(p.kind==='record_array'){",
     "      if(!v||types.isProxy(v)||!Array.isArray(v)||Object.getPrototypeOf(v)!==Array.prototype)throw new TypeError('AXS record array requires a dense plain array');",
     "      const stride=p.fields.length,len=v.length;",
@@ -46,13 +51,14 @@ function writeValueFacade(result,out,valueABI){
     "  return values;",
     "}"
   ];
-  specs.forEach((f,i)=>source.push("const fn"+i+"=(...args)=>raw["+JSON.stringify(f.name)+"](...flatten(specs["+i+"],args));","export {fn"+i+" as "+f.name+"};"));
+  source.push("function invoke(spec,args){const values=flatten(spec,args);if(!spec.output)return raw[spec.name](...values);const o=spec.output,b=new Float64Array(o.fields.length);const ok=raw[spec.name](...values,b);if(!ok){if(o.nullable)return null;throw new Error('AXS aggregate output failed');}const xs=o.fields.map((f,i)=>f.kind==='bool'?b[i]!==0:b[i]);return o.kind==='tuple'?xs:Object.fromEntries(o.fields.map((f,i)=>[f.name,xs[i]]));}");
+  specs.forEach((f,i)=>source.push("const fn"+i+"=(...args)=>invoke(specs["+i+"],args);","export {fn"+i+" as "+f.name+"};"));
   for(const [i,f] of (result.batch_exports||[]).entries()){
     if(logical.has(f.name))continue; // raw record batches use the flattened ABI, not the logical facade.
     source.push("const bulk"+i+"=raw["+JSON.stringify(f.name+'_batch')+"];","export {bulk"+i+" as "+f.name+"_batch};");
   }
   fs.writeFileSync(out+'.mjs',source.join('\n')+'\n');
-  fs.writeFileSync(out+'.d.mts',specs.map(f=>'export function '+f.name+'('+f.params.map((p,i)=>'arg'+i+': '+paramType(p)).join(', ')+'): '+type(f.ret)+';').concat((result.batch_exports||[]).filter(f=>!logical.has(f.name)).map(batchDecl)).join('\n')+'\n');
+  fs.writeFileSync(out+'.d.mts',specs.map(f=>'export function '+f.name+'('+f.params.map((p,i)=>'arg'+i+': '+paramType(p)).join(', ')+'): '+(f.output?paramType(f.output)+(f.output.nullable?' | null':''):type(f.ret))+';').concat((result.batch_exports||[]).filter(f=>!logical.has(f.name)).map(batchDecl)).join('\n')+'\n');
 }
 export function writeMetadata(result,out,target){
   const hash=s=>createHash('sha256').update(s).digest('hex');

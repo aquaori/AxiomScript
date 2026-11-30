@@ -16,6 +16,7 @@ export function invoke(args,input){
 }
 export function compileIR(file,{entries,valueEntries,boundedMaps=false,narrowArrays=false,inferJS=false,projectRoot,projectConfig,...options}={}){return compileHIR(extractHIR(file,{entries,valueEntries,boundedMaps,narrowArrays,inferJS,projectRoot,projectConfig}),options);}
 export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',frameBudget=65536,plan,batch=false,joint=false,induction=true,zeroElision=true,remSpecialization='proven',scalarInline=false,semanticAudit=false}={}){
+  if(batch&&hir.value_abi?.some(f=>f.output))throw Error('aggregate output ABI does not support batch');
   const semantic=semanticAudit?analyzeSemanticHIR(hir):null;
   const optimized=scalarInline?inlineScalarHIR(hir):{hir,inlined:0};
   if(!['native','wasm'].includes(target)||!Number.isSafeInteger(budget)||budget<1||budget>4096)throw Error('invalid target or budget');
