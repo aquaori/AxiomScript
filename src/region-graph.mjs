@@ -480,7 +480,7 @@ function closedGenerationRing(f,a){
 // The induction rule uses JS binary64 round-to-nearest: 0,+1,...,2^53
 // are nonnegative exact integers; adding one at 2^53 leaves it unchanged.
 function deriveIntegerFacts(f,parameterFacts=new Map()){
- const defs=new Map(),inits=new Map(),assigns=new Map(),memo=new Map(),visiting=new Set();
+ const defs=new Map(),inits=new Map(),assigns=new Map(),memo=new Map(),visiting=new Set(),counterBounds=new Map();
  const M=2**53,unknownParams=new Set(f.params.map(p=>p.id));
  const add=(id,e)=>{if(!defs.has(id))defs.set(id,[]);defs.get(id).push(e);};
  const scan=x=>{if(!x||typeof x!=='object')return;
@@ -497,9 +497,24 @@ function deriveIntegerFacts(f,parameterFacts=new Map()){
   const d=defs.get(id),x=d[1];
   if(literal(init)===0&&!Object.is(literal(init),-0)&&d.length===2&&assigns.get(id)===1&&x?.op==='binary'&&x.operator==='+'&&x.left.op==='var'&&x.left.id===id&&literal(x.right)===1)counters.add(id);
  }
+ // Tighten a proven nonnegative unit induction counter only when its
+ // unique increment is under a canonical '< bound' loop, with no nested
+ // loop between that condition and increment. Bound is a literal or
+ // an immutable guarded integer parameter, not an observed assumption.
+ function loops(xs){for(const x of xs){if(x.op==='while'){
+   const c=x.cond,id=c?.left?.id,b=c?.right;
+   if(c?.op==='binary'&&c.operator==='<'&&c.left.op==='var'&&counters.has(id)){
+    const limit=b.op==='num'?literal(b):b.op==='var'&&unknownParams.has(b.id)&&!assigns.has(b.id)?parameterFacts.get(b.id)?.hi:null;
+    let direct=0;
+    function scan(xs){for(const z of xs){if(z.op==='assign'&&z.id===id)direct++;if(z.op==='if'){scan(z.yes);scan(z.no);}else if(z.op==='block')scan(z.body);}}
+    scan(x.body);if(Number.isSafeInteger(limit)&&direct===1)counterBounds.set(id,Math.max(0,limit));
+   }
+   loops(x.body);
+  }else if(x.op==='if'){loops(x.yes);loops(x.no);}else if(x.op==='block')loops(x.body);}}
+ loops(f.body);
  function binding(id){
   if(unknownParams.has(id))return assigns.has(id)?null:parameterFacts.get(id)??null;
-  if(counters.has(id))return positive(0,M);
+  if(counters.has(id))return positive(0,counterBounds.get(id)??M);
   if(visiting.has(id))return null;
   if(memo.has(id))return memo.get(id);
   visiting.add(id);const ds=defs.get(id);let out=null;
@@ -524,7 +539,7 @@ function deriveIntegerFacts(f,parameterFacts=new Map()){
   if(e.op==='conditional'){const l=fact(e.yes),r=fact(e.no);if(l&&r)return {lo:Math.min(l.lo,r.lo),hi:Math.max(l.hi,r.hi),positiveZero:l.positiveZero&&r.positiveZero};}
   return null;
  }
- return {fact,binding,counters:counters.size};
+ return {fact,binding,counters:counters.size,boundedCounters:counterBounds.size};
 }
 function planFor(a,mode,prune){
  if(!['auto','aos','soa'].includes(mode))fail('invalid layout');
@@ -741,7 +756,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
   }
   const guarded=guardedIntegers&&ranges.size>0;
   if(guarded&&feedback)fail('feedback and guards cannot combine');
-  functions.push({localGC:!!gc,feedbackRanges:[...ranges],profileCapacity:[...initialCapacity],guardedIntegers:!!guarded,generationRing:group?{capacities:group.regions.map(r=>({shape:r.id,capacity:r.capacity})),roots:group.roots}:null,ringStorage:rings.length?(stackRing?'stack':'heap'):null,integerCounters:integers?.counters??0,integerStorage:!!(integerStorage&&integers),ringCapacity:ring?.capacity??null,pinnedSlots:ring?.pinnedSlots??0,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size,provenanceMarks:a.provenance.size});
+  functions.push({localGC:!!gc,feedbackRanges:[...ranges],profileCapacity:[...initialCapacity],guardedIntegers:!!guarded,generationRing:group?{capacities:group.regions.map(r=>({shape:r.id,capacity:r.capacity})),roots:group.roots}:null,ringStorage:rings.length?(stackRing?'stack':'heap'):null,integerCounters:integers?.counters??0,boundedIntegerCounters:integers?.boundedCounters??0,integerStorage:!!(integerStorage&&integers),ringCapacity:ring?.capacity??null,pinnedSlots:ring?.pinnedSlots??0,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size,provenanceMarks:a.provenance.size});
   // Different functions may use different schemas; scope generated helpers
   // via deterministic function prefix, not user-controlled identifiers.
   const prefix='g'+functions.length+'_';
