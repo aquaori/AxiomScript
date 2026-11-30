@@ -47,8 +47,12 @@ for(const c of generate(m)){
    write(path.join(folder,'semantic-profile.json'),JSON.stringify(profile,null,2)+'\n');row.profile={events:profile.events.length,parameters:profile.functions[0].parameters,trainingDigest:profile.trainingDigest};
   }catch(e){row.errors.profile=String(e.message||e).slice(0,700);profile=null;}
   const candidates=[{label:'static',...baseline}];
+  // Diagnostic controls: same Graph backend, broad i32 guard without a
+  // profile versus the profile-selected narrow value envelope.
+  row.diagnostics={};
+  try{const r=compile(file,'graph',{integerStorage:true,guardedIntegers:true});row.diagnostics['graph-broad']=link(folder,'graph-broad','graph',r);}catch(e){row.errors['graph-broad']=String(e.message||e).slice(0,700);}
   for(const [label,backend,opts] of [['cir-inline','cir',{scalarInline:true}],['cir-joint-inline','cir',{joint:true,scalarInline:true}],...(profile?[['graph-profile','graph',{integerStorage:true,guardedIntegers:true,semanticProfile:profile}]]:[])]){
-   try{const result=compile(file,backend,opts),linked=link(folder,label,backend,result);candidates.push({label,backend,result,linked});}catch(e){row.errors[label]=String(e.message||e).slice(0,700);}
+   try{const result=compile(file,backend,opts),linked=link(folder,label,backend,result);candidates.push({label,backend,result,linked});if(label==='graph-profile')row.diagnostics['graph-profile']=linked;}catch(e){row.errors[label]=String(e.message||e).slice(0,700);}
   }
   // Train all candidates in rotated order on the same four inputs. A 5%
   // threshold prevents replacing the baseline for a tiny measured gain.
@@ -66,7 +70,7 @@ for(const c of generate(m)){
   try{row.groups.combined=link(folder,'combined',chosen.backend,chosen.result,true);}catch(e){row.errors.combined=String(e.message||e).slice(0,700);}
  }catch(e){row.errors.setup=String(e.message||e).slice(0,700);}
  // Preserve every row and every input even if a group is unsupported.
- const engines={v8,...Object.fromEntries(Object.entries(row.groups).map(([k,v])=>[k,v.engine]))};
+ const engines={v8,...Object.fromEntries(Object.entries(row.groups).map(([k,v])=>[k,v.engine])),...Object.fromEntries(Object.entries(row.diagnostics||{}).map(([k,v])=>[k,v.engine]))};
  for(const [distribution,inputs] of [['edge',m.edge],['id',m.inDistribution],['shift',m.shift]])for(const input of inputs){
   const t={distribution,input,stats:{},errors:{},comparisons:{}};row.tests.push(t);
   try{const oracle=launch(v8,input,0,1)[0].value;t.oracle=encode(oracle);
@@ -74,6 +78,7 @@ for(const c of generate(m)){
    const r=measure(engines,input,oracle);t.stats=r.stats;t.errors=r.errors;
    for(const k of m.groups)if(t.stats[k]&&t.stats.v8)t.comparisons[k]=compare(t.stats.v8,t.stats[k]);
    for(const k of ['llvm-pgo','semantic','combined'])if(t.stats[k]&&t.stats.static)t.comparisons['static->'+k]=compare(t.stats.static,t.stats[k]);
+   if(t.stats['graph-broad']&&t.stats['graph-profile'])t.comparisons['broad->profile']=compare(t.stats['graph-broad'],t.stats['graph-profile']);
   }catch(e){t.errors.setup=String(e.message||e).slice(0,700);}
  }
  write(path.join(folder,'row.json'),JSON.stringify(row,null,2)+'\n');
@@ -82,5 +87,6 @@ for(const c of generate(m)){
 const summary={};
 for(const d of ['id','shift']){const all=rows.flatMap(r=>r.tests.filter(t=>t.distribution===d));summary[d]={};for(const k of m.groups){const good=all.filter(t=>t.comparisons[k]),ratios=good.map(t=>t.comparisons[k].ratio),vs=good.map(t=>t.comparisons['static->'+k]?.ratio).filter(Number.isFinite);summary[d][k]={total:all.length,matched:good.length,wins:good.filter(t=>t.comparisons[k].outcome==='faster').length,geomeanVsV8:ratios.length?Math.exp(ratios.reduce((s,x)=>s+Math.log(x),0)/ratios.length):null,geomeanVsStatic:vs.length?Math.exp(vs.reduce((s,x)=>s+Math.log(x),0)/vs.length):null};}}
 assert.equal(rows.length,m.families.length*m.perFamily);
-const report={version:1,cpu:os.cpus()[0]?.model,node:process.version,manifest:m,summary,rows,limits:'Same-host comparisons; generated families only. Profile selection on training only. Host dynamic partition measured separately. Not a representative JS population.'};
-write(path.join(root,'report.json'),JSON.stringify(report,null,2)+'\n');console.log('G10_SUMMARY '+JSON.stringify({cpu:report.cpu,summary,selected:rows.map(r=>[r.id,r.selected]),setupFailures:rows.filter(r=>r.errors.setup).length}));
+const diagnostics={};for(const d of ['id','shift']){const a=rows.flatMap(r=>r.tests.filter(t=>t.distribution===d&&t.comparisons['broad->profile']));diagnostics[d]={matched:a.length,geomeanProfileVsBroad:a.length?Math.exp(a.reduce((s,t)=>s+Math.log(t.comparisons['broad->profile'].ratio),0)/a.length):null};}
+const report={version:1,diagnostics,cpu:os.cpus()[0]?.model,node:process.version,manifest:m,summary,rows,limits:'Same-host comparisons; generated families only. Profile selection on training only. Host dynamic partition measured separately. Not a representative JS population.'};
+write(path.join(root,'report.json'),JSON.stringify(report,null,2)+'\n');console.log('G10_SUMMARY '+JSON.stringify({cpu:report.cpu,summary,diagnostics,selected:rows.map(r=>[r.id,r.selected]),setupFailures:rows.filter(r=>r.errors.setup).length}));

@@ -22,14 +22,16 @@ export function buildHybridKernel(file,out,{entry='run',scalarInline=true,opt='3
  fs.writeFileSync(binary+'.hybrid.json',JSON.stringify({version:1,entry,params:f.params,return:f.ret,dependencies:result.hir.dependencies,scope:'explicit pure scalar native kernel; all other JS is host-executed'},null,2)+'\n');
  return binary;
 }
-export function bindHybridKernel(binary,fallback){
+export function bindHybridKernel(binary,fallback,{trainingProfile,minNativeFraction=.8}={}){
  if(typeof fallback!=='function')throw Error('explicit original JS fallback required');
  const meta=JSON.parse(fs.readFileSync(binary+'.hybrid.json','utf8')),native=require(path.resolve(binary))[meta.entry];
- const stats={native:0,host:0,types:{}};
+ if(!Number.isFinite(minNativeFraction)||minNativeFraction<0||minNativeFraction>1)throw Error('invalid native fraction');
+ const enabled=!trainingProfile||Number.isSafeInteger(trainingProfile.native)&&Number.isSafeInteger(trainingProfile.host)&&trainingProfile.native>=0&&trainingProfile.host>=0&&trainingProfile.native+trainingProfile.host>0&&trainingProfile.native/(trainingProfile.native+trainingProfile.host)>=minNativeFraction;
+ const stats={native:0,host:0,types:{},enabled};
  const fn=function(...args){
   const valid=args.length===meta.params.length&&args.every((v,i)=>typeof v===(meta.params[i]==='num'?'number':'boolean'));
   const key=args.map(x=>typeof x).join(',');if(Object.keys(stats.types).length<64||Object.hasOwn(stats.types,key))stats.types[key]=(stats.types[key]||0)+1;
-  if(valid){stats.native++;return native(...args);}
+  if(enabled&&valid){stats.native++;return native(...args);}
   stats.host++;return Reflect.apply(fallback,this,args);
  };
  return {fn,stats,meta};

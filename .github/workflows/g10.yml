@@ -35,6 +35,8 @@ jobs:
           node tests/local-gc.mjs
       - name: Local graph collector memory and wall time ablation
         run: node benchmarks/g10/gc.mjs
+      - name: Dynamic JS host partition and native kernel study
+        run: node benchmarks/g10/hybrid.mjs
       - name: Same-host four-way feedback study
         run: node benchmarks/g10/run.mjs
       - uses: actions/upload-artifact@v4
@@ -44,6 +46,7 @@ jobs:
           path: |
             build/g10/report.json
             build/g10/gc/report.json
+            build/g10/hybrid/report.json
             build/g10/**/row.json
             build/g10/**/source.ts
             build/g10/**/semantic-profile.json
