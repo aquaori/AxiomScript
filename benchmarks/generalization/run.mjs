@@ -43,6 +43,12 @@ for(const s of manifest.sources){
   const response=await fetch(url,{signal:AbortSignal.timeout(20000)});if(!response.ok)throw Error('HTTP '+response.status);
   const data=Buffer.from(await response.arrayBuffer());const hash=createHash('sha1').update('blob '+data.length+'\0').update(data).digest('hex');assert.equal(hash,s.blob,'source hash mismatch');
   const file=write('source/'+s.id+'/'+path.basename(s.path),data);row.sourceVerified=true;
+  if(s.id==='turf-helpers'){
+   const dependency=await fetch('https://raw.githubusercontent.com/Turfjs/turf/v7.2.0/packages/turf-helpers/lib/geojson.ts',{signal:AbortSignal.timeout(20000)});
+   if(!dependency.ok)throw Error('dependency HTTP '+dependency.status);
+   const bytes=Buffer.from(await dependency.arrayBuffer());assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),'b5f01ca73297a19b1904a420c8057b3496bcbd49');
+   write('source/'+s.id+'/lib/geojson.ts',bytes);row.dependencyVerified=true;
+  }
   if(row.group==='external-ts')row.diagnostics=check(file).slice(0,12);
   row.attempts.push({entry:'whole-module',results:['cir','graph'].map(b=>attempt(file,null,b))});
   let mod=null;
