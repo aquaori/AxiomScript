@@ -888,9 +888,10 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   const pLength=n=>!!activePersistent&&ts.isPropertyAccessExpression(n)&&!n.questionDotToken&&n.name.text==='length'&&pVector(n.expression);
   function pCall(n){return activePersistent&&ts.isCallExpression(n)&&!n.questionDotToken&&!n.typeArguments&&ts.isPropertyAccessExpression(n.expression)&&!n.expression.questionDotToken&&pVector(n.expression.expression)?n.expression.name.text:null;}
   const pHeader=()=>variable(activePersistent.header),pData=()=>variable(activePersistent.data);
-  const pCount=()=>({op:'get_index',object:pHeader(),index:activePersistent.spec.countOffset});
+  const pHeaderRead=i=>({op:'record_load',buffer:pHeader(),index:num(i),stride:1,field:0});
+  const pCount=()=>pHeaderRead(activePersistent.spec.countOffset);
   const pCapacity=()=>arith('/',{op:'get',object:pData(),field:'length'},num(activePersistent.spec.vector.width));
-  const pCountSet=(n,value)=>node(n,{op:'set_index',object:pHeader(),index:activePersistent.spec.countOffset,value});
+  const pCountSet=(n,value)=>node(n,{op:'set_dynamic_index',object:pHeader(),index:num(activePersistent.spec.countOffset),value});
   const pAsNumber=v=>({op:'conditional',cond:v,yes:num(1),no:num(0)});
   const pRowIndex=i=>({op:'conditional',cond:arith('&&',arith('>=',structuredClone(i),num(0)),arith('<',structuredClone(i),pCount())),yes:structuredClone(i),no:num(-1)});
   const pRead=(i,k)=>({op:'record_load',buffer:pData(),index:pRowIndex(i),stride:activePersistent.spec.vector.width,field:k});
@@ -953,7 +954,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     if(!activePersistent)return null;
     if(ts.isBinaryExpression(n)&&n.operatorToken.kind===ts.SyntaxKind.EqualsToken){
       const f=pField(n.left);
-      if(f){const v=expr(n.right);return node(n,{op:'set_index',object:pHeader(),index:f.offset,value:f.kind==='bool'?pAsNumber(v):v});}
+      if(f){const v=expr(n.right);return node(n,{op:'set_dynamic_index',object:pHeader(),index:num(f.offset),value:f.kind==='bool'?pAsNumber(v):v});}
       if(pLength(n.left)){
         if(!ts.isNumericLiteral(n.right)||Number(n.right.text)!==0)fail(n,'persistent length assignment only supports clear to zero');
         return pCountSet(n,num(0));
@@ -1014,11 +1015,11 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     return [bad(arith('!==',{op:'get',object:pHeader(),field:'length'},num(p.spec.headerLength))),
       bad(arith('!==',arith('%',size,w),num(0))),
       bad({op:'unary',operator:'!',value:arith('&&',arith('>=',count,num(0)),arith('&&',arith('===',count,{op:'unary',operator:'trunc',value:count}),arith('<=',arith('+',count,num(p.appendBound)),pCapacity())))}),
-      ...p.spec.fields.filter(f=>f.kind==='bool').map(f=>{const v={op:'get_index',object:pHeader(),index:f.offset};return bad(arith('&&',arith('!==',v,num(0)),arith('!==',v,num(1))));})];
+      ...p.spec.fields.filter(f=>f.kind==='bool').map(f=>{const v=pHeaderRead(f.offset);return bad(arith('&&',arith('!==',v,num(0)),arith('!==',v,num(1))));})];
   }
   function expr(n){
     if(ts.isParenthesizedExpression(n))return expr(n.expression);
-    if(activePersistent){if(pLength(n))return pCount();const f=pField(n);if(f){const v={op:'get_index',object:pHeader(),index:f.offset};return f.kind==='bool'?arith('!==',v,num(0)):v;}if(pThis(n)||n.kind===ts.SyntaxKind.ThisKeyword)fail(n,'persistent state identity cannot escape');}
+    if(activePersistent){if(pLength(n))return pCount();const f=pField(n);if(f){const v=pHeaderRead(f.offset);return f.kind==='bool'?arith('!==',v,num(0)):v;}if(pThis(n)||n.kind===ts.SyntaxKind.ThisKeyword)fail(n,'persistent state identity cannot escape');}
     if((ts.isPrefixUnaryExpression(n)||ts.isBinaryExpression(n))&&nullTest(n))return condition(n);
     if(ts.isNumericLiteral(n))return num(Number(n.text.replaceAll('_','')));
     if(n.kind===ts.SyntaxKind.TrueKeyword||n.kind===ts.SyntaxKind.FalseKeyword)return {op:'bool',value:n.kind===ts.SyntaxKind.TrueKeyword};
