@@ -4,6 +4,7 @@
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';
 import {createHash} from 'node:crypto';import {createRequire} from 'node:module';import {pathToFileURL} from 'node:url';import {spawnSync} from 'node:child_process';import {performance} from 'node:perf_hooks';
 import {ts} from './compiler.mjs';import {compileIR} from './axs.mjs';import {compileRegionGraph} from './region-graph.mjs';import {linkAddon,wrapper} from './addon.mjs';
+import {collectFeedback} from './feedback.mjs';
 import {levelConfig,choosePartition,median} from './partition-cost.mjs';
 const require=createRequire(import.meta.url),sha=x=>createHash('sha256').update(x).digest('hex');
 const transpile=(s,file)=>{const r=ts.transpileModule(s,{fileName:file,reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}});if(r.diagnostics?.some(x=>x.category===ts.DiagnosticCategory.Error))throw Error('residual source syntax error');return r.outputText;};
@@ -102,8 +103,10 @@ export async function partitionBuild(file,out,{level='O2',profilePath,training,f
   const decision={name:r.name,sourceBytes:r.n.getWidth(sf),status:'host',reason:r.reason,candidates:[],calls:profile?.functions?.[r.name]?.calls??null};decisions.push(decision);
   if(r.reason||!cfg.partition){decision.reason=r.reason||'O0 host-only';continue;}
   const work=path.join(dir,'kernel-'+idx+'.ts');fs.writeFileSync(work,r.source);
-  const variants=[['cir','cir',{}],...(cfg.search?[['cir-joint','cir',{joint:true,scalarInline:true}],['graph-int','graph',{integerStorage:true,guardedIntegers:true}],['graph','graph',{}],['graph-gc','graph',{localGC:true}]]:[['graph','graph',{}]])];
-  const p=profile?.functions?.[r.name];let ref=null;
+  const pf=profile?.functions?.[r.name];let semantic=null;
+  if(cfg.search&&pf?.samples?.length>=4&&r.ret==='num'&&r.params.every(x=>x.kind==='num'))try{semantic=collectFeedback(work,{entry:r.name,training:pf.samples.slice(0,16).map(xs=>xs.map(Number))});}catch(e){decision.profileReason=String(e.message||e).slice(0,400);}
+  const variants=[['cir','cir',{}],...(cfg.search?[['cir-joint','cir',{joint:true,scalarInline:true}],['graph-int','graph',{integerStorage:true,guardedIntegers:true}],...(semantic?[['graph-profile','graph',{integerStorage:true,guardedIntegers:true,semanticProfile:semantic}]]:[]),['graph','graph',{}],['graph-gc','graph',{localGC:true}]]:[['graph','graph',{}]])];
+  const p=pf;let ref=null;
   if(p?.samples?.length){try{ref=(await import('data:text/javascript;base64,'+Buffer.from(transpile(r.source,work)).toString('base64')))[r.name];}catch{}}
   const built=[];
   for(const [label,backend,opts] of variants){
@@ -115,19 +118,24 @@ export async function partitionBuild(file,out,{level='O2',profilePath,training,f
     const native=require(bin),fn=native[r.name];if(typeof fn!=='function')throw Error('native export missing');
     c.available=true;c.bytes=fs.statSync(bin).size;c.batch=typeof native[r.name+'_batch']==='function';
     if(ref&&p.samples.length){c.training=[];for(const sample of p.samples.slice(0,16)){const args=sample.map((x,i)=>decode(x,r.params[i].kind));const expected=ref(...args),h=timed(ref,args,expected),n=timed(fn,args,expected);c.training.push({hostNs:h.ns,nativeNs:n.ns,correct:h.correct&&n.correct});}}
+    if(c.batch&&ref&&r.params.length===1&&r.params[0].kind==='num'&&r.ret==='num'&&p?.samples?.length){
+     c.batchTraining=[];const bulk=native[r.name+'_batch'];for(const n of [256,1024,4096]){const input=Float64Array.from({length:n},(_,i)=>Number(p.samples[i%p.samples.length][0])),out=new Float64Array(n),expected=Float64Array.from(input,x=>ref(x));
+      const host=()=>{for(let i=0;i<n;i++)out[i]=ref(input[i]);};const nat=()=>bulk(input,out);let ok=true;for(const fn of [host,nat]){fn();if(!out.every((v,i)=>Object.is(v,expected[i])))ok=false;}const t=fn=>{for(let i=0;i<8;i++)fn();const t=performance.now();for(let i=0;i<32;i++)fn();return (performance.now()-t)*1e6/32;};c.batchTraining.push({rows:n,hostNs:t(host),nativeNs:t(nat),correct:ok});}
+    }
     built.push({c,bin});
    }catch(e){c.reason=String(e.message||e).slice(0,600);}
    if(!cfg.search&&c.available)break;
   }
   // O2 with no CIR candidate can still use Graph's generic backend.
   const choice=force&&built.length?{selected:built[0].c.label,reason:'explicit forced ablation'}:choosePartition(decision.candidates,profile?p||{calls:0,eligible:0}:null,cfg,{loops:r.loops,nodes:r.nodes});
-  Object.assign(decision,choice);const selected=built.find(x=>x.c.label===choice.selected);
+  Object.assign(decision,choice);let selected=built.find(x=>x.c.label===choice.selected),batchOnly=false;
+  if(!selected&&cfg.batch){const options=built.filter(x=>x.c.batch&&rows.some(y=>matchBatch(y,new Map([[r.name,{...r,batch:true}]]),sf)));const ok=options.filter(x=>!profile||x.c.batchTraining?.length&&x.c.batchTraining.every(t=>t.correct&&t.hostNs/t.nativeNs>=1.1));if(ok.length){selected=ok[0];batchOnly=true;decision.selected=selected.c.label;decision.reason=profile?'verified batch training gain':'static canonical batch loop (unmeasured)';}}
   if(!selected){decision.reason=choice.reason;continue;}
-  decision.status='native';decision.backend=selected.c.backend;decision.batch=selected.c.batch;
+  decision.status=batchOnly?'batch-only':'native';decision.backend=selected.c.backend;decision.batch=selected.c.batch;
   const id=prefix+'k'+idx,orig=prefix+'orig'+idx;
   imports.push('const '+id+'='+prefix+'require('+JSON.stringify('./native/'+path.basename(selected.bin))+');const '+orig+'='+r.name+';');
   const valid=r.params.map(p=>'typeof '+p.name+'==='+JSON.stringify(typeName(p.kind))).join('&&')||'true';
-  edits.push({at:r.n.body.getStart(sf)+1,code:'if(new.target===undefined&&arguments.length==='+r.params.length+'&&'+valid+'){try{const '+prefix+'v='+id+'['+JSON.stringify(r.name)+']('+r.params.map(p=>p.name).join(',')+');'+prefix+'stats.native++;return '+prefix+'v;}catch{} }'+prefix+'stats.host++;'});
+  if(!batchOnly)edits.push({at:r.n.body.getStart(sf)+1,code:'if(new.target===undefined&&arguments.length==='+r.params.length+'&&'+valid+'){try{const '+prefix+'v='+id+'['+JSON.stringify(r.name)+']('+r.params.map(p=>p.name).join(',')+');'+prefix+'stats.native++;return '+prefix+'v;}catch{} }'+prefix+'stats.host++;'});
   chosen.set(r.name,{...r,id,orig,batch:selected.c.batch});
  }
  // One safe loop-fusion pattern; preserve source loop exactly as fallback.
@@ -138,8 +146,9 @@ export async function partitionBuild(file,out,{level='O2',profilePath,training,f
  }
  const pre=!chosen.size?'const '+prefix+'stats={native:0,host:0,batchCalls:0,batchRows:0};\n':'import {createRequire as '+prefix+'makeRequire} from "node:module";import {types as '+prefix+'types} from "node:util";const '+prefix+'require='+prefix+'makeRequire(import.meta.url);const '+prefix+'stats={native:0,host:0,batchCalls:0,batchRows:0};\n'+
  'const '+prefix+'proto=Float64Array.prototype,'+prefix+'base=Object.getPrototypeOf('+prefix+'proto),'+prefix+'length=Object.getOwnPropertyDescriptor('+prefix+'base,"length").get;function '+prefix+'safe(x){return '+prefix+'types.isFloat64Array(x)&&Object.getPrototypeOf(x)==='+prefix+'proto&&!Object.hasOwn(x,"length")&&!Object.hasOwn(x,"buffer")&&!Object.hasOwn('+prefix+'proto,"length")&&Object.getOwnPropertyDescriptor('+prefix+'base,"length")?.get==='+prefix+'length&&'+prefix+'types.isArrayBuffer(x.buffer)&&!x.buffer.resizable;}\n'+imports.join('\n')+'\n';
+ const selectedFiles=new Set(imports.flatMap(s=>[...s.matchAll(/\.\/native\/([^"']+\.node)/g)].map(m=>m[1])));for(const f of fs.readdirSync(dir))if(f.endsWith('.node')&&!selectedFiles.has(f))fs.rmSync(path.join(dir,f),{force:true});
  const entry=path.join(out,'app.mjs');fs.writeFileSync(entry,pre+transpile(insert(source,edits),file)+'\nexport { '+prefix+'stats as __axs_stats };\n');
  if(profile)fs.writeFileSync(path.join(out,'profile.json'),JSON.stringify(profile,null,2)+'\n');
- const report={version:1,sourceDigest:digest,level,buildMs:performance.now()-start,functions:rows.length,nativeFunctions:chosen.size,fusedLoops:fused,decisions,scope:'single ESM module; closed scalar ABI functions; original residual source; no automatic cross-module or escaping-reference ABI; no source reflection or intrinsic mutation equivalence claim'};
+ const report={version:1,sourceDigest:digest,level,buildMs:performance.now()-start,functions:rows.length,nativeFunctions:decisions.filter(d=>d.status==='native').length,batchOnlyFunctions:decisions.filter(d=>d.status==='batch-only').length,fusedLoops:fused,decisions,scope:'single ESM module; closed scalar ABI functions; original residual source; no automatic cross-module or escaping-reference ABI; no source reflection or intrinsic mutation equivalence claim'};
  fs.writeFileSync(path.join(out,'partition.json'),JSON.stringify(report,null,2)+'\n');return {entry,report};
 }
