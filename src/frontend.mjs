@@ -29,7 +29,8 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   if(!sf)throw Error('AXS frontend: file not found');
   const checker=program.getTypeChecker();
   const diagnostics=ts.getPreEmitDiagnostics(program);
-  if(diagnostics.length)throw Error(ts.formatDiagnosticsWithColorAndContext(diagnostics,{getCanonicalFileName:f=>f,getCurrentDirectory:()=>process.cwd(),getNewLine:()=>'\n'}));
+  const diagnosticFailure=ds=>{if(ds.length)throw Error(ts.formatDiagnosticsWithColorAndContext(ds,{getCanonicalFileName:f=>f,getCurrentDirectory:()=>process.cwd(),getNewLine:()=>'\n'}));};
+  if(!inferJS||!entries)diagnosticFailure(diagnostics);
   const span=n=>{const src=n.getSourceFile();const p=src.getLineAndCharacterOfPosition(n.getStart(src));return path.relative(process.cwd(),src.fileName)+':'+(p.line+1)+':'+(p.character+1);};
   const fail=(n,msg)=>{throw Error('AXS100 '+span(n)+': '+msg);};
   const syms=new Map(), funcs=new Map();let next=0;
@@ -60,7 +61,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   const scalarParam=p=>paramKind(p)!==null;
   const modules=[],seen=new Set(),imports=[],rows=[],constants=new Map(),valueFns=new Set(),valueAbi=[];
   const classes=new Map(),methods=new Map(),stringKeys=new Map();let thisId=null;
-  let recordBindings=new Map(),recordArrays=new Map(),recordViews=new Map(),closures=new Map(),maps=new Map(),narrow=new Map(),views=new Map(),unions=new Map(),vectors=new Map(),vectorCallbacks=[];
+  let recordBindings=new Map(),recordArrays=new Map(),recordViews=new Map(),closures=new Map(),maps=new Map(),narrow=new Map(),views=new Map(),unions=new Map(),vectors=new Map(),vectorCallbacks=[],hoistedVars=new Map();
   function visit(src){
     if(seen.has(src))return;seen.add(src);modules.push(src);
     const dependency=(n,spec)=>{
@@ -181,6 +182,16 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     const byName=new Map(rows.map(row=>[row.functionName,row]));
     for(const name of entries)if(!byName.get(name)?.exported)throw Error('unknown selected entry '+name);
     const reachable=new Set(),todo=[...entries];
+    // Every function identity referenced in selected bodies is reachable,
+    // even when its use is unsupported by the later lowering. Class bodies
+    // are emitted independently, so their dependencies are also roots.
+    function visitReferences(n){
+      if(ts.isIdentifier(n)){
+        const target=funcs.get(resolve(n));if(target&&!reachable.has(target))todo.push(target);
+      }
+      ts.forEachChild(n,visitReferences);
+    }
+    if(inferJS)for(const source of modules)for(const n of source.statements)if(ts.isClassDeclaration(n)||ts.isTypeAliasDeclaration(n)||ts.isInterfaceDeclaration(n))visitReferences(n);
     while(todo.length){
       const name=todo.pop();if(reachable.has(name))continue;reachable.add(name);
       const row=byName.get(name);if(!row)throw Error('invalid call graph');
@@ -190,9 +201,25 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         }
         ts.forEachChild(n,visitCalls);
       }
-      visitCalls(row.n.body);
+      if(inferJS)visitReferences(row.n);else visitCalls(row.n.body);
     }
     activeRows=rows.filter(row=>reachable.has(row.functionName));
+  }
+  // Scope only noImplicitAny-family diagnostics to the closed executable
+  // slice. Do not waive type mismatches, syntax errors, module errors,
+  // top-level initialization, or any diagnostic in a selected function.
+  // The complete module graph and all top-level statements were audited
+  // above; omitted function bodies produce no executable HIR.
+  let excludedImplicitAny=0;
+  if(inferJS&&entries){
+    const selected=new Set(activeRows),dead=rows.filter(row=>!selected.has(row)&&row.source!==entry&&/\.(?:js|mjs|cjs)$/.test(row.source.fileName));
+    const codes=new Set([7005,7006,7008,7010,7015,7022,7023,7024,7031,7034,7053]);
+    const remaining=diagnostics.filter(d=>{
+      if(!codes.has(d.code)||!d.file||d.start===undefined)return true;
+      if(!dead.some(row=>row.source===d.file&&d.start>=row.n.getStart(row.source)&&d.start+(d.length??0)<=row.n.end))return true;
+      excludedImplicitAny++;return false;
+    });
+    diagnosticFailure(remaining);
   }
   function returnKind(n){
     if(n.type)return primitive(n.type)?kind(n.type):null;
@@ -706,8 +733,30 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     fail(n,'unsupported expression '+ts.SyntaxKind[n.kind]);
   }
   const node=(n,v)=>({span:span(n),...v});
+  function prepareVar(owner){
+    const out=new Map();if(!graphNumeric||!inferJS||!owner.body)return out;
+    const params=new Set(owner.parameters.filter(p=>ts.isIdentifier(p.name)).map(p=>resolve(p.name)));
+    function scan(n){
+      if(n!==owner&&ts.isFunctionLike(n))return;
+      if(ts.isVariableDeclarationList(n)&&!(n.flags&(ts.NodeFlags.Let|ts.NodeFlags.Const)))for(const d of n.declarations){
+        if(!ts.isIdentifier(d.name))fail(d,'var destructuring unsupported');
+        const sym=resolve(d.name);if(!sym)fail(d,'unresolved var');
+        if(!params.has(sym)&&!out.has(sym))out.set(sym,{id:id(d.name),decl:d});
+      }
+      ts.forEachChild(n,scan);
+    }
+    scan(owner.body);return out;
+  }
   function declarations(n){
-    if(!(n.flags&(ts.NodeFlags.Let|ts.NodeFlags.Const)))fail(n,'var is unsupported');
+    if(!(n.flags&(ts.NodeFlags.Let|ts.NodeFlags.Const))){
+      if(!graphNumeric||!inferJS)fail(n,'var is unsupported');
+      // Function-scope storage was declared once at entry. A var
+      // declaration without initializer preserves its existing value.
+      return n.declarations.flatMap(d=>{
+        if(!ts.isIdentifier(d.name))fail(d,'var identifier required');
+        return d.initializer?[node(d,{op:'assign',id:id(d.name),value:expr(d.initializer)})]:[];
+      });
+    }
     return n.declarations.flatMap(d=>{
       if(!ts.isIdentifier(d.name))fail(d,'local identifier required');
       if(!d.initializer){
@@ -733,6 +782,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     });
   }
   function effect(n){
+    if(graphNumeric&&inferJS&&ts.isBinaryExpression(n)&&n.operatorToken.kind===ts.SyntaxKind.CommaToken)return node(n,{op:'block',body:[effect(n.left),effect(n.right)]});
     if(optionalRecords&&ts.isDeleteExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&!n.expression.questionDotToken&&optionalField(checker.getTypeAtLocation(n.expression.expression),n.expression.name.text))return node(n,{op:'delete_optional',object:expr(n.expression.expression),field:n.expression.name.text});
     const view=viewCall(n);if(view){if(view.write)return writeView(n,view);return node(n,{op:'eval',value:readView(view)});}
     const vec=vectorCall(n);if(vec){
@@ -814,7 +864,14 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       return [node(n,{op:'return',value:expr(n.expression)})];
     }
     if(ts.isIfStatement(n))return [node(n,{op:'if',cond:expr(n.expression),yes:stmts(n.thenStatement,loop),no:n.elseStatement?stmts(n.elseStatement,loop):[]})];
-    if(ts.isWhileStatement(n))return [node(n,{op:'while',cond:expr(n.expression),body:stmts(n.statement,{increment:null})}),...afterLoop(n,loop)];
+    if(ts.isWhileStatement(n)){
+      const c=n.expression;
+      if(graphNumeric&&inferJS&&ts.isBinaryExpression(c)&&['<','>','<=','>=','===','!=='].includes(c.operatorToken.getText(sf))&&ts.isPrefixUnaryExpression(c.left)&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(c.left.operator)&&ts.isIdentifier(c.left.operand)){
+        const condition=arith(c.operatorToken.getText(sf),expr(c.left.operand),expr(c.right));
+        return [node(n,{op:'while',cond:{op:'bool',value:true},body:[effect(c.left),node(c,{op:'if',cond:{op:'unary',operator:'!',value:condition},yes:[node(c,{op:'break'})],no:[]}),...stmts(n.statement,{increment:null})]}),...afterLoop(n,loop)];
+      }
+      return [node(n,{op:'while',cond:expr(n.expression),body:stmts(n.statement,{increment:null})}),...afterLoop(n,loop)];
+    }
     if(ts.isForOfStatement(n)){
       const vec=ts.isIdentifier(n.expression)?vectors.get(resolve(n.expression)):null,init=n.initializer;
       if(!vec||n.awaitModifier||!ts.isVariableDeclarationList(init)||init.declarations.length!==1||!(init.flags&(ts.NodeFlags.Const|ts.NodeFlags.Let)))fail(n,'for-of requires local dense numeric vector and let/const binding');
@@ -834,10 +891,10 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     fail(n,'unsupported statement '+ts.SyntaxKind[n.kind]);
   }
   const functions=[],inline_functions=[];
-  const body=n=>ts.isBlock(n.body)?stmts(n.body):[node(n.body,{op:'return',value:expr(n.body)})];
+  const body=n=>ts.isBlock(n.body)?[...[...hoistedVars.values()].map(v=>node(v.decl,{op:'declare',id:v.id})),...stmts(n.body)]:[node(n.body,{op:'return',value:expr(n.body)})];
   for(const {n,source,functionName,exported,valueABI} of activeRows){
     sf=source;recordBindings=new Map();recordArrays=new Map();recordViews=new Map();closures=new Map();
-    maps=prepareMaps(n);narrow=prepareNarrow(n);views=prepareViews(n);unions=prepareUnions(n);vectors=prepareVectors(n);const local=prepareClosures(n);closures=local.local;
+    hoistedVars=prepareVar(n);maps=prepareMaps(n);narrow=prepareNarrow(n);views=prepareViews(n);unions=prepareUnions(n);vectors=prepareVectors(n);const local=prepareClosures(n);closures=local.local;
     if(local.rows.length&&(valueABI||n.parameters.some(p=>!scalarParam(p)||bufferType(paramType(p)))))fail(n,'local closures currently require a scalar enclosing ABI');
     for(const row of local.rows){
       functions.push({name:row.name,exported:false,params:[...row.arrow.parameters.map(p=>({id:id(p.name),kind:paramKind(p)})),...row.captures],ret:row.ret,body:[node(row.expression,{op:'return',value:expr(row.expression)})]});
@@ -890,7 +947,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     sf=c.source;
     inline_functions.push({name:c.name+'_new',params:(c.ctor?.parameters??[]).map(p=>id(p.name)),body:[{span:span(c.ctor??c.symbol.valueDeclaration),op:'return',value:{op:'object',fields:c.fields.map(f=>({name:f.name,value:structuredClone(f.value)}))}}]});
     for(const m of c.methods){
-      thisId=m.receiver;activeClass=c;recordBindings=new Map();recordArrays=new Map();recordViews=new Map();maps=new Map();closures=new Map();narrow=new Map();views=new Map();unions=new Map();vectors=new Map();
+      thisId=m.receiver;activeClass=c;recordBindings=new Map();recordArrays=new Map();recordViews=new Map();maps=new Map();closures=new Map();narrow=new Map();views=new Map();unions=new Map();vectors=new Map();hoistedVars=prepareVar(m.n);
       // No closure captures of this; no early/void returns; method calls
       // are restricted to exact receivers. A void body gets an unobservable
       // scalar result only for a statement call.
@@ -904,5 +961,5 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   }
   functions.push(...vectorCallbacks);
   const sources=modules.map(src=>({path:path.relative(process.cwd(),src.fileName),sha256:createHash('sha256').update(inferredJS?.originals.get(host.getCanonicalFileName(src.fileName))??src.text).digest('hex')}));
-  return {version:1,functions,inline_functions,...(optionalRecords?{features:{optionalRecords:true}}:{}),dependencies:{sources,imports,selected:entries||null,valueEntries,...(inferredJS?{jsInference:{rounds:inferredJS.rounds,annotations:inferredJS.annotations.map(a=>({...a,file:path.relative(process.cwd(),a.file)}))}}:{})},value_abi:valueAbi};
+  return {version:1,functions,inline_functions,...(optionalRecords?{features:{optionalRecords:true}}:{}),dependencies:{sources,imports,selected:entries||null,valueEntries,...(inferredJS?{jsInference:{rounds:inferredJS.rounds,excludedImplicitAny,annotations:inferredJS.annotations.map(a=>({...a,file:path.relative(process.cwd(),a.file)}))}}:{})},value_abi:valueAbi};
 }
