@@ -26,6 +26,15 @@ jobs:
           if [ -f "$RUNNER_TEMP/axs-comparators/node_modules/assemblyscript/bin/asc.js" ]; then
             echo "AXS_ASC=$RUNNER_TEMP/axs-comparators/node_modules/assemblyscript/bin/asc.js" >> "$GITHUB_ENV"
           fi
+      - name: Install scriptc with Node 24 (leave benchmark Node 22 unchanged)
+        run: |
+          npm install --prefix "$RUNNER_TEMP/axs-comparators" --no-audit --no-fund node@24
+          export PATH="$RUNNER_TEMP/axs-comparators/node_modules/.bin:$PATH"
+          node --version
+          npm install --prefix "$RUNNER_TEMP/axs-comparators" --no-audit --no-fund scriptc
+          scriptc --version
+          # Remove the Node 24 shim from comparator PATH; use setup-node Node 22 for V8.
+          rm "$RUNNER_TEMP/axs-comparators/node_modules/.bin/node"
       - name: Independent process performance and allocation ablation
         run: node benchmarks/feasibility/run.mjs
       - name: Controlled owned-array lowering ablation
