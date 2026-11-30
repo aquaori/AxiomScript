@@ -4,7 +4,7 @@ Bounded research compiler. No claim of complete TypeScript compatibility or end-
 
 ## Acceptance
 
-- [CI 46326015440](https://github.com/aquaori/AxiomScript/actions/runs/46326015440), commit b9d398a: Linux native/WASM, Windows and Lean all passed.
+- [CI 46326184172](https://github.com/aquaori/AxiomScript/actions/runs/46326184172), commit bd85571: Linux native/WASM, Windows and Lean all passed.
 - Dynamic finite heap-edge domains: 36 differential cases.
 - Runtime-owned Float64Array: 40 differential cases; explicit native allocation/free and bounded WASM capacity.
 - Transitive effects and structured reference helpers: 10 differential cases.
@@ -13,7 +13,7 @@ Bounded research compiler. No claim of complete TypeScript compatibility or end-
 - Nested break/continue: 16 differential cases with release accounting.
 - PAC contextual query index, hotness-aware JRRS budget selection and bounded Agent verifier feedback covered by full regression.
 - New formal may-edge and tag-dispatch lemmas passed Lean.
-- Scalar early return through nested loops: committed as bd85571; check CI 46326184172 before marking accepted.
+- Scalar early return through nested loops: 10 differential cases, full CI passed.
 
 ## Remaining research gates
 
@@ -32,4 +32,4 @@ Bounded research compiler. No claim of complete TypeScript compatibility or end-
 
 Finite reference domains are overapproximations; runtime tags retain identity. The cut checker verifies conservative graph safety, not correctness of source-to-tag lowering. Objects escaping a loop with newly allocated identity are rejected except for identity-erased scalar records. The owned Float64Array implementation supports lengths after truncation from 0 to 4096 (NaN maps to zero); unsupported lengths trap in generated code, including native process termination, rather than reproducing JavaScript RangeError handling. This is an experimental bounded contract, not a general-purpose addon API. WASM reserves 32768 logical bytes per owned site; the reported frame budget does not include all stack overhead. Native raw callers must obey allocation extent contracts. Host buffers cannot escape. No general GC is emitted.
 
-The frontend, lowering, verifier, symbolic audit, memory planner/checker, backend, linker and host interface remain trusted. Lean theorems establish abstract obligations and are not an end-to-end refinement proof. Completion percentages are subjective and not acceptance tests. P0/P1 remain incomplete.
+The frontend, lowering, verifier, symbolic audit, memory planner/checker, backend, linker and host interface remain trusted. Lean theorems establish abstract obligations and are not an end-to-end refinement proof. Completion percentages are subjective and not acceptance tests. P0/P1 remain incomplete. See [DEVLOG.md](DEVLOG.md) for cross-session history and acceptance checkpoints.
