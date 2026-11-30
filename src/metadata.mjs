@@ -51,14 +51,14 @@ function writeValueFacade(result,out,valueABI){
     "  return values;",
     "}"
   ];
-  source.push("function invoke(spec,args){const values=flatten(spec,args);if(!spec.output)return raw[spec.name](...values);const o=spec.output,b=new Float64Array(o.fields.length);const ok=raw[spec.name](...values,b);if(!ok){if(o.nullable)return null;throw new Error('AXS aggregate output failed');}const xs=o.fields.map((f,i)=>f.kind==='bool'?b[i]!==0:b[i]);return o.kind==='tuple'?xs:Object.fromEntries(o.fields.map((f,i)=>[f.name,xs[i]]));}");
+  source.push("function invoke(spec,args){const values=flatten(spec,args);if(!spec.output)return raw[spec.name](...values);const o=spec.output;if(o.kind==='numeric_array'){let b=new Float64Array(128),n=raw[spec.name](...values,b);if(!Number.isSafeInteger(n)||n<0||n>o.maxElements)throw new RangeError('AXS result array capacity');if(n>b.length){b=new Float64Array(n);if(raw[spec.name](...values,b)!==n)throw new Error('AXS result replay length mismatch');}return Array.from(b.subarray(0,n));}const b=new Float64Array(o.fields.length);const ok=raw[spec.name](...values,b);if(!ok){if(o.nullable)return null;throw new Error('AXS aggregate output failed');}const xs=o.fields.map((f,i)=>f.kind==='bool'?b[i]!==0:b[i]);return o.kind==='tuple'?xs:Object.fromEntries(o.fields.map((f,i)=>[f.name,xs[i]]));}");
   specs.forEach((f,i)=>source.push("const fn"+i+"=(...args)=>invoke(specs["+i+"],args);","export {fn"+i+" as "+f.name+"};"));
   for(const [i,f] of (result.batch_exports||[]).entries()){
     if(logical.has(f.name))continue; // raw record batches use the flattened ABI, not the logical facade.
     source.push("const bulk"+i+"=raw["+JSON.stringify(f.name+'_batch')+"];","export {bulk"+i+" as "+f.name+"_batch};");
   }
   fs.writeFileSync(out+'.mjs',source.join('\n')+'\n');
-  fs.writeFileSync(out+'.d.mts',specs.map(f=>'export function '+f.name+'('+f.params.map((p,i)=>'arg'+i+': '+paramType(p)).join(', ')+'): '+(f.output?(f.output.kind==='tuple'?'['+f.output.fields.map(f=>type(f.kind)).join(', ')+']':'{ '+f.output.fields.map(f=>JSON.stringify(f.name)+': '+type(f.kind)).join('; ')+' }')+(f.output.nullable?' | null':''):type(f.ret))+';').concat((result.batch_exports||[]).filter(f=>!logical.has(f.name)).map(batchDecl)).join('\n')+'\n');
+  fs.writeFileSync(out+'.d.mts',specs.map(f=>'export function '+f.name+'('+f.params.map((p,i)=>'arg'+i+': '+paramType(p)).join(', ')+'): '+(f.output?(f.output.kind==='numeric_array'?'number[]':f.output.kind==='tuple'?'['+f.output.fields.map(f=>type(f.kind)).join(', ')+']':'{ '+f.output.fields.map(f=>JSON.stringify(f.name)+': '+type(f.kind)).join('; ')+' }')+(f.output.nullable?' | null':''):type(f.ret))+';').concat((result.batch_exports||[]).filter(f=>!logical.has(f.name)).map(batchDecl)).join('\n')+'\n');
 }
 export function writeMetadata(result,out,target){
   const hash=s=>createHash('sha256').update(s).digest('hex');

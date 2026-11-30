@@ -20,7 +20,8 @@ const fixtures=[
  {file:'matrix.ts',name:'isIdentityMatrix',cases:()=>matrices.map(x=>[x])},
  {file:'matrix.ts',name:'matrixScale',cases:()=>matrices.map(x=>[x])},
  {file:'eraseGeometry.ts',name:'quantizeInterval',cases:()=>[...edges.flatMap(x=>[[x,x],[x,0],[0,x]]),...Array.from({length:2048},()=>[rand()*2-0.5,rand()*2-0.5])]},
- {file:'dirtyRegionSet.ts',name:'merge',private:true,cases:()=>Array.from({length:2048},()=>[box(),box()])}
+ {file:'dirtyRegionSet.ts',name:'merge',private:true,cases:()=>Array.from({length:2048},()=>[box(),box()])},
+ {file:'spatialGridIndex.ts',name:'cellsForBounds',private:true,cases:()=>[[{minX:0,minY:0,maxX:1,maxY:1,width:1,height:1}],...Array.from({length:1024},()=>{const x=rand(),y=rand(),w=rand()*.2,h=rand()*.2;return [{minX:x,minY:y,maxX:x+w,maxY:y+h,width:w,height:h}];}),...edges.map(x=>[{minX:x,minY:x,maxX:x,maxY:x,width:0,height:0}])]}
 ];
 const modules=new Map(),rows=[];
 for(const fixture of fixtures){
@@ -50,5 +51,5 @@ for(const fixture of fixtures){
  rows.push(row);console.log('SCENE_AGGREGATE '+JSON.stringify({...row,timing:row.timing&&{ratio:row.timing.ratio}}));
 }
 assert.equal(git(['status','--porcelain','--untracked-files=no']),'');
-const summary={source:manifest.commit,total:rows.length,compiled:rows.filter(x=>x.compiled).length,linked:rows.filter(x=>x.linked).length,validated:rows.filter(x=>x.validated).length,cases:rows.reduce((n,x)=>n+x.cases,0),correct:rows.reduce((n,x)=>n+x.correct,0),scope:'unchanged source, seven original functions; facade cost included; not whole-engine restoration'};
+const summary={source:manifest.commit,total:rows.length,compiled:rows.filter(x=>x.compiled).length,linked:rows.filter(x=>x.linked).length,validated:rows.filter(x=>x.validated).length,cases:rows.reduce((n,x)=>n+x.cases,0),correct:rows.reduce((n,x)=>n+x.correct,0),scope:'unchanged source, eight original functions; facade cost included; not whole-engine restoration'};
 fs.writeFileSync(path.join(out,'report.json'),JSON.stringify({summary,rows},null,2));console.log('SCENE_AGGREGATE_SUMMARY '+JSON.stringify(summary));

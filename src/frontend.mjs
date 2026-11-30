@@ -303,11 +303,46 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     }
     const tuple=tupleLayout(t);
     if(tuple)return {kind:'tuple',fields:tuple,nullable};
+    if(!nullable&&checker.isArrayType(t)&&checker.getTypeArguments(t)[0]?.flags===ts.TypeFlags.Number)return {kind:'numeric_array',maxElements:10000000};
     if(!(t.flags&ts.TypeFlags.Object)||checker.isArrayType(t)||checker.isTupleType(t)||checker.getSignaturesOfType(t,ts.SignatureKind.Call).length||checker.getIndexInfosOfType(t).length)return null;
     const props=checker.getPropertiesOfType(t);
     if(!props.length||props.length>32)return null;
     const fields=props.map(f=>({name:f.getName(),kind:!(f.flags&ts.SymbolFlags.Optional)&&/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(f.getName())&&f.getName()!=='__proto__'?scalarType(checker.getTypeOfSymbolAtLocation(f,n)):null}));
     return fields.every(f=>f.kind)?{kind:'record',fields,nullable}:null;
+  }
+  // A fresh dense numeric result may be streamed into a caller-owned
+  // buffer. Its logical length is independent of capacity. A short buffer
+  // receives a prefix; the logical facade retries using identical snapshots.
+  // Reject all uses that can observe array identity, elements or mutation
+  // beyond append/length, and all external borrowed input buffers.
+  function resultVector(n){
+    if(!ts.isBlock(n.body))fail(n,'dynamic result requires a block body');
+    let candidate=null,decl=null;
+    function collect(x){
+      if(x!==n&&ts.isFunctionLike(x))fail(x,'dynamic result does not permit nested functions');
+      if(ts.isReturnStatement(x)){
+        if(!x.expression||!ts.isIdentifier(x.expression))fail(x,'dynamic result must return a single local vector');
+        const s=resolve(x.expression);if(candidate&&candidate!==s)fail(x,'dynamic result requires one allocation identity');candidate=s;
+      }
+      ts.forEachChild(x,collect);
+    }
+    collect(n.body);
+    if(!candidate)fail(n,'dynamic result has no return');
+    decl=candidate.valueDeclaration;
+    if(!decl||!ts.isVariableDeclaration(decl)||!ts.isIdentifier(decl.name)||!(decl.parent.flags&ts.NodeFlags.Const)||!decl.initializer||!ts.isArrayLiteralExpression(decl.initializer)||decl.initializer.elements.length||!ts.isVariableStatement(decl.parent.parent)||decl.parent.parent.parent!==n.body)fail(n,'dynamic result requires a top-level const empty array');
+    function check(x){
+      if(ts.isIdentifier(x)&&resolve(x)===candidate){
+        const par=x.parent;
+        if(par===decl||ts.isReturnStatement(par)&&par.expression===x)return;
+        if(ts.isPropertyAccessExpression(par)&&par.expression===x&&!par.questionDotToken){
+          if(par.name.text==='length')return;
+          if(par.name.text==='push'&&ts.isCallExpression(par.parent)&&par.parent.expression===par&&!par.parent.questionDotToken&&!par.parent.typeArguments&&ts.isExpressionStatement(par.parent.parent)&&par.parent.arguments.every(a=>!ts.isSpreadElement(a)&&!!(checker.getTypeAtLocation(a).flags&ts.TypeFlags.NumberLike)))return;
+        }
+        fail(x,'dynamic result permits only direct push, length and return');
+      }
+      ts.forEachChild(x,check);
+    }
+    check(n.body);return {symbol:candidate,decl,length:next++};
   }
   // Lambda lifting for nonescaping local const arrows. Explicit arguments
   // are evaluated first, then scalar captures are read at the call site,
@@ -747,6 +782,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       return {op:'object',fields};
     }
     if(ts.isPropertyAccessExpression(n)&&!n.questionDotToken){
+      if(aggregateOutput?.kind==='numeric_array'&&ts.isIdentifier(n.expression)&&resolve(n.expression)===aggregateOutput.vector.symbol){if(n.name.text!=='length')fail(n,'dynamic output length only');return variable(aggregateOutput.vector.length);}
       const tuple=ts.isIdentifier(n.expression)?tupleBindings.get(resolve(n.expression)):null;if(tuple){if(n.name.text!=='length')fail(n,'tuple supports only fixed indexed reads and length');return num(tuple.length);}
       const u=unionAccess(n);if(u)return {op:'get',object:variable(u.id),field:n.name.text};
       const binaryProperty=viewProperty(n);if(binaryProperty)return binaryProperty;
@@ -858,6 +894,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         if(!graphNumeric||!(n.flags&ts.NodeFlags.Let))fail(d,'initialized local identifier required');
         return node(d,{op:'declare',id:id(d.name)});
       }
+      if(aggregateOutput?.kind==='numeric_array'&&d===aggregateOutput.vector.decl)return node(d,{op:'let',id:aggregateOutput.vector.length,mutable:true,value:num(0)});
       const u=unions.get(resolve(d.name));if(u)return node(d,{op:'let',id:u.id,mutable:false,value:unionValue(d.initializer,u)});
       const dataView=views.get(resolve(d.name));if(dataView)return dataView.owns?node(d,{op:'let',id:dataView.id,mutable:false,value:{op:'typed_array',items:[],length:dataView.storageLen}}):[];
       const vec=vectors.get(resolve(d.name));if(vec)return node(d,{op:'vec_init',id:vec.id,items:d.initializer.elements.map(expr)});
@@ -877,6 +914,10 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     });
   }
   function effect(n){
+    if(aggregateOutput?.kind==='numeric_array'&&ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)&&resolve(n.expression.expression)===aggregateOutput.vector.symbol&&n.expression.name.text==='push'){
+      const out=aggregateOutput,len=out.vector.length,args=n.arguments.map(a=>({id:next++,value:expr(a)}));
+      return node(n,{op:'block',body:[...args.map(a=>node(n,{op:'let',id:a.id,mutable:false,value:a.value})),...args.flatMap(a=>[node(n,{op:'if',cond:arith('<',variable(len),{op:'get',object:variable(out.id),field:'length'}),yes:[node(n,{op:'set_dynamic_index',object:variable(out.id),index:variable(len),value:variable(a.id)})],no:[]}),node(n,{op:'assign',id:len,value:arith('+',variable(len),num(1))})])]});
+    }
     if(graphNumeric&&inferJS&&ts.isBinaryExpression(n)&&n.operatorToken.kind===ts.SyntaxKind.CommaToken)return node(n,{op:'block',body:[effect(n.left),effect(n.right)]});
     if(optionalRecords&&ts.isDeleteExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&!n.expression.questionDotToken&&optionalField(checker.getTypeAtLocation(n.expression.expression),n.expression.name.text))return node(n,{op:'delete_optional',object:expr(n.expression.expression),field:n.expression.name.text});
     const view=viewCall(n);if(view){if(view.write)return writeView(n,view);return node(n,{op:'eval',value:readView(view)});}
@@ -947,6 +988,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   }
   function aggregateReturn(n,value){
     const spec=aggregateOutput;
+    if(spec.kind==='numeric_array'){if(!ts.isIdentifier(value)||resolve(value)!==spec.vector.symbol)fail(n,'dynamic result vector identity');return [node(n,{op:'return',value:variable(spec.vector.length)})];}
     while(ts.isParenthesizedExpression(value)||ts.isAsExpression(value)||ts.isSatisfiesExpression(value))value=value.expression;
     if(value.kind===ts.SyntaxKind.NullKeyword&&spec.nullable)return [node(n,{op:'return',value:{op:'bool',value:false}})];
     if(ts.isConditionalExpression(value))return [node(n,{op:'if',cond:expr(value.condition),yes:aggregateReturn(n,value.whenTrue),no:aggregateReturn(n,value.whenFalse)})];
@@ -1030,7 +1072,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     }
     let ret=returnKind(n);
     const output=valueABI&&!ret?outputLayout(n):null;
-    if(output){if(loopReturn(n.body))fail(n,'aggregate return from loop unsupported');ret='bool';}
+    if(output){if(loopReturn(n.body))fail(n,'aggregate return from loop unsupported');ret=output.kind==='numeric_array'?'num':'bool';}
     if(!exported&&(!ret||n.parameters.some(p=>!scalarParam(p)))){
       const params=n.parameters.map(p=>{if(!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken)fail(p,'unsupported inline parameter');return id(p.name);});
       inline_functions.push({name:functionName,params,body:body(n)});continue;
@@ -1066,10 +1108,15 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       logical.push({kind:'record',fields:[...fields].map(([name,v])=>({name,kind:v.kind}))});
       return [...fields.values()];
     });
-    if(output){aggregateOutput={...output,id:next++};params.push({id:aggregateOutput.id,kind:'buffer'});}
+    if(output){
+      if(output.kind==='numeric_array'&&params.some(p=>p.kind==='buffer'))fail(n,'dynamic result retry requires scalar or flat snapshot inputs only');
+      aggregateOutput={...output,id:next++,...(output.kind==='numeric_array'?{vector:resultVector(n)}:{})};params.push({id:aggregateOutput.id,kind:'buffer'});
+    }
     if(valueABI)valueAbi.push({name:functionName,params:logical,ret,...(output?{output}:{})});
     if(!ret)fail(n,'exported functions require number or boolean return');
-    if(output){
+    if(output?.kind==='numeric_array'){
+      functions.push({name:functionName,exported,params,ret,body:body(n)});aggregateOutput=null;
+    }else if(output){
       const guard=node(n,{op:'if',cond:arith('!==',{op:'get',object:variable(aggregateOutput.id),field:'length'},num(output.fields.length)),yes:[node(n,{op:'return',value:{op:'bool',value:false}})],no:[]});
       functions.push({name:functionName,exported,params,ret,body:[guard,...body(n)]});aggregateOutput=null;
     }else if(loopReturn(n.body)&&(ret==='num'||ret==='bool')){
