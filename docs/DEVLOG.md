@@ -596,3 +596,38 @@ G11-D：partition CLI O0–O4，O2 默认有效 Profile 复用，O4 明确训练
 - 下一步 G18.2：扩展 SIR 值/引用/类型契约与可重放的独立语义校验，再逐步实现跨函数对象 identity/alias/escape 的 HTE 摘要；以真实失败类别推动 G19–G21。没有新增 AI/QuickJS 依赖、没有为 Aevia 特化、未合并 main。
 
 首轮 corpus 46379909907：27 个单位，26 oracleReady、10 native/strictCorrect（24 authored 中 10，3 real 中 0），CI 因 robust-predicates 缺少其官方生成的 esm 文件而失败；另 tagged-union fixture 缺少类型别名分号，前端报 TS1005。保留 v1 commit 625ed14 和原始日志，v2 仅修分号及运行 pinned upstream compile.js，不更换/删除样本、不修改业务算法、不调整输入。复测未完成前不得把 10/27 当作已校准基线。
+
+## G18–G20：语义接力、二进制视图与动态向量（2026-11-30）
+
+### 接力基线
+
+按正式融合方案执行，未重启 G15 或 QuickJS，也未针对 Aevia 特化。接力时远端 feat/verified-ir 已推进至 75940d4，晚于上传的 DEVLOG；以实际代码和 CI 为准。G18 HTE 已有分配点 may-provenance 摘要（不是实例、强更新、逃逸或回收证明），G19 已有受限 class，G20 已有有限键、窄类型数组、非逃逸数值向量。75940d4 的 G18 run 46383182453 双 job 成功：semantic 43（6 负例）、HTE 10、class 75（5 负例）、finite keys 50（2 负例）、narrow arrays 311（3 负例）、vector 93（3 负例）。首个已校准的 shard v2 为 27/27 oracleReady、14/27 strictCorrect（authored 14/24，real 0/3）、P60 13/27、P80 12/27。此前 10/27 为旧未校准基线，不混用。固定 27 个单位，未增删或改写冻结源码、输入和分母。
+
+### 本轮真实提交
+
+- cbbd486：CIR 的固定非逃逸 DataView，支持 signed/unsigned 8/16/32-bit integer get/set、常量合法偏移和字面量 endian（默认 big-endian）。以现有 verified typed-array 存储表示字节，每个物理槽为 binary64；写值先计算一次并 ToUint32，再按 256 的幂拆字节，读值加权重组并执行符号转换。沿用 CIR 检查，无新增可信原生内存指令。Graph 调用图加入 vec_reduce 隐式调用边，拒绝伪造递归 reducer。首轮 46384405852 因 frontend 局部 view 与原 packed record 变量重名失败。
+- acee9b7：Graph 本地 dense numeric vector 支持直接 for...of，读取实时 length，取值后、执行循环体前递增迭代索引，因此 continue/break/return 和循环体 push/pop 保持受限 JS 语义。多参数 statement push 先求值全部实参再逐个写入，零参数为 no-op；允许丢弃 pop/reduce 结果。增加 ASan/UBSan 差分和伪造递归 reducer 负例。46384603612 仍受上述语法冲突影响。
+- 1410897 修复重名；46384683433 corpus 15/27，narrow 460 检查通过，但 Graph 不支持 eval statement，vector job 失败。e409406 暴露 --native-vectors on 至 graph、semantic --backend graph 及 Graph SDK，默认关闭；46384825497 仍复现 eval 问题。ea50df6 将丢弃结果降低为已有标量临时变量形式，修复该问题。
+- ea50df6 对应 [G18 46384957150](https://github.com/aquaori/AxiomScript/actions/runs/46384957150) 双 job、[常规 CI 46384957276](https://github.com/aquaori/AxiomScript/actions/runs/46384957276)、G10 46384957143、G11 46384957275 均确认成功。G18 narrow 460（4 DataView case，8 负例），vector 187（4 负例、CLI、ASan/UBSan）。冻结 shard 15/27，P60 15/27，P80 13/27。其他研究流水线未全部核实完成。
+- 1b5f437：共享 ArrayBuffer 多个固定 DataView slice 引用同一物理 backing binding；支持固定 byteOffset/byteLength、默认剩余长度、零长度视图、相互重叠写读、正负整数及大小端交叉。编译期验证 slice 及每次访问界限。非逃逸约束，仅允许受支持的构造与访问，拒绝动态偏移、浮点 DataView 方法、非受控引用逃逸、共享/可伸缩 buffer 等。沿用 --narrow-arrays on / narrowArrays:true。
+
+### 当前验收与证据范围
+
+[最新 G18 46385149350](https://github.com/aquaori/AxiomScript/actions/runs/46385149350)，1b5f437，semantic 141733492741 与 corpus 141733492157 均成功。narrow arrays 572 检查，7 类型、7 DataView case、12 负例，Native/WASM；vector 187 检查、4 负例、ASan/UBSan；HTE 10、4 rounds、216 work。既有 G18 测试及 npm run test:ir 随 semantic job 通过。最新 shard：
+
+| 指标 | 接力基线 75940d4 | 1b5f437 |
+|---|---:|---:|
+| oracleReady | 27/27 | 27/27 |
+| strictCorrect | 14/27 | 15/27 |
+| authored strictCorrect | 14/24 | 15/24 |
+| real strictCorrect | 0/3 | 0/3 |
+| P60 | 13/27 | 14/27 |
+| P80 | 12/27 | 13/27 |
+| narrow checks | 311 | 572 |
+| vector checks | 93 | 187 |
+
+最新 family：math 2/2、graph 2/2、object 3/4、collections 4/6、string 0/2、binary 3/4、control 1/4、real-geometry 0/2、real-graph 0/1。15 个成功计时单位几何平均 5.1835738879x V8，只描述这一已观察小样本，不能外推至真实模块。不同 runner 的 P60 波动不视为确定性能提升。已校准分母仍为 27，不是完整 >=230 独立语料。1b5f437 的常规 CI 46385149509 及其他研究流水线在记录时仍运行，不能声称所有流水线全绿。
+
+### 尚未完成及下次接力
+
+优先解决真实源码进入前端的问题（d3-polygon、d3-quadtree 的 JS implicit-any 等诊断，robust-predicates 的声明文件遮蔽实现与模块解析），不得通过跳过类型/绑定验证、改业务源码或降低 oracle 标准制造覆盖率。再推进有限 discriminated union、字符串、动态集合及 G21 一般控制流；补充 G18 类型与 definite-init、跨调用引用摘要的独立可重放检查，按证据驱动 PRF-II/RBS/JRRS-II/PAC-II。当前 DataView 是固定局部整数视图而非完整 ArrayBuffer ABI，binary64 byte 槽未做真实 byte-packed 性能优化；vector 仅非逃逸数值 dense 数组、无通用稀疏/对象元素、任意迭代器或副作用 reducer。尚无一般异常语义、任意动态引用回收证明及 G29 Aevia Scene Engine SDK 终验。未新增 GC/RC、AI/QuickJS 路径，未合并 main、未发布 release。用户本地终端连接未在线，本轮使用 GitHub Actions 实际执行测试，不声称本地全量测试。
