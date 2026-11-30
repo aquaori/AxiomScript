@@ -232,6 +232,24 @@ impl<'a> Emitter<'a>{
                     self.line(format!("br label %idx_end{id}"));self.label(&format!("idx_end{id}"));
                 }
             }
+            Inst::RecordLoad{buffer,index,stride,field,dst}=>{
+                let (p,n)=self.buffer_parts(*buffer);let count=self.fresh();let rem=self.fresh();let aligned=self.fresh();let cap=self.fresh();
+                self.line(format!("%t{count} = udiv i32 %t{n}, {stride}"));
+                self.line(format!("%t{rem} = urem i32 %t{n}, {stride}"));
+                self.line(format!("%t{aligned} = icmp eq i32 %t{rem}, 0"));
+                self.line(format!("%t{cap} = icmp ule i32 %t{n}, 10000000"));
+                let (i,valid)=self.buffer_index(*index,count);let shape=self.fresh();let ok=self.fresh();let id=self.fresh();
+                self.line(format!("%t{shape} = and i1 %t{aligned}, %t{cap}"));
+                self.line(format!("%t{ok} = and i1 %t{shape}, %t{valid}"));
+                self.line(format!("br i1 %t{ok}, label %record_ok{id}, label %record_bad{id}"));
+                self.label(&format!("record_bad{id}"));self.failure(3);
+                self.label(&format!("record_ok{id}"));
+                let base=self.fresh();let offset=self.fresh();let ptr=self.fresh();
+                self.line(format!("%t{base} = mul i32 %t{i}, {stride}"));
+                self.line(format!("%t{offset} = add i32 %t{base}, {field}"));
+                self.line(format!("%t{ptr} = getelementptr double, ptr %t{p}, i32 %t{offset}"));
+                self.line(format!("%r{} = load double, ptr %t{ptr}, align 8",dst.reg));
+            }
             Inst::BufferLength{buffer,dst}=>{
                 let (_,n)=self.buffer_parts(*buffer);self.line(format!("%r{} = uitofp i32 %t{n} to double",dst.reg));
             }
@@ -359,13 +377,19 @@ impl<'a> Emitter<'a>{
         }
     }
 }
-pub fn checked_native(target:Target,p:&ModulePlan)->bool{target==Target::Native&&p.functions.iter().any(|f|f.heap_sites>0)}
+fn has_checked_read(xs:&[Inst])->bool{xs.iter().any(|x|match x{
+    Inst::RecordLoad{..}=>true,
+    Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>has_checked_read(yes)||has_checked_read(no),
+    Inst::Loop{header,body,..}=>has_checked_read(header)||has_checked_read(body),
+    _=>false,
+})}
+pub fn checked_native(target:Target,p:&ModulePlan,m:&crate::cir::Module)->bool{target==Target::Native&&(p.functions.iter().any(|f|f.heap_sites>0)||m.functions.iter().any(|f|has_checked_read(&f.body)))}
 pub fn emit(m:Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan)->Result<String,String>{
     memory::verify(&m,target,mode,budget,p)?;
     let m=m.module();
-    let checked=checked_native(target,p);
+    let checked=checked_native(target,p,m);
     let mut e=Emitter{out:String::new(),target,plan:None,seq:0,checked};
-    if checked||p.functions.iter().any(|f|!f.owned_sites.is_empty()){e.out.push_str("declare void @llvm.trap()\n");}
+    if checked||p.functions.iter().any(|f|!f.owned_sites.is_empty())||m.functions.iter().any(|f|has_checked_read(&f.body)){e.out.push_str("declare void @llvm.trap()\n");}
     if checked{e.out.push_str("declare ptr @malloc(i64)\ndeclare void @free(ptr)\n\n");}
     let mut attrs=Vec::new();
     for (f,plan) in m.functions.iter().zip(&p.functions){
