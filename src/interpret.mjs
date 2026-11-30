@@ -11,12 +11,18 @@ export function interpret(module,name,args,{fuel=1000000,depthLimit=128}={}){
     const get=(map,k)=>{if(!map.has(k))throw Error('missing runtime value '+k);return map.get(k);};
     const scalar=s=>get(regs,s.reg);
     const val=v=>v.kind==='ref'?get(heap,v.object):v.kind==='null'?null:scalar(v);
-    for(let i=0;i<args.length;i++){const p=f.params[i];if(p.kind==='buffer'?!(args[i] instanceof Float64Array)||!(args[i].buffer instanceof ArrayBuffer)||args[i].length>10000000:typeof args[i]!== (p.kind==='num'?'number':'boolean'))throw Error('argument kind mismatch');regs.set(p.reg,args[i]);}
+    for(let i=0;i<args.length;i++){const p=f.params[i];if(p.kind==='buffer'||p.kind==='byte_buffer'?!(args[i] instanceof (p.kind==='buffer'?Float64Array:Uint8Array))||!(args[i].buffer instanceof ArrayBuffer)||args[i].length>10000000:typeof args[i]!== (p.kind==='num'?'number':'boolean'))throw Error('argument kind mismatch');regs.set(p.reg,args[i]);}
     function block(xs){
       for(const x of xs){tick();switch(x.op){
         case 'number':regs.set(x.dst,Buffer.from(x.bits,'hex').readDoubleBE());break;
         case 'boolean':regs.set(x.dst,x.value);break;
-        case 'unary':regs.set(x.dst.reg,x.operator==='-'?-scalar(x.value):!scalar(x.value));break;
+        case 'unary':{
+          const v=scalar(x.value),ops={'-':()=>-v,'!':()=>!v,'~':()=>~v,
+            abs:()=>Math.abs(v),sqrt:()=>Math.sqrt(v),floor:()=>Math.floor(v),ceil:()=>Math.ceil(v),trunc:()=>Math.trunc(v),round:()=>Math.round(v),
+            to_u8:()=>v&255,to_i8:()=>v<<24>>24,to_u16:()=>v&65535,to_i16:()=>v<<16>>16,to_u32:()=>v>>>0,to_i32:()=>v|0,to_f32:()=>Math.fround(v)};
+          if(!Object.hasOwn(ops,x.operator))throw Error('invalid unary operation');
+          regs.set(x.dst.reg,ops[x.operator]());break;
+        }
         case 'binary':{
           const a=scalar(x.left),b=scalar(x.right);
           const ops={'+':()=>a+b,'-':()=>a-b,'*':()=>a*b,'/':()=>a/b,'%':()=>a%b,'<':()=>a<b,'>':()=>a>b,'<=':()=>a<=b,'>=':()=>a>=b,'min':()=>Math.min(a,b),'max':()=>Math.max(a,b),'&&':()=>a&&b,'||':()=>a||b,'===':()=>a===b,'!==':()=>a!==b,'&':()=>a&b,'|':()=>a|b,'^':()=>a^b,'<<':()=>a<<b,'>>':()=>a>>b,'>>>':()=>a>>>b,'imul':()=>Math.imul(a,b)};

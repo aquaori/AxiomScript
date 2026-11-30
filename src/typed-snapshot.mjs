@@ -6,7 +6,7 @@ const typedProto=Object.getPrototypeOf(Uint8Array.prototype);
 const typedLength=Object.getOwnPropertyDescriptor(typedProto,'length').get;
 const typedBuffer=Object.getOwnPropertyDescriptor(typedProto,'buffer').get;
 const isResizable=Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,'resizable')?.get;
-function typedSnapshot(v,type){
+function typedBorrow(v,type){
  const ctor=typedConstructors[type];
  if(!ctor||!v||types.isProxy(v)||!types["is"+type]?.(v)||Object.getPrototypeOf(v)!==ctor.prototype||
     Object.hasOwn(v,Symbol.iterator)||Object.hasOwn(v,'length'))throw new TypeError('AXS typed snapshot requires a plain numeric typed array');
@@ -15,8 +15,9 @@ function typedSnapshot(v,type){
  new Uint8Array(buffer,0,0); // rejects detached backing stores
  const n=typedLength.call(v);
  if(n>10000000)throw new RangeError('AXS typed snapshot capacity');
- const packed=new Float64Array(n);
- for(let i=0;i<n;i++)packed[i]=v[i];
- return packed;
+ return v;
+}
+function typedSnapshot(v,type){
+ const checked=typedBorrow(v,type);return new Float64Array(checked);
 }
 `;

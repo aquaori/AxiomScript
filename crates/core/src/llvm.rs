@@ -4,9 +4,9 @@ use crate::{cir::{Inst,Scalar,Function},cir_verify::Verified,hir::Kind,memory::{
 use std::{collections::{BTreeMap,BTreeSet},fmt::Write};
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum Target{Native,Wasm}
-fn ty(k:Kind)->&'static str{match k{Kind::Num=>"double",Kind::Bool=>"i1",Kind::Buffer=>"{ ptr, i32 }"}}
-fn abi(k:Kind)->&'static str{match k{Kind::Num=>"double",Kind::Bool=>"i32",Kind::Buffer=>unreachable!("buffer ABI is flattened")}}
-fn alignment(k:Kind)->usize{match k{Kind::Num=>8,Kind::Bool=>1,Kind::Buffer=>8}}
+fn ty(k:Kind)->&'static str{match k{Kind::Num=>"double",Kind::Bool=>"i1",Kind::Buffer|Kind::ByteBuffer=>"{ ptr, i32 }"}}
+fn abi(k:Kind)->&'static str{match k{Kind::Num=>"double",Kind::Bool=>"i32",Kind::Buffer|Kind::ByteBuffer=>unreachable!("buffer ABI is flattened")}}
+fn alignment(k:Kind)->usize{match k{Kind::Num=>8,Kind::Bool=>1,Kind::Buffer|Kind::ByteBuffer=>8}}
 fn scan(xs:&[Inst],fields:&mut BTreeSet<(String,Kind)>,objects:&mut BTreeSet<usize>,slots:&mut BTreeMap<usize,Kind>){
     for x in xs{match x{
         Inst::Alloc{object}=>{objects.insert(*object);}
@@ -63,6 +63,16 @@ impl<'a> Emitter<'a>{
         self.line(format!("%t{n} = extractvalue {{ ptr, i32 }} %r{}, 1",b.reg));(p,n)
     }
     fn buffer_index(&mut self,index:Scalar,n:usize)->(usize,usize){
+        if self.induction.word_exact.contains(&index.reg){
+            let cap=self.fresh();let len=self.fresh();let range=self.fresh();let ok=self.fresh();let i=self.fresh();
+            self.line(format!("%t{cap} = icmp ule i32 %t{n}, 10000000"));
+            self.line(format!("%t{len} = zext i32 %t{n} to i64"));
+            // Negative exact Number values compare above every u32 length.
+            self.line(format!("%t{range} = icmp ult i64 %w{}, %t{len}",index.reg));
+            self.line(format!("%t{ok} = and i1 %t{range}, %t{cap}"));
+            self.line(format!("%t{i} = trunc i64 %w{} to i32",index.reg));
+            return (i,ok);
+        }
         let cap=self.fresh();let len=self.fresh();let lo=self.fresh();let hi=self.fresh();let range=self.fresh();let ok=self.fresh();let safe=self.fresh();let i=self.fresh();let back=self.fresh();let exact=self.fresh();let valid=self.fresh();
         self.line(format!("%t{cap} = icmp ule i32 %t{n}, 10000000"));
         self.line(format!("%t{len} = uitofp i32 %t{n} to double"));
@@ -83,7 +93,7 @@ impl<'a> Emitter<'a>{
         self.line(format!("%t{n} = load i32, ptr %owned_n{object}, align 4"));(p,n)
     }
     fn to_abi(&mut self,v:Scalar)->String{
-        if v.kind==Kind::Buffer{let (p,n)=self.buffer_parts(v);return format!("ptr %t{p}, i32 %t{n}");}
+        if matches!(v.kind,Kind::Buffer|Kind::ByteBuffer){let (p,n)=self.buffer_parts(v);return format!("ptr %t{p}, i32 %t{n}");}
         if v.kind==Kind::Num{format!("double %r{}",v.reg)}else{
             let t=self.fresh();self.line(format!("%t{t} = zext i1 %r{} to i32",v.reg));format!("i32 %t{t}")
         }
@@ -105,17 +115,40 @@ impl<'a> Emitter<'a>{
         let label=format!("alloc_ok{id}");self.label(&label);
         self.line(format!("store ptr {name}, ptr {slot}, align 8"));label
     }
+    fn to_word32(&mut self,reg:usize)->usize{
+        let out=self.fresh();
+        if self.induction.word_exact.contains(&reg){
+            self.line(format!("%t{out} = trunc i64 %w{reg} to i32"));
+        }else if self.induction.word32.contains(&reg){
+            let wide=self.fresh();
+            self.line(format!("%t{wide} = fptosi double %r{reg} to i64"));
+            self.line(format!("%t{out} = trunc i64 %t{wide} to i32"));
+        }else{self.line(format!("%t{out} = call i32 @axs_to_uint32(double %r{reg})"));}
+        out
+    }
+    // Keep the lossless Number projection for ordinary uses, but let integer
+    // consumers and loop-carried slots use the exact integer SSA value.
+    fn word_from_int(&mut self,reg:usize,width:usize,value:&str,signed:bool){
+        if self.induction.word_exact.contains(&reg){
+            self.line(format!("%w{reg} = {} i{width} {value} to i64",if signed{"sext"}else{"zext"}));
+        }
+    }
+    fn word_from_number(&mut self,reg:usize){
+        if self.induction.word_exact.contains(&reg){
+            self.line(format!("%w{reg} = fptosi double %r{reg} to i64"));
+        }
+    }
     fn block(&mut self,xs:&[Inst],back:Option<(&str,&str)>){
         // Within this structured block, checked SSA buffer/index pairs dominate later accesses.
         // A buffer descriptor is immutable and host storage cannot detach during native execution.
         let mut record_bases:BTreeMap<(usize,usize,usize),(usize,usize)>=BTreeMap::new();
         let mut numbers:BTreeMap<usize,u64>=BTreeMap::new();
         for x in xs{match x{
-            Inst::Number{dst,bits}=>{numbers.insert(*dst,*bits);self.line(format!("%r{dst} = select i1 true, double 0x{bits:016X}, double 0x{bits:016X}"));}
+            Inst::Number{dst,bits}=>{numbers.insert(*dst,*bits);self.line(format!("%r{dst} = select i1 true, double 0x{bits:016X}, double 0x{bits:016X}"));self.word_from_number(*dst);}
             Inst::Boolean{dst,value}=>self.line(format!("%r{dst} = icmp eq i1 0, {}",if *value{0}else{1})),
             Inst::Unary{dst,operator,value}=>{
                 if operator=="-"{self.line(format!("%r{} = fneg double %r{}",dst.reg,value.reg));}
-                else if operator=="~"{let x=self.fresh();let b=self.fresh();self.line(format!("%t{x} = call i32 @axs_to_uint32(double %r{})",value.reg));self.line(format!("%t{b} = xor i32 %t{x}, -1"));self.line(format!("%r{} = sitofp i32 %t{b} to double",dst.reg));}
+                else if operator=="~"{let x=self.to_word32(value.reg);let b=self.fresh();self.line(format!("%t{b} = xor i32 %t{x}, -1"));self.line(format!("%r{} = sitofp i32 %t{b} to double",dst.reg));self.word_from_int(dst.reg,32,&format!("%t{b}"),true);}
                 else if matches!(operator.as_str(),"abs"|"sqrt"|"floor"|"ceil"|"trunc"){
                     let op=if operator=="abs"{"fabs"}else{operator.as_str()};
                     self.line(format!("%r{} = call double @llvm.{op}.f64(double %r{})",dst.reg,value.reg));
@@ -144,11 +177,17 @@ impl<'a> Emitter<'a>{
                     self.line(format!("%t{safe} = select i1 %t{ok}, double %t{rem}, double 0.000000e+00"));
                     self.line(format!("%t{wide} = fptosi double %t{safe} to i64"));
                     self.line(format!("%t{low} = trunc i64 %t{wide} to i{width}"));
-                    self.line(format!("%r{} = {} i{width} %t{low} to double",dst.reg,if signed{"sitofp"}else{"uitofp"}));
+                    self.line(format!("%r{} = {} i{width} %t{low} to double",dst.reg,if signed{"sitofp"}else{"uitofp"}));self.word_from_int(dst.reg,width,&format!("%t{low}"),signed);
                 }
                 else{self.line(format!("%r{} = xor i1 %r{}, true",dst.reg,value.reg));}
             }
             Inst::Binary{dst,operator,left,right}=>{
+                if let Some(&idx)=self.induction.word_steps.get(&dst.reg){
+                    if self.induction.word_exact.contains(&dst.reg){
+                        self.line(format!("%w{} = add i64 %w{idx}, 1",dst.reg));
+                        self.line(format!("%r{} = sitofp i64 %w{} to double",dst.reg,dst.reg));continue;
+                    }
+                }
                 if let Some(&(index,reverse))=self.induction.steps.get(&dst.reg){
                     self.line(format!("%i{} = {} i32 %i{index}, 1",dst.reg,if reverse{"sub"}else{"add"}));
                     self.line(format!("%r{} = sitofp i32 %i{} to double",dst.reg,dst.reg));continue;
@@ -157,14 +196,16 @@ impl<'a> Emitter<'a>{
                     let (op,bound)=if let Some(r)=len{("slt",format!("%i{r}"))}else{("sge","0".into())};
                     self.line(format!("%r{} = icmp {op} i32 %i{index}, {bound}",dst.reg));continue;
                 }
+                if self.induction.word_exact.contains(&left.reg)&&self.induction.word_exact.contains(&right.reg)&&matches!(operator.as_str(),"<"|">"|"<="|">="|"==="|"!=="){
+                    let op=match operator.as_str(){"<"=>"slt",">"=>"sgt","<="=>"sle",">="=>"sge","==="=>"eq","!=="=>"ne",_=>unreachable!()};
+                    self.line(format!("%r{} = icmp {op} i64 %w{}, %w{}",dst.reg,left.reg,right.reg));continue;
+                }
                 if matches!(operator.as_str(),"&"|"|"|"^"|"<<"|">>"|">>>"|"imul"){
-                    let a=self.fresh();let b=self.fresh();let res=self.fresh();
-                    self.line(format!("%t{a} = call i32 @axs_to_uint32(double %r{})",left.reg));
-                    self.line(format!("%t{b} = call i32 @axs_to_uint32(double %r{})",right.reg));
+                    let a=self.to_word32(left.reg);let b=self.to_word32(right.reg);let res=self.fresh();
                     let op=match operator.as_str(){"&"=>"and","|"=>"or","^"=>"xor","<<"=>"shl",">>"=>"ashr",">>>"=>"lshr","imul"=>"mul",_=>unreachable!()};
                     let rhs=if matches!(operator.as_str(),"<<"|">>"|">>>"){let t=self.fresh();self.line(format!("%t{t} = and i32 %t{b}, 31"));t}else{b};
                     self.line(format!("%t{res} = {op} i32 %t{a}, %t{rhs}"));
-                    self.line(format!("%r{} = {} i32 %t{res} to double",dst.reg,if operator==">>>"{"uitofp"}else{"sitofp"}));continue;
+                    self.line(format!("%r{} = {} i32 %t{res} to double",dst.reg,if operator==">>>"{"uitofp"}else{"sitofp"}));self.word_from_int(dst.reg,32,&format!("%t{res}"),operator!=">>>");continue;
                 }
                 if matches!(operator.as_str(),"min"|"max"){
                     // JS Math.min/max propagate NaN and distinguish signed zero.
@@ -235,7 +276,7 @@ impl<'a> Emitter<'a>{
                 };
                 self.line(format!("%r{} = {op} {} %r{}, %r{}",dst.reg,ty(left.kind),left.reg,right.reg));
             }
-            Inst::Select{dst,cond,yes,no}=>self.line(format!("%r{} = select i1 %r{}, {} %r{}, {} %r{}",dst.reg,cond.reg,ty(dst.kind),yes.reg,ty(dst.kind),no.reg)),
+            Inst::Select{dst,cond,yes,no}=>{self.line(format!("%r{} = select i1 %r{}, {} %r{}, {} %r{}",dst.reg,cond.reg,ty(dst.kind),yes.reg,ty(dst.kind),no.reg));if self.induction.word_exact.contains(&dst.reg){self.line(format!("%w{} = select i1 %r{}, i64 %w{}, i64 %w{}",dst.reg,cond.reg,yes.reg,no.reg));}},
             Inst::OwnedAlloc{object,length}=>{
                 let r=length.reg;let id=self.fresh();let nan=self.fresh();let lo=self.fresh();let hi=self.fresh();let range=self.fresh();let valid=self.fresh();
                 self.line(format!("%t{nan} = fcmp uno double %r{r}, %r{r}"));
@@ -271,6 +312,7 @@ impl<'a> Emitter<'a>{
             }
             Inst::OwnedLength{object,dst}=>{
                 let (_,n)=self.owned_parts(*object);self.line(format!("%i{} = add i32 %t{n}, 0",dst.reg));self.line(format!("%r{} = uitofp i32 %i{} to double",dst.reg,dst.reg));
+                self.word_from_int(dst.reg,32,&format!("%i{}",dst.reg),false);
             }
             Inst::OwnedLoad{object,index,fallback,dst}=>{
                 if self.induction.safe.contains(&(*object,index.reg)){
@@ -358,11 +400,18 @@ impl<'a> Emitter<'a>{
                 };
                 let offset=self.fresh();let ptr=self.fresh();
                 self.line(format!("%t{offset} = add i32 %t{base}, {field}"));
-                self.line(format!("%t{ptr} = getelementptr double, ptr %t{p}, i32 %t{offset}"));
-                self.line(format!("%r{} = load double, ptr %t{ptr}, align 8",dst.reg));
+                if buffer.kind==Kind::ByteBuffer{
+                    let byte=self.fresh();
+                    self.line(format!("%t{ptr} = getelementptr i8, ptr %t{p}, i32 %t{offset}"));
+                    self.line(format!("%t{byte} = load i8, ptr %t{ptr}, align 1"));
+                    self.line(format!("%r{} = uitofp i8 %t{byte} to double",dst.reg));self.word_from_int(dst.reg,8,&format!("%t{byte}"),false);
+                }else{
+                    self.line(format!("%t{ptr} = getelementptr double, ptr %t{p}, i32 %t{offset}"));
+                    self.line(format!("%r{} = load double, ptr %t{ptr}, align 8",dst.reg));
+                }
             }
             Inst::BufferLength{buffer,dst}=>{
-                let (_,n)=self.buffer_parts(*buffer);self.line(format!("%r{} = uitofp i32 %t{n} to double",dst.reg));
+                let (_,n)=self.buffer_parts(*buffer);self.line(format!("%r{} = uitofp i32 %t{n} to double",dst.reg));self.word_from_int(dst.reg,32,&format!("%t{n}"),false);
             }
             Inst::BufferLoad{buffer,index,fallback,dst}=>{
                 let (p,n)=self.buffer_parts(*buffer);let (i,valid)=self.buffer_index(*index,n);let id=self.fresh();let ptr=self.fresh();let val=self.fresh();
@@ -406,13 +455,13 @@ impl<'a> Emitter<'a>{
                         let t=self.fresh();self.line(format!("%t{t} = fptosi double %r{} to i32",value.reg));format!("%t{t}")
                     };
                     self.line(format!("store i32 {val}, ptr %s{slot}, align 4"));
-                }else{self.line(format!("store {} %r{}, ptr %s{slot}, align {}",ty(value.kind),value.reg,alignment(value.kind)));}
+                }else if self.induction.word_slots.contains(slot){self.line(format!("store i64 %w{}, ptr %s{slot}, align 8",value.reg));}else{self.line(format!("store {} %r{}, ptr %s{slot}, align {}",ty(value.kind),value.reg,alignment(value.kind)));}
             }
             Inst::SlotLoad{slot,dst}=>{
                 if self.induction.slots.contains(slot){
                     self.line(format!("%i{} = load i32, ptr %s{slot}, align 4",dst.reg));
-                    self.line(format!("%r{} = sitofp i32 %i{} to double",dst.reg,dst.reg));
-                }else{self.line(format!("%r{} = load {}, ptr %s{slot}, align {}",dst.reg,ty(dst.kind),alignment(dst.kind)));
+                    self.line(format!("%r{} = sitofp i32 %i{} to double",dst.reg,dst.reg));self.word_from_int(dst.reg,32,&format!("%i{}",dst.reg),true);
+                }else if self.induction.word_slots.contains(slot){self.line(format!("%w{} = load i64, ptr %s{slot}, align 8",dst.reg));self.line(format!("%r{} = sitofp i64 %w{} to double",dst.reg,dst.reg));}else{self.line(format!("%r{} = load {}, ptr %s{slot}, align {}",dst.reg,ty(dst.kind),alignment(dst.kind)));
                     if self.induction.bound_loads.contains(&dst.reg){self.line(format!("%i{} = fptosi double %r{} to i32",dst.reg,dst.reg));}
                 }
             }
@@ -442,9 +491,9 @@ impl<'a> Emitter<'a>{
     }
     fn function(&mut self,f:&Function,p:&'a FunctionPlan,attr:Option<usize>){
         self.plan=Some(p);self.induction=if self.use_induction||self.zero_elision{crate::induction::derive(f)}else{crate::induction::Proofs::default()};
-        if !self.use_induction{self.induction.integral.clear();self.induction.magnitude.clear();self.induction.nonnegative.clear();self.induction.slots.clear();self.induction.safe.clear();self.induction.steps.clear();self.induction.compares.clear();self.induction.bound_loads.clear();}
+        if !self.use_induction{self.induction.word32.clear();self.induction.word_exact.clear();self.induction.word_slots.clear();self.induction.word_steps.clear();self.induction.integral.clear();self.induction.magnitude.clear();self.induction.nonnegative.clear();self.induction.slots.clear();self.induction.safe.clear();self.induction.steps.clear();self.induction.compares.clear();self.induction.bound_loads.clear();}
         if !self.zero_elision{self.induction.zero_elided.clear();}
-        let params=f.params.iter().map(|v|if v.kind==Kind::Buffer{format!("ptr %p{}, i32 %n{}",v.reg,v.reg)}else{format!("{} %{}{}",abi(v.kind),if v.kind==Kind::Num{"r"}else{"a"},v.reg)}).collect::<Vec<_>>().join(", ");
+        let params=f.params.iter().map(|v|if matches!(v.kind,Kind::Buffer|Kind::ByteBuffer){format!("ptr %p{}, i32 %n{}",v.reg,v.reg)}else{format!("{} %{}{}",abi(v.kind),if v.kind==Kind::Num{"r"}else{"a"},v.reg)}).collect::<Vec<_>>().join(", ");
         let linkage=if f.exported{""}else{"internal "};
         let attr=attr.map_or(String::new(),|a|format!(" #{a}"));
         let symbol=if self.checked{"axs_checked"}else{"axs_fn"};
@@ -453,7 +502,7 @@ impl<'a> Emitter<'a>{
         self.label("entry");
         for p in &f.params{
             if p.kind==Kind::Bool{self.line(format!("%r{} = icmp ne i32 %a{}, 0",p.reg,p.reg));}
-            if p.kind==Kind::Buffer{
+            if matches!(p.kind,Kind::Buffer|Kind::ByteBuffer){
                 let t=self.fresh();self.line(format!("%t{t} = insertvalue {{ ptr, i32 }} poison, ptr %p{}, 0",p.reg));
                 self.line(format!("%r{} = insertvalue {{ ptr, i32 }} %t{t}, i32 %n{}, 1",p.reg,p.reg));
             }
@@ -472,7 +521,7 @@ impl<'a> Emitter<'a>{
             }}
         }
         for (i,g) in p.owned_regions.iter().enumerate(){self.line(format!("%owned_region{i} = alloca [{} x double], align 8",g.bytes/8));}
-        for (slot,k) in slots{if self.induction.slots.contains(&slot){self.line(format!("%s{slot} = alloca i32, align 4"));}else{self.line(format!("%s{slot} = alloca {}, align {}",ty(k),alignment(k)));}}
+        for (slot,k) in slots{if self.induction.slots.contains(&slot){self.line(format!("%s{slot} = alloca i32, align 4"));}else if self.induction.word_slots.contains(&slot){self.line(format!("%s{slot} = alloca i64, align 8"));}else{self.line(format!("%s{slot} = alloca {}, align {}",ty(k),alignment(k)));}}
         for (region,r) in p.regions.iter().enumerate(){self.line(format!("%region{region} = alloca [{} x i8], align 8",r.bytes));}
         for (&id,o) in &p.objects{if o.place==Place::Scalar{for (i,f) in o.fields.iter().enumerate(){self.line(format!("%o{id}f{i} = alloca {}, align {}",ty(f.kind),alignment(f.kind)));}}}
         self.block(&f.body,None);
@@ -495,7 +544,7 @@ impl<'a> Emitter<'a>{
             self.label("entry");self.line("%status = alloca i32, align 4");self.line("store i32 0, ptr %status, align 4");
             let mut args=vec!["ptr %status".to_owned()];
             for v in &f.params{
-                if v.kind==Kind::Buffer{args.push(format!("ptr %p{}, i32 %n{}",v.reg,v.reg));}
+                if matches!(v.kind,Kind::Buffer|Kind::ByteBuffer){args.push(format!("ptr %p{}, i32 %n{}",v.reg,v.reg));}
                 else{args.push(format!("{} %{}{}",abi(v.kind),if v.kind==Kind::Num{"r"}else{"a"},v.reg));}
             }
             self.line(format!("%result = call {} @axs_checked_{}({})",abi(f.ret),f.name,args.join(", ")));

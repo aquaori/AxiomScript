@@ -8,7 +8,7 @@ import {emitValueFunction} from './static-facade.mjs';
 import {writeWasmValueFacade,writeWasmPersistentFacade} from './wasm-value.mjs';
 const aggregateDecl=f=>'export function '+f.name+'_aggregate_batch(input: Float64Array, output: Float64Array, tags: Float64Array): void;';
 const batchDecl=f=>'export function '+f.name+'_batch(input: Float64Array, output: Float64Array'+Array.from({length:f.buffers||0},(_,i)=>', shared'+i+': Float64Array').join('')+'): void;';
-const type=k=>k==='num'?'number':k==='bool'?'boolean':'Float64Array';
+const type=k=>k==='num'?'number':k==='bool'?'boolean':k==='byte_buffer'?'Uint8Array':'Float64Array';
 const paramType=p=>p.kind==='typed_snapshot'?p.type:p.kind==='tuple'?'readonly ['+p.fields.map(f=>type(f.kind)).join(', ')+']':p.kind==='record_array'?'ReadonlyArray<'+paramType({...p,kind:'record'})+'>':p.kind==='nullable_record'?paramType({...p,kind:'record'})+' | null':p.kind==='record'?'{ '+p.fields.map(f=>'readonly '+JSON.stringify(f.name)+': '+type(f.kind)).join('; ')+' }':type(p.kind);
 function writeValueFacade(result,out,valueABI,specializedFacade=false,reuseResultBuffer=false,dynamicResult=false,lookup=false,recordArray=false){
   if(!valueABI.length)return;
@@ -37,7 +37,7 @@ function writeValueFacade(result,out,valueABI,specializedFacade=false,reuseResul
     "  const values=[];",
     "  for(let i=0;i<args.length;i++){",
     "    const p=spec.params[i],v=args[i];",
-    "    if(p.kind==='typed_snapshot'){values.push(typedSnapshot(v,p.type));continue;}",
+    "    if(p.kind==='typed_snapshot'){values.push(p.borrowBytes?typedBorrow(v,p.type):typedSnapshot(v,p.type));continue;}",
     "    if(p.kind==='tuple'){",
     "      if(!v||types.isProxy(v)||!Array.isArray(v)||Object.getPrototypeOf(v)!==Array.prototype||v.length!==p.fields.length||Object.hasOwn(v,Symbol.iterator))throw new TypeError('AXS tuple requires a fixed dense plain array');",
     "      for(let j=0;j<p.fields.length;j++){const d=Object.getOwnPropertyDescriptor(v,String(j));if(!d||!Object.hasOwn(d,'value')||typeof d.value!==(p.fields[j].kind==='num'?'number':'boolean'))throw new TypeError('AXS tuple element');values.push(d.value);}",

@@ -25,7 +25,7 @@ fn scalar(s:&State,v:Scalar)->Res<()>{
     Ok(())
 }
 fn value(s:&State,v:Value)->Res<()>{
-    if matches!(v,Value::Choice{..}|Value::Buffer{..}){return fail("internal guarded alias escaped lowering");}
+    if matches!(v,Value::Choice{..}|Value::Buffer{..}|Value::ByteBuffer{..}){return fail("internal guarded alias escaped lowering");}
     if let Some(x)=v.scalar(){return scalar(s,x);}
     if let Value::Ref{object}=v{if !s.heap.contains_key(&object){return fail("dangling object reference");}}
     Ok(())
@@ -81,7 +81,7 @@ fn block(xs:&[Inst],s:&mut State,d:&mut Definitions,sigs:&Signatures,end:End<'_>
             }
             Inst::Select{dst,cond,yes,no}=>{
                 scalar(s,*cond)?;scalar(s,*yes)?;scalar(s,*no)?;
-                if cond.kind!=Kind::Bool||yes.kind==Kind::Buffer||yes.kind!=no.kind||dst.kind!=yes.kind{return fail("invalid select kinds");}
+                if cond.kind!=Kind::Bool||matches!(yes.kind,Kind::Buffer|Kind::ByteBuffer)||yes.kind!=no.kind||dst.kind!=yes.kind{return fail("invalid select kinds");}
                 define(s,d,*dst)?;
             }
             Inst::OwnedAlloc{object,length}=>{
@@ -127,12 +127,12 @@ fn block(xs:&[Inst],s:&mut State,d:&mut Definitions,sigs:&Signatures,end:End<'_>
             }
             Inst::RecordLoad{buffer,index,stride,field,dst}=>{
                 scalar(s,*buffer)?;scalar(s,*index)?;
-                if buffer.kind!=Kind::Buffer||index.kind!=Kind::Num||dst.kind!=Kind::Num||!(1..=32).contains(stride)||field>=stride{return fail("invalid checked record load");}
+                if !matches!(buffer.kind,Kind::Buffer|Kind::ByteBuffer)||buffer.kind==Kind::ByteBuffer&&(*stride!=1||*field!=0)||index.kind!=Kind::Num||dst.kind!=Kind::Num||!(1..=32).contains(stride)||field>=stride{return fail("invalid checked record load");}
                 define(s,d,*dst)?;
             }
             Inst::BufferLength{buffer,dst}=>{
                 scalar(s,*buffer)?;
-                if buffer.kind!=Kind::Buffer||dst.kind!=Kind::Num{return fail("invalid buffer length kinds");}define(s,d,*dst)?;
+                if !matches!(buffer.kind,Kind::Buffer|Kind::ByteBuffer)||dst.kind!=Kind::Num{return fail("invalid buffer length kinds");}define(s,d,*dst)?;
             }
             Inst::BufferLoad{buffer,index,fallback,dst}=>{
                 scalar(s,*buffer)?;scalar(s,*index)?;scalar(s,*fallback)?;
@@ -205,7 +205,7 @@ pub fn verify(m:&cir::Module)->Res<Verified<'_>>{
     if m.version!=1||m.functions.is_empty()||!m.functions.iter().any(|f|f.exported){return fail("invalid CIR module");}
     let mut sigs=Signatures::new();
     for f in &m.functions{
-        if f.ret==Kind::Buffer{return fail("borrowed buffer return unsupported");}
+        if matches!(f.ret,Kind::Buffer|Kind::ByteBuffer){return fail("borrowed buffer return unsupported");}
         if !name_ok(&f.name)||sigs.insert(f.name.clone(),(f.params.iter().map(|p|p.kind).collect(),f.ret)).is_some(){return fail("invalid CIR function name");}
     }
     for f in &m.functions{

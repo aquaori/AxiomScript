@@ -12,7 +12,7 @@ pub struct Export{pub name:String,pub arity:usize,pub max_rows:u32,pub buffers:u
 pub fn emit(m:&Verified<'_>,target:Target,checked:bool)->(String,Vec<Export>){
     let mut out=String::new();let mut exports=Vec::new();
     for f in &m.module().functions{
-        if !f.exported||f.ret==Kind::Buffer||f.params.is_empty()||f.params.len()>32||f.params.iter().any(|p|p.kind==Kind::Bool){continue;}
+        if !f.exported||f.ret==Kind::Buffer||f.params.is_empty()||f.params.len()>32||f.params.iter().any(|p|matches!(p.kind,Kind::Bool|Kind::ByteBuffer)){continue;}
         let vector_safe=!m.module().functions.iter().any(|g|g.name==format!("soa_{}",f.name)||g.name==format!("{}_soa",f.name))&&f.ret==Kind::Num&&f.params.iter().all(|p|p.kind==Kind::Num)&&f.body.iter().all(|i|matches!(i,Inst::Number{..}|Inst::Boolean{..}|Inst::Unary{..}|Inst::Binary{..}|Inst::Select{..}|Inst::Return{..}))&&!checked;
         let n=f.params.iter().filter(|p|p.kind==Kind::Num).count();
         if n==0{continue;}

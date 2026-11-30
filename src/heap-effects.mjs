@@ -63,6 +63,12 @@ export function summarizeHeapEffects(hir,report){
     case 'unary':sub(x.value,'value');return new Set([scalar]);
     case 'binary':sub(x.left,'left');sub(x.right,'right');return new Set([scalar]);
     case 'call':return invoke(x.function,x.args.map((v,i)=>sub(v,'args.'+i)));
+    case 'grid_size':case 'grid_row_index':case 'grid_row_size':case 'grid_row_get':case 'grid_row_pop':case 'grid_row_search':{
+     const t=env.get(x.id)??new Set([unknown]);emit(out.reads,t,'nested-vector');
+     if(x.row)sub(x.row,'row');if(x.index)sub(x.index,'index');if(x.fallback)sub(x.fallback,'fallback');
+     if(x.op==='grid_row_search'){sub(x.value,'value');sub(x.start,'start');}
+     if(x.op==='grid_row_pop')emit(out.writes,t,'nested-vector');return new Set([scalar]);
+    }
     case 'vec_search':{sub(x.value,'value');sub(x.start,'start');emit(out.reads,env.get(x.id)??new Set([unknown]),'vector');return new Set([scalar]);}
     case 'vec_size':case 'vec_get':case 'vec_pop':case 'vec_reduce':{const t=env.get(x.id)??new Set([unknown]);emit(out.reads,t,'vector');if(x.op==='vec_get')sub(x.index,'index');if(x.op==='vec_pop')emit(out.writes,t,'vector');if(x.op==='vec_get'||x.op==='vec_pop')return union(new Set([scalar]),sub(x.fallback,'fallback'));if(x.op==='vec_reduce'){sub(x.initial,'initial');invoke(x.function,[new Set([scalar]),new Set([scalar])]);}return new Set([scalar]);}
     case 'map_size':case 'map_has':case 'map_remove':case 'map_get':{
@@ -78,6 +84,11 @@ export function summarizeHeapEffects(hir,report){
    switch(s.op){
     case 'let':case 'assign':env.set(s.id,sub(s.value,'value'));break;
     case 'declare':env.set(s.id,new Set([unknown]));break;
+    case 'grid_init':{const site='a:'+f.name+':'+at;out.allocations.add(site);env.set(s.id,new Set([site]));for(const [i,r] of s.rows.entries())for(const [j,v] of r.entries())store(new Set([site]),'nested-vector',sub(v,'rows.'+i+'.'+j));break;}
+    case 'grid_append':case 'grid_clear':case 'grid_row_clear':case 'grid_row_push':case 'grid_row_splice':{
+     const t=env.get(s.id)??new Set([unknown]);emit(out.reads,t,'nested-vector');emit(out.writes,t,'nested-vector');if(s.row)sub(s.row,'row');if(s.start)sub(s.start,'start');if(s.count)sub(s.count,'count');
+     for(const [i,v] of (s.items??[]).entries())store(t,'nested-vector',sub(v,'items.'+i));break;
+    }
     case 'vec_init':{const site='a:'+f.name+':'+at;out.allocations.add(site);env.set(s.id,new Set([site]));for(const [i,v] of s.items.entries())store(new Set([site]),'vector',sub(v,'items.'+i));break;}
     case 'vec_splice':{sub(s.start,'start');sub(s.count,'count');const t=env.get(s.id)??new Set([unknown]);emit(out.reads,t,'vector');emit(out.writes,t,'vector');break;}
     case 'vec_sort':{const t=env.get(s.id)??new Set([unknown]);emit(out.reads,t,'vector');emit(out.writes,t,'vector');break;}

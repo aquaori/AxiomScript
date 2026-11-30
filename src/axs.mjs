@@ -15,8 +15,9 @@ export function invoke(args,input){
   if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'AXS compiler failed');
   return r.stdout;
 }
-export function compileIR(file,{entries,valueEntries,boundedMaps=false,narrowArrays=false,inferJS=false,projectRoot,projectConfig,persistentClass,persistentRowCoalesce=false,persistentHeaderCache=false,nativeBitwise=false,...options}={}){return compileHIR(extractHIR(file,{entries,valueEntries,boundedMaps,narrowArrays,inferJS,projectRoot,projectConfig,persistentClass,persistentRowCoalesce,persistentHeaderCache,nativeBitwise}),options);}
+export function compileIR(file,{entries,valueEntries,boundedMaps=false,narrowArrays=false,inferJS=false,projectRoot,projectConfig,persistentClass,persistentRowCoalesce=false,persistentHeaderCache=false,nativeBitwise=false,byteBuffers=false,...options}={}){return compileHIR(extractHIR(file,{entries,valueEntries,boundedMaps,narrowArrays,inferJS,projectRoot,projectConfig,persistentClass,persistentRowCoalesce,persistentHeaderCache,nativeBitwise,byteBuffers}),options);}
 export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',frameBudget=65536,plan,batch=false,joint=false,induction=true,zeroElision=true,remSpecialization='proven',scalarInline=false,semanticAudit=false,residueStrength=false}={}){
+  if(hir.functions.some(f=>f.params.some(p=>p.kind==='byte_buffer')&&(batch||f.params.some(p=>p.kind==='buffer'))))throw Error('byte buffers require non-batch read-only scalar-result ABI');
   if(batch&&hir.persistent_abi)throw Error('persistent state methods do not support independent row batching');
   if(batch&&hir.value_abi?.some(f=>f.identityPairs?.length))throw Error('identity witness ABI does not support raw row batching');
   if(batch&&hir.value_abi?.some(f=>f.output))throw Error('aggregate output ABI does not support batch');
@@ -45,7 +46,7 @@ const ctype=k=>k==='num'?'double':'int';
 export function nativeDispatch(exports,entry,checked=false){
   const candidates=entry?exports.filter(f=>f.name===entry):exports;
   if(!candidates.length)throw Error('unknown entry');
-  if(candidates.some(f=>f.params.includes('buffer')))throw Error('buffer arguments require addon or WASM target, not native CLI');
+  if(candidates.some(f=>f.params.some(k=>k==='buffer'||k==='byte_buffer')))throw Error('buffer arguments require addon or WASM target, not native CLI');
   const symbol=checked?'axs_checked_':'axs_fn_';
   const prototypes=candidates.map(f=>'extern '+ctype(f.ret)+' '+symbol+f.name+'('+ ([...(checked?['int32_t*']:[]),...f.params.map(ctype)].join(', ')||'void')+');');
   const cases=candidates.map(f=>{
@@ -66,7 +67,7 @@ export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false,
   if(result.joint)fs.writeFileSync(out+'.joint.json',JSON.stringify(result.joint,null,2));
   fs.writeFileSync(out+'.ll',result.llvm);fs.writeFileSync(out+'.cir.json',JSON.stringify(result.cir,null,2));
   const flags=['-O'+opt,'-fno-fast-math','-ffp-contract=off'];
-  if(target==='wasm'){flags.push('--target=wasm32','-nostdlib','-Wl,--no-entry',out+'.ll');if(result.batch_exports?.length||result.exports.some(f=>f.params.includes('buffer')))flags.push('-Wl,--export=__heap_base');}
+  if(target==='wasm'){flags.push('--target=wasm32','-nostdlib','-Wl,--no-entry',out+'.ll');if(result.batch_exports?.length||result.exports.some(f=>f.params.some(k=>k==='buffer'||k==='byte_buffer')))flags.push('-Wl,--export=__heap_base');}
   else{
     const wrapper=out+'.wrapper.c';
     fs.writeFileSync(wrapper,nativeDispatch(result.exports,dispatch?null:entry||result.exports[0].name,result.checked_native));

@@ -45,6 +45,11 @@ jobs:
           node tests/g23-typed-snapshot.mjs
           node tests/g23-projected-record.mjs
           node tests/g23-identity.mjs
+          node tests/g24-closures.mjs
+          node tests/g24-grids.mjs
+          node tests/g24-byte-buffers.mjs
+          node tests/g24-word-domain.mjs
+          node tests/g24-aggregate-helpers.mjs
           npm run test:ir
   corpus:
     runs-on: ubuntu-latest

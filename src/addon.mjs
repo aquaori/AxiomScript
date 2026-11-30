@@ -13,15 +13,20 @@ export function wrapper(exports,batches=[],checked=false,valueABI=[],persistentA
   if(state&&state.names.some(n=>names.includes(n)))throw Error('native state public export collision');
   const out=['#include <node_api.h>','#include <stdbool.h>','#include <stdint.h>','#define CHECK(x) do { if ((x)!=napi_ok) { napi_throw_error(env,0,"AXS N-API operation failed"); return NULL; } } while(0)'];
   out.push('static int buffer(napi_env,napi_value,double**,size_t*);');
+  if(exports.some(f=>f.params.includes('byte_buffer')))out.push('static int byte_buffer(napi_env env,napi_value v,const uint8_t **data,size_t *len){napi_typedarray_type kind; napi_value ab;size_t off;bool typed=false,regular=false,detached=false;void *ptr=NULL;if(napi_is_typedarray(env,v,&typed)!=napi_ok||!typed)return 0;if(napi_get_typedarray_info(env,v,&kind,len,&ptr,&ab,&off)!=napi_ok||kind!=napi_uint8_array)return 0;if(napi_is_arraybuffer(env,ab,&regular)!=napi_ok||!regular)return 0;if(napi_is_detached_arraybuffer(env,ab,&detached)!=napi_ok||detached)return 0;if(*len&&!ptr)return 0;*data=(const uint8_t*)ptr;return 1;}');
   if(aggregate.size||persistentABI)out.push('static int overlaps(const double*,size_t,const double*,size_t);');
   for(const f of exports){
-    if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name)||!['num','bool'].includes(f.ret)||!f.params.every(k=>['num','bool','buffer'].includes(k)))throw Error('invalid addon signature');
-    out.push('extern '+ctype(f.ret)+' '+symbol+f.name+'('+ ([...(checked?['int32_t*']:[]),...f.params.flatMap(k=>k==='buffer'?['double*','uint32_t']:[ctype(k)])].join(', ')||'void')+');');
+    if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name)||!['num','bool'].includes(f.ret)||!f.params.every(k=>['num','bool','buffer','byte_buffer'].includes(k)))throw Error('invalid addon signature');
+    out.push('extern '+ctype(f.ret)+' '+symbol+f.name+'('+ ([...(checked?['int32_t*']:[]),...f.params.flatMap(k=>k==='buffer'?['double*','uint32_t']:k==='byte_buffer'?['const uint8_t*','uint32_t']:[ctype(k)])].join(', ')||'void')+');');
     out.push('static napi_value wrap_'+f.name+'(napi_env env,napi_callback_info info){',
       '  size_t argc='+ (f.params.length+1)+'; napi_value args['+(f.params.length+1)+'],result;',
       '  CHECK(napi_get_cb_info(env,info,&argc,args,NULL,NULL));',
       '  if(argc!='+f.params.length+'){napi_throw_type_error(env,0,"AXS argument count mismatch");return NULL;}');
+    if(f.params.includes('byte_buffer')&&f.params.includes('buffer'))throw Error('mixed byte and mutable buffer ABI unsupported');
     for(const [i,k] of f.params.entries()){
+      if(k==='byte_buffer'){
+        out.push('  const uint8_t *a'+i+'=NULL; size_t n'+i+'=0; if(!byte_buffer(env,args['+i+'],&a'+i+',&n'+i+')||n'+i+'>10000000){napi_throw_type_error(env,0,"AXS borrowed Uint8Array required");return NULL;}');continue;
+      }
       if(k==='buffer'){
         out.push('  double *a'+i+'=NULL; size_t n'+i+'=0; if(!buffer(env,args['+i+'],&a'+i+',&n'+i+')||n'+i+'>10000000){napi_throw_type_error(env,0,"AXS borrowed Float64Array required");return NULL;}');
         continue;
@@ -38,7 +43,7 @@ export function wrapper(exports,batches=[],checked=false,valueABI=[],persistentA
       for(let i=0;i<f.params.length;i++)if(f.params[i]==='buffer')for(let j=i+1;j<f.params.length;j++)if(f.params[j]==='buffer')out.push('  if(overlaps(a'+i+',n'+i+',a'+j+',n'+j+')){napi_throw_type_error(env,0,"AXS persistent buffers overlap");return NULL;}');
     }
     if(checked)out.push('  int32_t status=0;');
-    out.push('  '+ctype(f.ret)+' v='+symbol+f.name+'('+[...(checked?['&status']:[]),...f.params.flatMap((k,i)=>k==='buffer'?['a'+i,'(uint32_t)n'+i]:['a'+i])].join(',')+');');
+    out.push('  '+ctype(f.ret)+' v='+symbol+f.name+'('+[...(checked?['&status']:[]),...f.params.flatMap((k,i)=>k==='buffer'||k==='byte_buffer'?['a'+i,'(uint32_t)n'+i]:['a'+i])].join(',')+');');
     if(checked)out.push('  if(status){if(status==1)napi_throw_range_error(env,0,"AXS owned array length");else if(status==3)napi_throw_type_error(env,0,"AXS record index");else napi_throw_error(env,0,"AXS native allocation failed");return NULL;}');
     out.push('  CHECK('+(f.ret==='num'?'napi_create_double':'napi_get_boolean')+'(env,v'+(f.ret==='bool'?'!=0':'')+',&result));return result;}');
   }

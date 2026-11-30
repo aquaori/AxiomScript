@@ -10,12 +10,12 @@ pub const OWNED_CAP:usize=4096;
 pub struct Scalar {pub reg:Reg,pub kind:Kind}
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(tag="kind",rename_all="snake_case")]
-pub enum Value { Num{reg:Reg}, Bool{reg:Reg,constant:Option<bool>}, Buffer{reg:Reg}, Ref{object:Obj}, Null, #[serde(skip)] Choice{reg:Reg,set:usize} }
+pub enum Value { Num{reg:Reg}, Bool{reg:Reg,constant:Option<bool>}, Buffer{reg:Reg}, ByteBuffer{reg:Reg}, Ref{object:Obj}, Null, #[serde(skip)] Choice{reg:Reg,set:usize} }
 impl Value {
     pub fn scalar(self)->Option<Scalar>{
-        match self {Self::Num{reg}=>Some(Scalar{reg,kind:Kind::Num}),Self::Bool{reg,..}=>Some(Scalar{reg,kind:Kind::Bool}),Self::Buffer{reg}=>Some(Scalar{reg,kind:Kind::Buffer}),_=>None}
+        match self {Self::Num{reg}=>Some(Scalar{reg,kind:Kind::Num}),Self::Bool{reg,..}=>Some(Scalar{reg,kind:Kind::Bool}),Self::Buffer{reg}=>Some(Scalar{reg,kind:Kind::Buffer}),Self::ByteBuffer{reg}=>Some(Scalar{reg,kind:Kind::ByteBuffer}),_=>None}
     }
-    pub fn from_scalar(s:Scalar)->Self{match s.kind{Kind::Num=>Self::Num{reg:s.reg},Kind::Bool=>Self::Bool{reg:s.reg,constant:None},Kind::Buffer=>Self::Buffer{reg:s.reg}}}
+    pub fn from_scalar(s:Scalar)->Self{match s.kind{Kind::Num=>Self::Num{reg:s.reg},Kind::Bool=>Self::Bool{reg:s.reg,constant:None},Kind::Buffer=>Self::Buffer{reg:s.reg},Kind::ByteBuffer=>Self::ByteBuffer{reg:s.reg}}}
 }
 #[derive(Debug,Clone,Serialize,Deserialize)]
 #[serde(tag="op",rename_all="snake_case")]

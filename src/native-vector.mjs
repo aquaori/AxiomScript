@@ -1,8 +1,15 @@
 export const nativeVectorC=String.raw`
 typedef struct {double *data;size_t len,cap;} AXSVector;
+static int axs_vec_reserve(AXSVector *v,size_t want){
+ if(want>UINT32_MAX||want>SIZE_MAX/sizeof(double))return 0;
+ if(want<=v->cap)return 1;
+ size_t cap=v->cap?v->cap:16;
+ while(cap<want){if(cap>UINT32_MAX/2u){cap=want;break;}cap*=2;}
+ if(cap>SIZE_MAX/sizeof(double))return 0;
+ double *p=realloc(v->data,cap*sizeof(double));if(!p)return 0;v->data=p;v->cap=cap;return 1;
+}
 static int axs_vec_push(AXSVector *v,double value){
- if(v->len>=UINT32_MAX)return 0;
- if(v->len==v->cap){if(v->cap>SIZE_MAX/2)return 0;size_t cap=v->cap?v->cap*2:16;if(cap>UINT32_MAX)cap=UINT32_MAX;if(cap>SIZE_MAX/sizeof(double))return 0;double *p=realloc(v->data,cap*sizeof(double));if(!p)return 0;v->data=p;v->cap=cap;}
+ if(v->len>=UINT32_MAX||!axs_vec_reserve(v,v->len+1))return 0;
  v->data[v->len++]=value;return 1;
 }
 static int axs_vec_get(const AXSVector *v,double i,double *out){
@@ -31,6 +38,34 @@ static void axs_vec_splice(AXSVector *v,double start,double count){
  if(!n)return;
  if(remaining>n)memmove(v->data+i,v->data+i+n,(remaining-n)*sizeof(double));
  v->len-=n;
+}
+// Insertion/deletion with all source arguments evaluated before mutation.
+static int axs_vec_replace(AXSVector *v,double start,double count,const double *items,size_t n){
+ size_t i=axs_vec_start(v->len,start),remaining=v->len-i,del=0;
+ if(!isnan(count)&&count>0){count=trunc(count);del=count>=(double)remaining?remaining:(size_t)count;}
+ size_t base=v->len-del;if(n>UINT32_MAX-base||!axs_vec_reserve(v,base+n))return 0;
+ if(remaining>del&&n!=del)memmove(v->data+i+n,v->data+i+del,(remaining-del)*sizeof(double));
+ if(n)memcpy(v->data+i,items,n*sizeof(double));v->len=base+n;return 1;
+}
+// Each row exclusively owns its data. Index aliases never store a pointer
+// across append/reallocation. Clear invalidates all row indices at once.
+typedef struct {AXSVector *rows;size_t len,cap;} AXSGrid;
+static void axs_grid_clear(AXSGrid *g){
+ for(size_t i=0;i<g->len;i++)free(g->rows[i].data);g->len=0;
+}
+static void axs_grid_destroy(AXSGrid *g){axs_grid_clear(g);free(g->rows);g->rows=NULL;g->cap=0;}
+static int axs_grid_append(AXSGrid *g,const double *items,size_t n){
+ if(g->len>=UINT32_MAX)return 0;
+ if(g->len==g->cap){
+  size_t cap=g->cap?(g->cap>UINT32_MAX/2u?UINT32_MAX:g->cap*2):16;
+  if(cap>SIZE_MAX/sizeof(AXSVector))return 0;
+  AXSVector *p=realloc(g->rows,cap*sizeof(AXSVector));if(!p)return 0;g->rows=p;g->cap=cap;
+ }
+ AXSVector v={0};if(!axs_vec_reserve(&v,n))return 0;
+ if(n)memcpy(v.data,items,n*sizeof(double));v.len=n;g->rows[g->len++]=v;return 1;
+}
+static int axs_grid_index(const AXSGrid *g,double x,size_t *out){
+ if(!(x>=0&&x<(double)g->len)||trunc(x)!=x)return 0;*out=(size_t)x;return 1;
 }
 // Stable numeric order. NaN breaks comparator consistency for a-b;
 // explicitly reject this domain instead of silently choosing V8-specific

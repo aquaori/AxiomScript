@@ -180,9 +180,9 @@ impl Lower<'_>{
         Ok(())
     }
     fn get_field(&mut self,v:Value,field:&str,s:&State,out:&mut Vec<Inst>)->Res<Value>{
-        if let Value::Buffer{reg}=v{
+        if let Value::Buffer{reg}|Value::ByteBuffer{reg}=v{
             if field!="length"{return err("borrowed buffer supports only length and explicit indexed fallback");}
-            let dst=self.new_reg(Kind::Num);out.push(Inst::BufferLength{buffer:Scalar{reg,kind:Kind::Buffer},dst});return Ok(Value::from_scalar(dst));
+            let dst=self.new_reg(Kind::Num);out.push(Inst::BufferLength{buffer:Scalar{reg,kind:v.scalar().unwrap().kind},dst});return Ok(Value::from_scalar(dst));
         }
         if let Value::Ref{object}=v{
             if s.heap.get(&object).is_some_and(|h|h.contains_key("$axs$owned64")){
@@ -229,7 +229,7 @@ impl Lower<'_>{
         let mut ai=Vec::new();let mut bi=Vec::new();
         let av=scalar(self.expr(yes,&mut a,&mut ai)?)?;
         let bv=scalar(self.expr(no,&mut b,&mut bi)?)?;
-        if av.kind!=bv.kind||av.kind==Kind::Buffer{return err("conditional result must have one scalar kind");}
+        if av.kind!=bv.kind||matches!(av.kind,Kind::Buffer|Kind::ByteBuffer){return err("conditional result must have one scalar kind");}
         let needed=s.vars.keys().copied().collect();
         self.reclaim(&mut a,&needed,&mut ai)?;self.reclaim(&mut b,&needed,&mut bi)?;
         if !cir::same_shape(&a.heap,&s.heap)||!cir::same_shape(&b.heap,&s.heap){return err("conditional expression changes reference topology");}
@@ -260,7 +260,7 @@ impl Lower<'_>{
                 out.push(Inst::Alloc{object});s.heap.insert(object,BTreeMap::new());
                 for f in fields{
                     if f.name=="__proto__"||f.name.starts_with("$axs$")||s.heap[&object].contains_key(&f.name){return err("invalid object field");}
-                    let value=self.expr(&f.value,s,out)?;if matches!(value,Value::Choice{..}|Value::Buffer{..}){return err("guarded reference fields are unsupported");}
+                    let value=self.expr(&f.value,s,out)?;if matches!(value,Value::Choice{..}|Value::Buffer{..}|Value::ByteBuffer{..}){return err("guarded reference fields are unsupported");}
                     s.heap.get_mut(&object).unwrap().insert(f.name.clone(),value);
                     out.push(Inst::Store{object,field:f.name.clone(),value});
                 }
@@ -279,7 +279,7 @@ impl Lower<'_>{
                 out.push(Inst::Store{object,field:"$axs$array".into(),value:Value::Null});
                 out.push(Inst::Store{object,field:"length".into(),value:length});
                 for (i,e) in items.iter().enumerate(){
-                    let field=format!("$axs${i}");let value=self.expr(e,s,out)?;if matches!(value,Value::Choice{..}|Value::Buffer{..}){return err("guarded reference fields are unsupported");}
+                    let field=format!("$axs${i}");let value=self.expr(e,s,out)?;if matches!(value,Value::Choice{..}|Value::Buffer{..}|Value::ByteBuffer{..}){return err("guarded reference fields are unsupported");}
                     s.heap.get_mut(&object).unwrap().insert(field.clone(),value);
                     out.push(Inst::Store{object,field,value});
                 }
@@ -305,7 +305,7 @@ impl Lower<'_>{
             Expr::RecordLoad{buffer,index,stride,field}=>{
                 let buffer=scalar(self.expr(buffer,s,out)?)?;
                 let index=scalar(self.expr(index,s,out)?)?;
-                if buffer.kind!=Kind::Buffer||index.kind!=Kind::Num||!(1..=32).contains(stride)||field>=stride{return err("invalid packed record load");}
+                if !matches!(buffer.kind,Kind::Buffer|Kind::ByteBuffer)||buffer.kind==Kind::ByteBuffer&&(*stride!=1||*field!=0)||index.kind!=Kind::Num||!(1..=32).contains(stride)||field>=stride{return err("invalid packed record load");}
                 let dst=self.new_reg(Kind::Num);
                 out.push(Inst::RecordLoad{buffer,index,stride:*stride,field:*field,dst});Ok(Value::from_scalar(dst))
             }
@@ -360,7 +360,7 @@ impl Lower<'_>{
                     return Ok(Value::from_scalar(dst));
                 }
                 let a=self.expr(left,s,out)?;let b=self.expr(right,s,out)?;
-                if matches!(a,Value::Buffer{..})||matches!(b,Value::Buffer{..}){return err("borrowed buffer identity/comparison unsupported");}
+                if matches!(a,Value::Buffer{..}|Value::ByteBuffer{..})||matches!(b,Value::Buffer{..}|Value::ByteBuffer{..}){return err("borrowed buffer identity/comparison unsupported");}
                 if op=="==="||op=="!=="{
                     if matches!(a,Value::Choice{..})||matches!(b,Value::Choice{..}){
                         if self.candidates(a).is_ok()&&self.candidates(b).is_ok(){
@@ -480,7 +480,7 @@ impl Lower<'_>{
             }
             return Ok(());
         }
-        if matches!(v,Value::Choice{..}|Value::Buffer{..}){return err("guarded reference or borrowed buffer fields are unsupported");}
+        if matches!(v,Value::Choice{..}|Value::Buffer{..}|Value::ByteBuffer{..}){return err("guarded reference or borrowed buffer fields are unsupported");}
         if let Value::Ref{object}=target{
             s.heap.get_mut(&object).unwrap().insert(field.to_owned(),v);
             out.push(Inst::Store{object,field:field.to_owned(),value:v});return Ok(());
@@ -768,7 +768,7 @@ pub fn lower_with_cache(m:&hir::Module,budget:usize,cache:&mut crate::pac::Cache
     if m.version!=1||m.functions.is_empty()||m.functions.len()>1024||!(1..=4096).contains(&budget){return err("invalid HIR version or compilation budget");}
     let mut signatures=BTreeMap::new();
     for f in &m.functions{
-        if f.ret==Kind::Buffer{return err("borrowed buffer cannot escape as a return value");}
+        if matches!(f.ret,Kind::Buffer|Kind::ByteBuffer){return err("borrowed buffer cannot escape as a return value");}
         if !valid_name(&f.name)||signatures.insert(f.name.clone(),(f.params.iter().map(|p|p.kind).collect(),f.ret)).is_some(){return err("invalid or duplicate function name");}
     }
     let mut inline=BTreeMap::new();

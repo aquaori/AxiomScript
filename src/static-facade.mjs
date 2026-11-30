@@ -44,8 +44,8 @@ export function emitValueFunction(f,i,{reuseResultBuffer=false,wasm=false,dynami
  for(const [j,p] of f.params.entries()){
   const v=params[j];
   if(p.kind==='typed_snapshot'){
-   const pack='typedPack'+j;lines.push('const '+pack+'=typedSnapshot('+v+','+JSON.stringify(p.type)+');');
-   if(wasm){const cap='typedCap'+i+'_'+j,scratch='typedScratch'+i+'_'+j;prefix.push('let '+cap+'=128,'+scratch+'=reserve('+cap+');');lines.push('if('+pack+'.length>'+cap+'){'+scratch+'=resize('+scratch+','+pack+'.length);'+cap+'='+pack+'.length;}view('+scratch+','+cap+').set('+pack+');');args.push(scratch,pack+'.length');}else args.push(pack);
+   const pack='typedPack'+j;lines.push('const '+pack+'='+(p.borrowBytes?'typedBorrow':'typedSnapshot')+'('+v+','+JSON.stringify(p.type)+');');
+   if(wasm){const cap='typedCap'+i+'_'+j,scratch='typedScratch'+i+'_'+j;prefix.push('let '+cap+'=128,'+scratch+'=reserve('+cap+');');if(p.borrowBytes){lines.push('const need'+j+'=Math.ceil('+pack+'.length/8);if(need'+j+'>'+cap+'){'+scratch+'=resize('+scratch+',need'+j+');'+cap+'=need'+j+';}new Uint8Array(raw.memory.buffer,'+scratch+','+pack+'.length).set('+pack+');');}else lines.push('if('+pack+'.length>'+cap+'){'+scratch+'=resize('+scratch+','+pack+'.length);'+cap+'='+pack+'.length;}view('+scratch+','+cap+').set('+pack+');');args.push(scratch,pack+'.length');}else args.push(pack);
    continue;
   }
   if(p.kind==='record_array'){

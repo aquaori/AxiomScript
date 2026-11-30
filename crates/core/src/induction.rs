@@ -6,6 +6,10 @@ use std::collections::{BTreeMap,BTreeSet};
 #[derive(Default)]
 pub struct Proofs{
     pub slots:BTreeSet<usize>,
+    pub word32:BTreeSet<usize>, // finite exact integer in signed/unsigned 32-bit union
+    pub word_exact:BTreeSet<usize>, // lossless i64 representation, excludes -0
+    pub word_steps:BTreeMap<usize,usize>, // checked unit increment -> header index
+    pub word_slots:BTreeSet<usize>, // all reaching writes satisfy word_exact
     pub integral:BTreeSet<usize>, // every finite reaching value is an integer
     pub magnitude:BTreeMap<usize,f64>, // finite bounded or NaN, never infinity
     pub nonnegative:BTreeSet<usize>, // nonnegative or NaN; excludes negative zero
@@ -183,8 +187,28 @@ fn inspect(prefix:&[Inst],header:&[Inst],cond:usize,body:&[Inst],all:&[Inst],def
         }
     }
 }
+// A forward loop bounded by a physical u32 buffer length. This proof
+// does not remove any buffer bounds checks or assume a stable descriptor:
+// even if the length varies, each taken iteration implies i < u32::MAX.
+fn inspect_buffer(prefix:&[Inst],header:&[Inst],cond:usize,body:&[Inst],all:&[Inst],p:&mut Proofs){
+    if !header.iter().all(|x|matches!(x,Inst::Number{..}|Inst::SlotLoad{..}|Inst::BufferLength{..}|Inst::Binary{..}))
+        ||!matches!(body.last(),Some(Inst::Continue))
+        ||body.iter().any(|x|matches!(x,Inst::If{..}|Inst::Join{..}|Inst::Loop{..}|Inst::Break|Inst::Return{..})){return;}
+    let Some((idx,len))=header.iter().find_map(|x|match x{
+        Inst::Binary{dst,operator,left,right} if dst.reg==cond&&operator=="<"=>Some((left.reg,right.reg)),_=>None
+    })else{return;};
+    if !header.iter().any(|x|matches!(x,Inst::BufferLength{dst,..} if dst.reg==len)){return;}
+    let Some(slot)=header.iter().find_map(|x|match x{Inst::SlotLoad{slot,dst} if dst.reg==idx&&dst.kind==Kind::Num=>Some(*slot),_=>None})else{return;};
+    if stores(all,slot)!=1{return;}
+    let Some((pos,init))=prefix.iter().enumerate().find_map(|(i,x)|match x{Inst::SlotInit{slot:s,value} if *s==slot=>Some((i,value.reg)),_=>None})else{return;};
+    if !number(&prefix[..pos],init,0.0){return;}
+    let Some((at,step))=body.iter().enumerate().find_map(|(i,x)|match x{Inst::SlotStore{slot:s,value} if *s==slot=>Some((i,value.reg)),_=>None})else{return;};
+    let Some((left,right))=body[..at].iter().find_map(|x|match x{Inst::Binary{dst,operator,left,right} if dst.reg==step&&operator=="+"=>Some((left.reg,right.reg)),_=>None})else{return;};
+    if left!=idx||!(number(&body[..at],right,1.0)||number(header,right,1.0)||number(prefix,right,1.0)){return;}
+    p.word_steps.insert(step,idx);
+}
 fn walk(xs:&[Inst],all:&[Inst],defs:&LengthDefs,p:&mut Proofs){for(i,x)in xs.iter().enumerate(){match x{
-    Inst::Loop{header,cond,body}=>{inspect(&xs[..i],header,cond.reg,body,all,defs,p);walk(header,all,defs,p);walk(body,all,defs,p);}
+    Inst::Loop{header,cond,body}=>{inspect(&xs[..i],header,cond.reg,body,all,defs,p);inspect_buffer(&xs[..i],header,cond.reg,body,all,p);walk(header,all,defs,p);walk(body,all,defs,p);}
     Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{walk(yes,all,defs,p);walk(no,all,defs,p);}
     _=>{}
 }}}
@@ -310,4 +334,39 @@ fn nonnegative_regs(f:&cir::Function)->BTreeSet<usize>{
     loop{let next:BTreeSet<_>=valid.iter().filter(|k|rules[*k].iter().all(|r|r.as_ref().is_some_and(|deps|deps.iter().all(|d|valid.contains(d))))).copied().collect();if next==valid{break;}valid=next;}
     valid.into_iter().filter_map(|k|match k{Reg(r)=>Some(r),_=>None}).collect()
 }
-pub fn derive(f:&cir::Function)->Proofs{let mut p=Proofs::default();let mut defs=LengthDefs::default();defs.scan(&f.body);walk(&f.body,&f.body,&defs,&mut p);p.integral=integral_regs(f);p.magnitude=magnitude_regs(f);p.nonnegative=nonnegative_regs(f);p}
+// Finite word-domain closure over all reaching definitions, including loop
+// carried slots. Unlike integral/magnitude, this excludes NaN and infinity.
+// Only operations with unconditional finite integer results are seeds.
+fn word32_regs(f:&cir::Function,exact:bool,steps:&BTreeMap<usize,usize>)->(BTreeSet<usize>,BTreeSet<usize>){
+    #[derive(Clone,Copy,Ord,PartialOrd,Eq,PartialEq)]
+    enum Key{Reg(usize),Slot(usize)}
+    use Key::{Reg,Slot};
+    type Rules=BTreeMap<Key,Vec<Vec<Key>>>;
+    fn scan(xs:&[Inst],r:&mut Rules,init:&mut BTreeSet<usize>,exact:bool){
+        for x in xs{match x{
+            Inst::Number{dst,bits}=>{
+                let v=f64::from_bits(*bits);
+                if v.is_finite()&&v.fract()==0.0&&v>=i32::MIN as f64&&v<=u32::MAX as f64&&(!exact||*bits!=(-0.0f64).to_bits()){r.insert(Reg(*dst),vec![vec![]]);}
+            }
+            Inst::SlotInit{slot,value}|Inst::SlotStore{slot,value} if value.kind==Kind::Num=>{
+                if matches!(x,Inst::SlotInit{..}){init.insert(*slot);}
+                r.entry(Slot(*slot)).or_default().push(vec![Reg(value.reg)]);
+            }
+            Inst::SlotLoad{slot,dst} if dst.kind==Kind::Num=>{r.insert(Reg(dst.reg),vec![vec![Slot(*slot)]]);}
+            Inst::Binary{dst,operator,..} if dst.kind==Kind::Num&&matches!(operator.as_str(),"&"|"|"|"^"|"<<"|">>"|">>>"|"imul")=>{r.insert(Reg(dst.reg),vec![vec![]]);}
+            Inst::Unary{dst,operator,..} if dst.kind==Kind::Num&&matches!(operator.as_str(),"~"|"to_u8"|"to_i8"|"to_u16"|"to_i16"|"to_u32"|"to_i32")=>{r.insert(Reg(dst.reg),vec![vec![]]);}
+            Inst::Select{dst,yes,no,..} if dst.kind==Kind::Num=>{r.insert(Reg(dst.reg),vec![vec![Reg(yes.reg),Reg(no.reg)]]);}
+            Inst::OwnedLength{dst,..}|Inst::BufferLength{dst,..}=>{r.insert(Reg(dst.reg),vec![vec![]]);}
+            Inst::RecordLoad{buffer,dst,..} if buffer.kind==Kind::ByteBuffer=>{r.insert(Reg(dst.reg),vec![vec![]]);}
+            Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{scan(yes,r,init,exact);scan(no,r,init,exact);}
+            Inst::Loop{header,body,..}=>{scan(header,r,init,exact);scan(body,r,init,exact);}
+            _=>{}
+        }}
+    }
+    let mut r=Rules::new();let mut init=BTreeSet::new();scan(&f.body,&mut r,&mut init,exact);
+    for (&step,&idx) in steps{r.insert(Reg(step),vec![vec![Reg(idx)]]);}
+    let mut valid:BTreeSet<_>=r.keys().filter(|k|match k{Reg(_)=>true,Slot(s)=>init.contains(s)}).copied().collect();
+    loop{let next:BTreeSet<_>=valid.iter().filter(|k|r[*k].iter().flatten().all(|d|valid.contains(d))).copied().collect();if next==valid{break;}valid=next;}
+    (valid.iter().filter_map(|k|match k{Reg(r)=>Some(*r),_=>None}).collect(),valid.iter().filter_map(|k|match k{Slot(s)=>Some(*s),_=>None}).collect())
+}
+pub fn derive(f:&cir::Function)->Proofs{let mut p=Proofs::default();let mut defs=LengthDefs::default();defs.scan(&f.body);walk(&f.body,&f.body,&defs,&mut p);p.word32=word32_regs(f,false,&p.word_steps).0;(p.word_exact,p.word_slots)=word32_regs(f,true,&p.word_steps);p.integral=integral_regs(f);p.magnitude=magnitude_regs(f);p.nonnegative=nonnegative_regs(f);p}

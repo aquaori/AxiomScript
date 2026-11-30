@@ -41,9 +41,12 @@ try{
  assert.throws(()=>facade.project({x:1,y:'2',enabled:true},2),TypeError);
  assert.match(fs.readFileSync(rb+'.d.mts','utf8'),/readonly "x": number/);
  fs.writeFileSync(p,'/** @axsValue */\nexport function bad(p:{x:number}):number{p.x=2;return p.x;}');assert.throws(()=>compileIR(p));
- fs.writeFileSync(p,'/** @axsValue */\nexport function bad(p:{x:number},q:{x:number}):boolean{return p===q;}');assert.throws(()=>compileIR(p));
+ fs.writeFileSync(p,'/** @axsValue */\nexport function same(p:{x:number},q:{x:number}):boolean{return p===q;}');
+ const identity=compileIR(p),identityBin=linkAddon(identity,path.join(dir,'identity.node')),identityFacade=await import(pathToFileURL(identityBin+'.mjs').href);
+ const sameRecord={x:NaN};assert.equal(identityFacade.same(sameRecord,sameRecord),true);assert.equal(identityFacade.same(sameRecord,{x:NaN}),false);
+ fs.writeFileSync(p,'/** @axsValue */\nexport function bad(p:{x:number},q:{x:number}):boolean{p=q;return p===q;}');assert.throws(()=>compileIR(p));
  fs.writeFileSync(p,'/** @axsValue */\nexport function bad(p:{x?:number}):number{return p.x??0;}');assert.throws(()=>compileIR(p));
- console.log('scalar-record ABI: 8 exact facade checks, proxy/getter/type rejection and mutation/identity/optional-field rejection');
+ console.log('scalar-record ABI: 8 exact facade checks, proxy/getter/type rejection and call-local identity checks and mutation/identity-rebinding/optional-field rejection');
  const arrayCode='interface P{x:number;y:number} const distance=(x:number,y:number,p:P):number=>0; const hit=(x:number,points:P[],radius:number):boolean=>{for(let i=0;i<points.length;i++){const q=points[i]!;if((q.x-x)**2+q.y**2<=radius**2)return true;}return false;}; export function unrelated():number{return Math.random();}';
  fs.writeFileSync(p,arrayCode);assert.throws(()=>compileIR(p));
  const options={entries:['hit'],valueEntries:['hit'],batch:true};

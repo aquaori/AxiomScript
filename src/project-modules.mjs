@@ -36,7 +36,27 @@ export function staticInitializer(ts,n,resolve,known,builtin,depth=0){
  if(ts.isStringLiteral(n)||ts.isNoSubstitutionTemplateLiteral(n))return scalar(n.text);
  if(n.kind===ts.SyntaxKind.TrueKeyword||n.kind===ts.SyntaxKind.FalseKeyword)return scalar(n.kind===ts.SyntaxKind.TrueKeyword);
  if(n.kind===ts.SyntaxKind.NullKeyword)return {kind:'null',value:null};
- if(ts.isIdentifier(n))return known.get(resolve(n))??null;
+ if(ts.isIdentifier(n)){const v=known.get(resolve(n));return v&&v.kind!=='mutable'?v:null;}
+ if(ts.isPropertyAccessExpression(n)&&!n.questionDotToken&&ts.isIdentifier(n.expression)&&n.expression.text==='Math'&&builtin(n.expression)){
+  const k=n.name.text;if(['E','LN2','LN10','LOG2E','LOG10E','PI','SQRT1_2','SQRT2'].includes(k))return scalar(Math[k]);return null;
+ }
+ if(ts.isCallExpression(n)&&!n.questionDotToken&&!n.typeArguments&&ts.isPropertyAccessExpression(n.expression)&&!n.expression.questionDotToken&&ts.isIdentifier(n.expression.expression)&&n.expression.expression.text==='Math'&&builtin(n.expression.expression)){
+  const k=n.expression.name.text,a=n.arguments.map(recur);if(a.some(x=>!x||x.kind!=='number'))return null;
+  const v=a.map(x=>x.value);let r;
+  if(k==='pow'&&v.length===2&&Number.isSafeInteger(v[0])&&Number.isInteger(v[1])&&v[1]>=0&&v[1]<=64){
+   // Exact integer powers only; no target-specific libm approximation.
+   const b=BigInt(v[0])**BigInt(v[1]);if(b>BigInt(Number.MAX_SAFE_INTEGER)||b< -BigInt(Number.MAX_SAFE_INTEGER))return null;r=Object.is(v[0],-0)&&v[1]%2===1?-0:Number(b);
+  }else if(['abs','sqrt','floor','ceil','trunc','round'].includes(k)&&v.length===1)r=Math[k](v[0]);
+  else if(['min','max'].includes(k)&&v.length>0)r=Math[k](...v);
+  else return null;
+  return Number.isFinite(r)?scalar(r):null;
+ }
+ // The registry cannot be enumerated; a constant-key Symbol.for call
+ // may be discarded only when its result has no executable reference.
+ // No symbolic identity is materialized by this scalar evaluator.
+ if(ts.isCallExpression(n)&&!n.questionDotToken&&!n.typeArguments&&ts.isPropertyAccessExpression(n.expression)&&!n.expression.questionDotToken&&ts.isIdentifier(n.expression.expression)&&n.expression.expression.text==='Symbol'&&builtin(n.expression.expression)&&n.expression.name.text==='for'&&n.arguments.length===1){
+  const a=recur(n.arguments[0]);if(a?.kind==='string')return {kind:'opaque_symbol'};return null;
+ }
  if(ts.isPrefixUnaryExpression(n)){
   const a=recur(n.operand);if(!a)return null;
   if(n.operator===ts.SyntaxKind.ExclamationToken&&['number','boolean','string','null'].includes(a.kind))return scalar(!a.value);

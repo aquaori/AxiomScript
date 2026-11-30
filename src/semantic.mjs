@@ -7,7 +7,7 @@ import {summarizeHeapEffects} from './heap-effects.mjs';
 const fail=(at,why)=>{throw Error('semantic '+at+': '+why);};
 const id=x=>Number.isSafeInteger(x)&&x>=0&&x<=0xffffffff;
 const name=x=>typeof x==='string'&&x.length>0&&x.length<=4096;
-const kinds=new Set(['num','bool','buffer']);
+const kinds=new Set(['num','bool','buffer','byte_buffer']);
 const obj=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
 const array=(x,at)=>{if(!Array.isArray(x))fail(at,'expected array');return x;};
 const schema=(x,at,required,optional=[])=>{
@@ -19,6 +19,7 @@ const exprSpec={
  num:['bits'],bool:['value'],null:[],var:['id'],object:['fields'],array:['items'],typed_array:['items','length'],owned_array:['length'],
  index_or:['object','index','fallback'],get:['object','field'],get_index:['object','index'],array_get:['object','index'],array_length:['object'],record_load:['buffer','index','stride','field'],
  conditional:['cond','yes','no'],unary:['operator','value'],binary:['operator','left','right'],call:['function','args'],
+ grid_size:['id'],grid_row_index:['id','row'],grid_row_size:['id','row'],grid_row_get:['id','row','index','fallback'],grid_row_pop:['id','row','fallback'],grid_row_search:['id','row','mode','value','start'],
  vec_search:['id','mode','value','start'],vec_size:['id'],vec_get:['id','index','fallback'],vec_pop:['id','fallback'],vec_reduce:['id','function','initial'],map_size:['id'],map_get:['id','key','fallback'],map_has:['id','key'],map_remove:['id','key'],
  get_optional:['object','field','fallback'],has_optional:['object','field']
 };
@@ -26,6 +27,7 @@ const stmtSpec={
  let:['id','mutable','value'],declare:['id'],assign:['id','value'],set:['object','field','value'],
  set_index:['object','index','value'],set_dynamic_index:['object','index','value'],update_field:['object','field','operator','value'],
  if:['cond','yes','no'],while:['cond','body'],block:['body'],return:['value'],eval:['value'],break:[],continue:[],
+ grid_init:['id','rows'],grid_append:['id','items'],grid_clear:['id'],grid_row_clear:['id','row'],grid_row_push:['id','row','items'],grid_row_splice:['id','row','start','count','items'],
  vec_splice:['id','start','count'],vec_init:['id','items'],vec_push:['id','value'],vec_sort:['id','descending'],map_init:['id'],map_set:['id','key','value'],map_delete:['id','key'],map_clear:['id'],delete_optional:['object','field']
 };
 const unary=new Set(['-','!','~','to_u8','to_u16','to_u32','to_i8','to_i16','to_i32','to_f32','abs','sqrt','floor','ceil','trunc','round']),binary=new Set(['+','-','*','/','%','<','<=','>','>=','===','!==','&&','||','&','|','^','<<','>>','>>>','**','min','max','hypot','imul','==','!=']);
@@ -98,6 +100,15 @@ export function analyzeSemanticHIR(hir){
     case 'unary':if(!unary.has(x.operator))fail(at,'unsupported unary operator');sub(x.value,'value');break;
     case 'binary':if(!binary.has(x.operator))fail(at,'unsupported binary operator');sub(x.left,'left');sub(x.right,'right');break;
     case 'call':{const callee=signatures.get(x.function);if(!callee||!Array.isArray(x.args)||callee.params.length!==x.args.length)fail(at,'unknown call or arity');x.args.forEach((v,i)=>sub(v,'args.'+i));e.calls.add(x.function);callSites.push({at,callee:x.function,argumentBindings:x.args.map(v=>v.op==='var'?v.id:null)});break;}
+    case 'grid_size':case 'grid_row_index':case 'grid_row_size':case 'grid_row_get':case 'grid_row_pop':case 'grid_row_search':{
+     lookup(env,x.id,'grid',at);e.localReads.add(x.id);e.reads.add('nested-vector');
+     if(x.op!=='grid_size'){sub(x.row,'row');e.mayFail=true;}
+     if(x.op==='grid_row_get')sub(x.index,'index');
+     if(x.op==='grid_row_get'||x.op==='grid_row_pop')sub(x.fallback,'fallback');
+     if(x.op==='grid_row_pop'){e.writes.add('nested-vector');e.mayMutateReference=true;}
+     if(x.op==='grid_row_search'){if(!['indexOf','includes'].includes(x.mode))fail(at,'invalid grid search mode');sub(x.value,'value');sub(x.start,'start');e.mayLoop=true;}
+     break;
+    }
     case 'vec_search':lookup(env,x.id,'vector',at);if(!['indexOf','includes'].includes(x.mode))fail(at,'invalid vector search mode');e.localReads.add(x.id);sub(x.value,'value');sub(x.start,'start');e.reads.add('vector');e.mayLoop=true;break;
     case 'vec_size':case 'vec_get':case 'vec_pop':case 'vec_reduce':lookup(env,x.id,'vector',at);e.localReads.add(x.id);e.reads.add('vector');if(x.op==='vec_get')sub(x.index,'index');if(x.op==='vec_get'||x.op==='vec_pop')sub(x.fallback,'fallback');if(x.op==='vec_pop'){e.writes.add('vector');e.mayMutateReference=true;}if(x.op==='vec_reduce'){sub(x.initial,'initial');const f=signatures.get(x.function);if(!f||f.params.length!==2||f.params.some(p=>p.kind!=='num')||f.ret!=='num')fail(at,'invalid reducer');e.calls.add(x.function);callSites.push({at,callee:x.function,argumentBindings:[null,null],implicit:'vector-reducer'});e.mayLoop=true;}break;
     case 'map_size':case 'map_get':case 'map_has':case 'map_remove':lookup(env,x.id,'map',at);e.localReads.add(x.id);e.reads.add('collection');if(x.op!=='map_size')sub(x.key,'key');if(x.op==='map_get')sub(x.fallback,'fallback');if(x.op==='map_remove'){e.writes.add('collection');e.mayMutateReference=true;}break;
@@ -115,6 +126,14 @@ export function analyzeSemanticHIR(hir){
      case 'let':if(typeof x.mutable!=='boolean')fail(loc,'invalid mutability');sub(x.value,'value');declare(env,x.id,'value',loc);mutable.set(x.id,x.mutable);t.gen=x.id;break;
      case 'declare':declare(env,x.id,'value',loc);mutable.set(x.id,true);t.kill=x.id;break;
      case 'assign':lookup(env,x.id,'value',loc);if(!mutable.get(x.id))fail(loc,'assignment to immutable binding '+x.id);sub(x.value,'value');t.gen=x.id;break;
+     case 'grid_init':{const rows=array(x.rows,loc);if(rows.length>4096)fail(loc,'nested vector literal row limit');for(const [i,r] of rows.entries()){const items=array(r,loc);if(items.length>64)fail(loc,'nested vector row literal limit');items.forEach((v,j)=>sub(v,'rows.'+i+'.'+j));}declare(env,x.id,'grid',loc);t.gen=x.id;e.mayAllocate=e.mayFail=true;break;}
+     case 'grid_append':case 'grid_clear':case 'grid_row_clear':case 'grid_row_push':case 'grid_row_splice':{
+      lookup(env,x.id,'grid',loc);e.localReads.add(x.id);e.reads.add('nested-vector');e.writes.add('nested-vector');e.mayMutateReference=e.mayFail=true;
+      if(x.op.startsWith('grid_row_'))sub(x.row,'row');
+      if(x.op==='grid_row_splice'){sub(x.start,'start');sub(x.count,'count');}
+      if(['grid_append','grid_row_push','grid_row_splice'].includes(x.op)){const items=array(x.items,loc);if(items.length>64)fail(loc,'nested vector append limit');items.forEach((v,i)=>sub(v,'items.'+i));e.mayAllocate=true;}
+      if(x.op==='grid_clear'||x.op==='grid_row_splice')e.mayLoop=true;break;
+     }
      case 'vec_init':array(x.items,loc).forEach((v,i)=>sub(v,'items.'+i));declare(env,x.id,'vector',loc);t.gen=x.id;e.mayAllocate=e.mayFail=true;break;
      case 'vec_splice':lookup(env,x.id,'vector',loc);e.localReads.add(x.id);sub(x.start,'start');sub(x.count,'count');e.reads.add('vector');e.writes.add('vector');e.mayLoop=e.mayMutateReference=true;break;
      case 'vec_sort':lookup(env,x.id,'vector',loc);if(typeof x.descending!=='boolean')fail(loc,'invalid vector sort direction');e.localReads.add(x.id);e.reads.add('vector');e.writes.add('vector');e.mayAllocate=e.mayFail=e.mayLoop=e.mayMutateReference=true;break;
