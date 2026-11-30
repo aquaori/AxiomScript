@@ -35,14 +35,19 @@ export function wrapper(exports,batches=[],checked=false){
       'if(napi_is_arraybuffer(env,ab,&regular)!=napi_ok||!regular)return 0;',
       'if(napi_is_detached_arraybuffer(env,ab,&detached)!=napi_ok||detached)return 0;',
       'if((*len&&ptr==NULL)||((uintptr_t)ptr%8)!=0)return 0;*data=(double*)ptr;return 1;}');
+    if(batches.length)out.push('static int overlaps(const double *a,size_t n,const double *b,size_t m){if(!n||!m)return 0;uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;return x<=y?y-x<n*8:x-y<m*8;}');
     for(const f of batches){
-      if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name)||!Number.isSafeInteger(f.arity)||f.arity<1||f.arity>32||f.max_rows!==10000000)throw Error('invalid batch metadata');
-      out.push('extern int axs_batch_'+f.name+'(const double*,double*,uint32_t);',
-        'static napi_value bulk_'+f.name+'(napi_env env,napi_callback_info info){size_t argc=3,n=0,m=0;napi_value args[3],result;double *input=NULL,*output=NULL;',
+      const count=f.buffers||0;
+      if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name)||!Number.isSafeInteger(f.arity)||f.arity<1||f.arity>32||!Number.isSafeInteger(count)||count<0||f.arity+count>32||f.max_rows!==10000000)throw Error('invalid batch metadata');
+      const extra=Array.from({length:count},(_,i)=>i);
+      const argc=2+count;
+      out.push('extern int axs_batch_'+f.name+'(const double*,double*,uint32_t'+extra.map(()=>',double*,uint32_t').join('')+');',
+        'static napi_value bulk_'+f.name+'(napi_env env,napi_callback_info info){size_t argc='+(argc+1)+',n=0,m=0;napi_value args['+(argc+1)+'],result;double *input=NULL,*output=NULL;',
         'CHECK(napi_get_cb_info(env,info,&argc,args,NULL,NULL));',
-        'if(argc!=2||!buffer(env,args[0],&input,&n)||!buffer(env,args[1],&output,&m)||m>'+f.max_rows+'||n!=m*'+f.arity+'){napi_throw_type_error(env,0,"AXS batch requires correctly sized Float64Arrays");return NULL;}',
-        'uintptr_t a=(uintptr_t)input,b=(uintptr_t)output; if(m&&((a<=b&&b-a<n*8)||(b<a&&a-b<m*8))){napi_throw_type_error(env,0,"AXS batch buffers overlap");return NULL;}',
-        'int status=axs_batch_'+f.name+'(input,output,(uint32_t)m);if(status){if(status==3)napi_throw_error(env,0,"AXS native allocation failed");else if(status==4)napi_throw_type_error(env,0,"AXS record index");else napi_throw_range_error(env,0,"AXS batch or owned array length");return NULL;}CHECK(napi_get_undefined(env,&result));return result;}');
+        'if(argc!='+argc+'||!buffer(env,args[0],&input,&n)||!buffer(env,args[1],&output,&m)||m>'+f.max_rows+'||n!=m*'+f.arity+'){napi_throw_type_error(env,0,"AXS batch requires correctly sized Float64Arrays");return NULL;}',
+        'if(overlaps(input,n,output,m)){napi_throw_type_error(env,0,"AXS batch buffers overlap");return NULL;}');
+      for(const i of extra)out.push('double *shared'+i+'=NULL;size_t length'+i+'=0; if(!buffer(env,args['+(i+2)+'],&shared'+i+',&length'+i+')||length'+i+'>10000000||overlaps(input,n,shared'+i+',length'+i+')||overlaps(output,m,shared'+i+',length'+i+')){napi_throw_type_error(env,0,"AXS shared batch buffer invalid or overlaps row IO");return NULL;}');
+      out.push('int status=axs_batch_'+f.name+'(input,output,(uint32_t)m'+extra.map(i=>',shared'+i+', (uint32_t)length'+i).join('')+');if(status){if(status==3)napi_throw_error(env,0,"AXS native allocation failed");else if(status==4)napi_throw_type_error(env,0,"AXS record index");else napi_throw_range_error(env,0,"AXS batch or owned array length");return NULL;}CHECK(napi_get_undefined(env,&result));return result;}');
     }
   }
   out.push('static napi_value init(napi_env env,napi_value exports){');
