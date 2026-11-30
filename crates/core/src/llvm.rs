@@ -18,7 +18,7 @@ fn scan(xs:&[Inst],fields:&mut BTreeSet<(String,Kind)>,objects:&mut BTreeSet<usi
         _=>{}
     }}
 }
-struct Emitter<'a>{out:String,target:Target,plan:Option<&'a FunctionPlan>,seq:usize,checked:bool,fallible:BTreeSet<String>,induction:crate::induction::Proofs,use_induction:bool,zero_elision:bool}
+struct Emitter<'a>{out:String,target:Target,plan:Option<&'a FunctionPlan>,seq:usize,checked:bool,fallible:BTreeSet<String>,induction:crate::induction::Proofs,use_induction:bool,zero_elision:bool,rem_specialization:bool,rem_constants:BTreeSet<u32>}
 impl<'a> Emitter<'a>{
     fn fresh(&mut self)->usize{let x=self.seq;self.seq+=1;x}
     fn line(&mut self,s:impl AsRef<str>){self.out.push_str("  ");self.out.push_str(s.as_ref());self.out.push('\n');}
@@ -109,8 +109,9 @@ impl<'a> Emitter<'a>{
         // Within this structured block, checked SSA buffer/index pairs dominate later accesses.
         // A buffer descriptor is immutable and host storage cannot detach during native execution.
         let mut record_bases:BTreeMap<(usize,usize,usize),(usize,usize)>=BTreeMap::new();
+        let mut numbers:BTreeMap<usize,u64>=BTreeMap::new();
         for x in xs{match x{
-            Inst::Number{dst,bits}=>self.line(format!("%r{dst} = select i1 true, double 0x{bits:016X}, double 0x{bits:016X}")),
+            Inst::Number{dst,bits}=>{numbers.insert(*dst,*bits);self.line(format!("%r{dst} = select i1 true, double 0x{bits:016X}, double 0x{bits:016X}"));}
             Inst::Boolean{dst,value}=>self.line(format!("%r{dst} = icmp eq i1 0, {}",if *value{0}else{1})),
             Inst::Unary{dst,operator,value}=>{
                 if operator=="-"{self.line(format!("%r{} = fneg double %r{}",dst.reg,value.reg));}
@@ -159,7 +160,19 @@ impl<'a> Emitter<'a>{
                     self.line(format!("%r{} = select i1 %t{unordered}, double 0x7FF8000000000000, double %t{merged}",dst.reg));
                     continue;
                 }
-                if operator=="%"{self.line(format!("%r{} = call double @axs_number_rem(double %r{}, double %r{})",dst.reg,left.reg,right.reg));continue;}
+                if operator=="%"{
+                    // Same-block dominating literal divisor only. Specialize
+                    // the exact int32 subset; dynamic, fractional, large and
+                    // nonfinite values retain the full IEEE remainder path.
+                    let divisor=numbers.get(&right.reg).map(|b|f64::from_bits(*b).abs()).filter(|d|*d>=1.0&&*d<=i32::MAX as f64&&d.fract()==0.0);
+                    if self.rem_specialization {
+                        if let Some(d)=divisor{
+                            let n=d as u32;self.rem_constants.insert(n);
+                            self.line(format!("%r{} = call double @axs_rem_i32_{n}(double %r{})",dst.reg,left.reg));continue;
+                        }
+                    }
+                    self.line(format!("%r{} = call double @axs_number_rem(double %r{}, double %r{})",dst.reg,left.reg,right.reg));continue;
+                }
                 let op=match (operator.as_str(),left.kind){
                     ("+",_)=>"fadd",("-",_)=>"fsub",("*",_)=>"fmul",("/",_)=>"fdiv",
                     ("<",_)=>"fcmp olt",(">",_)=>"fcmp ogt",("<=",_)=>"fcmp ole",(">=",_)=>"fcmp oge",
@@ -468,10 +481,13 @@ pub fn emit(m:Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan)->
     emit_config(m,target,mode,budget,p,true,true)
 }
 pub fn emit_config(m:Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan,use_induction:bool,zero_elision:bool)->Result<String,String>{
+    emit_config_with_rem(m,target,mode,budget,p,use_induction,zero_elision,true)
+}
+pub fn emit_config_with_rem(m:Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan,use_induction:bool,zero_elision:bool,rem_specialization:bool)->Result<String,String>{
     memory::verify(&m,target,mode,budget,p)?;
     let m=m.module();
     let checked=checked_native(target,p,m);
-    let mut e=Emitter{out:String::new(),target,plan:None,seq:0,checked,fallible:failure_closure(m,p),induction:crate::induction::Proofs::default(),use_induction,zero_elision};
+    let mut e=Emitter{out:String::new(),target,plan:None,seq:0,checked,fallible:failure_closure(m,p),induction:crate::induction::Proofs::default(),use_induction,zero_elision,rem_specialization,rem_constants:BTreeSet::new()};
     if checked||p.functions.iter().any(|f|!f.owned_sites.is_empty())||m.functions.iter().any(|f|has_checked_read(&f.body)){e.out.push_str("declare void @llvm.trap()\n");}
     if checked{e.out.push_str("declare ptr @malloc(i64)\ndeclare void @free(ptr)\n\n");}
     let mut attrs=Vec::new();
@@ -480,6 +496,40 @@ pub fn emit_config(m:Verified<'_>,target:Target,mode:Mode,budget:usize,p:&Module
         e.function(f,plan,attr);
     }
     for (id,name) in attrs{let _=writeln!(e.out,"attributes #{id} = {{ \"wasm-export-name\"=\"{name}\" }}");}
+    for d in &e.rem_constants{
+        // fptosi executes only after ordered int32 range check. Round-trip
+        // ensures the dividend is integral before srem. Positive divisor
+        // excludes both zero and INT_MIN/-1 overflow. ORing the original
+        // sign bit preserves the JS sign of zero. Slow path is identical
+        // IEEE remainder with the magnitude of the constant divisor.
+        let bits=(*d as f64).to_bits();
+        let _=writeln!(e.out,r#"
+define internal double @axs_rem_i32_{d}(double %x) alwaysinline {{
+entry:
+  %lo = fcmp oge double %x, 0xC1E0000000000000
+  %hi = fcmp olt double %x, 0x41E0000000000000
+  %ok = and i1 %lo, %hi
+  br i1 %ok, label %candidate, label %slow
+candidate:
+  %i = fptosi double %x to i32
+  %back = sitofp i32 %i to double
+  %exact = fcmp oeq double %x, %back
+  br i1 %exact, label %fast, label %slow
+fast:
+  %r = srem i32 %i, {d}
+  %v = sitofp i32 %r to double
+  %xb = bitcast double %x to i64
+  %vb = bitcast double %v to i64
+  %sign = and i64 %xb, -9223372036854775808
+  %signed = or i64 %vb, %sign
+  %result = bitcast i64 %signed to double
+  ret double %result
+slow:
+  %other = call double @axs_number_rem(double %x, double 0x{bits:016X})
+  ret double %other
+}}
+"#);
+    }
     if e.out.contains("call double @axs_number_rem("){e.out.push_str(include_str!("number_rem.ll"));}
     Ok(e.out)
 }
