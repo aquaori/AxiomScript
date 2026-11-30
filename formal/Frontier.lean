@@ -201,3 +201,73 @@ theorem nonnull_guard (r : Option V) (h : r ≠ none) :
   cases r with
   | none => exact False.elim (h rfl)
   | some v => exact ⟨v, rfl⟩
+
+
+/- Executable finite cut checker. Its acceptance theorem uses the actual
+   boolean list traversal rather than assuming closure as an axiom. -/
+namespace ExecutableCut
+
+def all (xs : List α) (p : α → Bool) : Bool :=
+  match xs with
+  | [] => true
+  | x :: rest => p x && all rest p
+
+theorem all_sound (xs : List α) (p : α → Bool)
+    (h : all xs p = true) (x : α) (mem : x ∈ xs) : p x = true := by
+  induction xs with
+  | nil => simp at mem
+  | cons a rest ih =>
+    have both : p a = true ∧ all rest p = true := by
+      simpa [all] using h
+    rcases List.mem_cons.mp mem with eq | tail
+    · subst x
+      exact both.1
+    · exact ih both.2 tail
+
+def check (roots : List V) (edges : List (V × V))
+    (drop : List V) (keep : V → Bool) : Bool :=
+  all roots keep &&
+  all edges (fun e => !keep e.1 || keep e.2) &&
+  all drop (fun v => !keep v)
+
+theorem checked_sound (roots : List V) (edges : List (V × V))
+    (drop : List V) (keep : V → Bool)
+    (accepted : check roots edges drop keep = true)
+    {v : V} (reachable : Reach (fun a => a ∈ roots)
+      (fun a b => (a,b) ∈ edges) v) :
+    v ∉ drop := by
+  have checks : (all roots keep = true ∧
+      all edges (fun e => !keep e.1 || keep e.2) = true) ∧
+      all drop (fun a => !keep a) = true := by
+    simpa [check, Bool.and_eq_true] using accepted
+  have kept : keep v = true := by
+    induction reachable with
+    | root h => exact all_sound roots keep checks.1.1 _ h
+    | step _ e ih =>
+      have valid := all_sound edges (fun e => !keep e.1 || keep e.2) checks.1.2 _ e
+      simpa [ih] using valid
+  intro member
+  have absent := all_sound drop (fun a => !keep a) checks.2 v member
+  simp [kept] at absent
+
+/- A predicate-indexed certificate must validate each world separately;
+   correlations cannot be discarded before checking. -/
+def checkWorlds (worlds : List W) (roots : W → List V)
+    (edges : W → List (V × V)) (drop : W → List V)
+    (keep : W → V → Bool) : Bool :=
+  all worlds (fun w => check (roots w) (edges w) (drop w) (keep w))
+
+theorem checked_world_sound (worlds : List W) (roots : W → List V)
+    (edges : W → List (V × V)) (drop : W → List V)
+    (keep : W → V → Bool)
+    (h : checkWorlds worlds roots edges drop keep = true)
+    (w : W) (member : w ∈ worlds) {v : V}
+    (r : Reach (fun a => a ∈ roots w) (fun a b => (a,b) ∈ edges w) v) :
+    v ∉ drop w :=
+  checked_sound (roots w) (edges w) (drop w) (keep w)
+    (all_sound worlds _ h w member) r
+
+#eval check ([0] : List Nat) [(0,1)] [2] (fun i => i < 2)
+#eval check ([0] : List Nat) [(0,1)] [1] (fun i => i == 0)
+
+end ExecutableCut
