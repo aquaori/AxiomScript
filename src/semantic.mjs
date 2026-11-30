@@ -28,7 +28,7 @@ const stmtSpec={
  if:['cond','yes','no'],while:['cond','body'],block:['body'],return:['value'],eval:['value'],break:[],continue:[],
  vec_init:['id','items'],vec_push:['id','value'],vec_sort:['id','descending'],map_init:['id'],map_set:['id','key','value'],map_delete:['id','key'],map_clear:['id'],delete_optional:['object','field']
 };
-const unary=new Set(['-','!','~','to_u8','to_u16','to_u32','to_i8','to_i16','to_i32','to_f32']),binary=new Set(['+','-','*','/','%','<','<=','>','>=','===','!==','&&','||','&','|','^','<<','>>','>>>','**','min','max','hypot','==','!=']);
+const unary=new Set(['-','!','~','to_u8','to_u16','to_u32','to_i8','to_i16','to_i32','to_f32','abs','sqrt','floor','ceil','trunc','round']),binary=new Set(['+','-','*','/','%','<','<=','>','>=','===','!==','&&','||','&','|','^','<<','>>','>>>','**','min','max','hypot','==','!=']);
 const flags=['mayAllocate','mayFail','mayLoop','mayReturnReference','mayMutateReference'];
 const sets=['reads','writes','calls'];
 const effect=()=>Object.fromEntries([...flags.map(k=>[k,false]),...sets.map(k=>[k,new Set()])]);

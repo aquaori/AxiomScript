@@ -115,6 +115,21 @@ impl<'a> Emitter<'a>{
             Inst::Boolean{dst,value}=>self.line(format!("%r{dst} = icmp eq i1 0, {}",if *value{0}else{1})),
             Inst::Unary{dst,operator,value}=>{
                 if operator=="-"{self.line(format!("%r{} = fneg double %r{}",dst.reg,value.reg));}
+                else if matches!(operator.as_str(),"abs"|"sqrt"|"floor"|"ceil"|"trunc"){
+                    let op=if operator=="abs"{"fabs"}else{operator.as_str()};
+                    self.line(format!("%r{} = call double @llvm.{op}.f64(double %r{})",dst.reg,value.reg));
+                }
+                else if operator=="round"{
+                    // JS ties toward +infinity, including -0.5 -> -0.
+                    // Avoid x+0.5 rounding across a half-integer boundary.
+                    let x=value.reg;let f=self.fresh();let d=self.fresh();let c=self.fresh();let up=self.fresh();let v=self.fresh();
+                    self.line(format!("%t{f} = call double @llvm.floor.f64(double %r{x})"));
+                    self.line(format!("%t{d} = fsub double %r{x}, %t{f}"));
+                    self.line(format!("%t{c} = fcmp oge double %t{d}, 5.000000e-01"));
+                    self.line(format!("%t{up} = fadd double %t{f}, 1.000000e+00"));
+                    self.line(format!("%t{v} = select i1 %t{c}, double %t{up}, double %t{f}"));
+                    self.line(format!("%r{} = call double @llvm.copysign.f64(double %t{v}, double %r{x})",dst.reg));
+                }
                 else if operator=="to_f32"{let t=self.fresh();self.line(format!("%t{t} = fptrunc double %r{} to float",value.reg));self.line(format!("%r{} = fpext float %t{t} to double",dst.reg));}
                 else if operator.starts_with("to_"){
                     // JS ToUintN/ToIntN: remainder modulo 2^N and truncate
@@ -577,6 +592,10 @@ slow:
 }}
 "#);
     }
+    for op in ["fabs","sqrt","floor","ceil","trunc"]{
+        if e.out.contains(&format!("@llvm.{op}.f64(")){let _=writeln!(e.out,"declare double @llvm.{op}.f64(double)");}
+    }
+    if e.out.contains("@llvm.copysign.f64("){e.out.push_str("declare double @llvm.copysign.f64(double, double)\n");}
     if e.out.contains("call double @axs_number_rem("){e.out.push_str(include_str!("number_rem.ll"));}
     Ok(e.out)
 }
