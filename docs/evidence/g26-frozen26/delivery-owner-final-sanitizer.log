@@ -1,0 +1,4 @@
+PASS native 0
+PASS native 3
+G26_OWNED_GRAPH_CHILD 3830 state projection checks
+G26_OWNED_STROKE_CHILD {"checks":2322,"targets":["native-O0","native-O3"],"callSites":4,"childFunctions":8,"childNodes":523,"scope":"persistent owned parent -> verified owned-call-graph-inout stroke child via internal bounded snapshot ABI; no JS child serialization"}

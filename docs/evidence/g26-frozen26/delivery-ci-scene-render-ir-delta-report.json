@@ -1,0 +1,39 @@
+{
+  "source": "8e2f00bab647c07805552da520f13e227a0a7707",
+  "blob": "b97425cb949dc40f7ef16872c917b010ffd4eebf",
+  "file": "apps/frontend/src/scene/renderIR.ts",
+  "entries": [
+    "diffRenderIR",
+    "applyRenderIRDelta"
+  ],
+  "proof": {
+    "functions": 10,
+    "nodes": 1122,
+    "ownership": "one bounded call region; mutation only of direct local collections or runtime-checked owned records; result materialization"
+  },
+  "transitions": 512,
+  "errorChecks": 260,
+  "engines": [
+    {
+      "target": "native",
+      "opt": "0",
+      "checks": 3649
+    },
+    {
+      "target": "native",
+      "opt": "3",
+      "checks": 3649
+    },
+    {
+      "target": "wasm",
+      "opt": "0",
+      "checks": 3649
+    },
+    {
+      "target": "wasm",
+      "opt": "3",
+      "checks": 3649
+    }
+  ],
+  "scope": "original Render IR diff/apply, add/remove/reorder/update, nested aggregate and identity differential; correctness only"
+}

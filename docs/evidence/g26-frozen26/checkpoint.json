@@ -115,5 +115,307 @@
       "sha256": "be80a803019e1acc562e0709d57d056da2d204e7af819c8a8d18cf131486cbd1",
       "bytes": 226
     }
+  },
+  "previousIntegrationRun": {
+    "commit": "e73c2cf13cf332d66597f250a14e313be9e58bf1",
+    "run": 46504528158,
+    "conclusion": "failure",
+    "jobs": {
+      "frozen": {
+        "id": 142151110505,
+        "conclusion": "success"
+      },
+      "nativeKernel": {
+        "id": 142151110465,
+        "conclusion": "success"
+      },
+      "graph": {
+        "id": 142151109879,
+        "conclusion": "failure",
+        "reason": "TypeError: AXS read-only graph arity (tests/g26-readonly-graph.mjs:33:73)"
+      },
+      "scene": {
+        "id": 142151110390,
+        "conclusion": "failure",
+        "reason": "TypeError: AXS read-only graph arity (benchmarks/aevia/g26-render-ir-readonly.mjs:44:41); Rust binary build succeeded"
+      }
+    }
+  },
+  "delivery": {
+    "codeCommit": "3485e4eeada51974743055e155c25b9fee897a5f",
+    "run": 46509520692,
+    "status": "completed",
+    "milestone": "B 26/36 confirmed independently at 059a833; no expanded frozen cohort or new performance claim",
+    "originalSceneCore": {
+      "revision": "8e2f00bab647c07805552da520f13e227a0a7707",
+      "blob": "17f1169774d9a1f9de4e678f35122cefeb121fbd",
+      "methods": [
+        "reset",
+        "beginBulkLoad",
+        "setPage",
+        "getSceneRevision",
+        "hasPendingDependencies",
+        "quarantineMissingElements",
+        "hasQuarantinedElements",
+        "getQuarantinedElementIds",
+        "getPendingDiagnostics"
+      ],
+      "scope": "construction, three linked child owners, empty-operation/element state transitions, no populated Scene stroke or SceneEngine execution",
+      "targets": [
+        "native-O0",
+        "native-O3",
+        "wasm-O0",
+        "wasm-O3"
+      ],
+      "differentialChecks": 4486,
+      "negativeChecks": 52,
+      "supplementalStaticChecks": 12,
+      "supplementalStaticNegatives": 16,
+      "nativeSanitizerChecks": 2092,
+      "nativeSanitizerNegatives": 36
+    },
+    "localFinalRegression": {
+      "collections": 5760,
+      "moduleGraph": 4564,
+      "graphChild": 8044,
+      "strokeResidentChild": 4634,
+      "graphChildNativeSanitizer": 3830,
+      "strokeResidentChildNativeSanitizer": 2322,
+      "readonlyGraphGeneric": 279,
+      "originalRenderIRReadonly": 7136,
+      "nativeSanitizers": "ASan/UBSan with LSan disabled in Node host"
+    },
+    "logs": {
+      "delivery-collections-final.log": {
+        "sha256": "ea68fcb63b1148a3b548343381fbc6e3866dbb4931edeea087a9b1c54bbd976f",
+        "bytes": 53
+      },
+      "delivery-owner-final-regressions.log": {
+        "sha256": "308f70592300269cf741023a31627898d6f0af0a7831bd78cfac3bff5a6ab4ad",
+        "bytes": 793
+      },
+      "delivery-owner-final-sanitizer.log": {
+        "sha256": "171f0ae50097d2c8c6de43ab0e82a078d4f0bc6c11f6b360a79728aaa66adb74",
+        "bytes": 347
+      },
+      "delivery-render-readonly.json": {
+        "sha256": "e2b7c5f56307ccffb4ee05101f59bfc8279457ec955acda56c56d03ef2e31fa1",
+        "bytes": 936
+      },
+      "delivery-scene-core-final.log": {
+        "sha256": "af4b82697e9a01102f05bda1b7b6950cb6436902f775ce794b08cc367be4fe26",
+        "bytes": 676
+      },
+      "delivery-scene-core-negatives.log": {
+        "sha256": "e2fb693b4817d93cf91474650a14e2e4dec9d1d4514f2c6c8568140b20bf0b77",
+        "bytes": 579
+      },
+      "delivery-scene-core-sanitizer.log": {
+        "sha256": "e68f7da589532878aa1432187892fd4cb18b554dfca26a0e1c2ffee47ee90824",
+        "bytes": 632
+      },
+      "delivery-scene-slice-blockers.log": {
+        "sha256": "70368a2d078f5055b0cdd95dacdb46a3c1274dfb16adb2f43a91ce02d996111f",
+        "bytes": 201
+      },
+      "delivery-ci-frozen-holdout.json": {
+        "sha256": "7ad183f65254cef13e4236adefbc20156cb7c9e64051a80c0c81c173592a0fbc",
+        "bytes": 28667
+      },
+      "delivery-ci-frozen-primary.json": {
+        "sha256": "44f30cf5f1fbeab0cf7a17c33029d4035ff5046f6ed068bac9e3ec6309946878",
+        "bytes": 49040
+      },
+      "delivery-ci-frozen-wasm.json": {
+        "sha256": "5e0e8250ad615b4af005d93be057737e94ae5d42c478e676a8418c1300bb72b3",
+        "bytes": 6459
+      },
+      "delivery-ci-graph-oracle.log": {
+        "sha256": "291b04b51e62a6b491eddab5c6ab791cda3bdf798de962354197543c9b48ef4d",
+        "bytes": 516
+      },
+      "delivery-ci-graph-semantic.log": {
+        "sha256": "676c68bf7f9e523283febe2cb8954373eb35e0db1b9803b3ad99088792f37b61",
+        "bytes": 4390
+      },
+      "delivery-ci-native-kernel.json": {
+        "sha256": "99ff26bdbc015d1d54c6d1ab0e1e1d191f30f6fb463772ab844ba9fc78c03a5b",
+        "bytes": 89966
+      },
+      "delivery-previous-ci-failure.log": {
+        "sha256": "2fea6e74c773c42b3c7c595dbb4b73ddfd2d1bfbb11c4a8c4befd22244a3eb8e",
+        "bytes": 517
+      },
+      "delivery-ci-scene-erase-cut-report.json": {
+        "sha256": "e2492c7792cd5d0d813293b554ca5cc9227a2493792e4df18d58026bf02ca53d",
+        "bytes": 937
+      },
+      "delivery-ci-scene-erase-merge-report.json": {
+        "sha256": "356b5d8f014c65ed116069f90df5a5acda139b5e54c73ace9a642021bae3ae1f",
+        "bytes": 709
+      },
+      "delivery-ci-scene-graph-child.log": {
+        "sha256": "918c2be46577e396146fa819c3e4c5bff7fd98ea506fc5a2c267e64e2b1176b5",
+        "bytes": 103
+      },
+      "delivery-ci-scene-render-integrated-hardening.log": {
+        "sha256": "8a9aedcc868a15fa18ec5c722254ee1721224ca1e117142695c8a6f9bb5b4ef3",
+        "bytes": 284
+      },
+      "delivery-ci-scene-render-integrated-original.log": {
+        "sha256": "146050a3ff68814cb2d3585a5d71c4b57524c47897456f08a2c7652d83c1de42",
+        "bytes": 650
+      },
+      "delivery-ci-scene-render-integrated-verifier.log": {
+        "sha256": "5d893a043159926a28e2120c1b7372072cf0213f0bb4b844bcc4466940b85761",
+        "bytes": 131
+      },
+      "delivery-ci-scene-render-ir-delta-report.json": {
+        "sha256": "dad985425749eadfb16d3571250e968469281a2c8e3a3a08b29542b8b4038a74",
+        "bytes": 932
+      },
+      "delivery-ci-scene-render-ir-readonly-report.json": {
+        "sha256": "e2b7c5f56307ccffb4ee05101f59bfc8279457ec955acda56c56d03ef2e31fa1",
+        "bytes": 936
+      },
+      "delivery-ci-scene-scene-core-owned.log": {
+        "sha256": "ec6b9ed8e910c9dc63618098550ec2b890eeec70ccd40263e3b9954d55f15ec5",
+        "bytes": 676
+      },
+      "delivery-ci-scene-spatial-integrated.log": {
+        "sha256": "21be0b723e82ffa6e437d36409569c09cc06ed8daa86e2b47bbdecdae1936ca4",
+        "bytes": 760
+      },
+      "delivery-ci-scene-stroke-child.log": {
+        "sha256": "0456a8f59ddc7e35fbcf4a57e2152c8dbf7f5b52373256afb84ca9ceb65f84f0",
+        "bytes": 288
+      },
+      "delivery-ci-scene-stroke-production.log": {
+        "sha256": "6e6564d4e17d97b013a10936f676f6859c49baa5c628bcbbc431629180269426",
+        "bytes": 270
+      }
+    },
+    "jobs": {
+      "frozen": {
+        "id": 142168741237,
+        "conclusion": "success",
+        "correct": 26,
+        "total": 36,
+        "primary": 19,
+        "primaryTotal": 24,
+        "holdout": 7,
+        "holdoutTotal": 12,
+        "wasm": {
+          "total": 36,
+          "nativeCorrect": 26,
+          "wasmCorrect": 26,
+          "checks": 780
+        },
+        "ids": [
+          "external-date-fns-2",
+          "external-date-fns-3",
+          "external-date-fns-4",
+          "external-date-fns-5",
+          "external-umbrella-0",
+          "external-umbrella-1",
+          "external-umbrella-2",
+          "external-umbrella-3",
+          "external-umbrella-4",
+          "external-umbrella-5",
+          "external-umbrella-6",
+          "external-umbrella-7",
+          "external-d3-array-0",
+          "external-d3-array-1",
+          "external-d3-array-3",
+          "external-d3-array-4",
+          "external-d3-array-5",
+          "external-d3-array-6",
+          "external-d3-array-7",
+          "holdout-umbrella-0",
+          "holdout-umbrella-1",
+          "holdout-umbrella-2",
+          "holdout-umbrella-3",
+          "holdout-d3-array-0",
+          "holdout-d3-array-2",
+          "holdout-d3-array-3"
+        ]
+      },
+      "nativeKernel": {
+        "id": 142168741513,
+        "conclusion": "success",
+        "correct": 18,
+        "total": 27,
+        "authoredCorrect": 18,
+        "authoredTotal": 24,
+        "externalCorrect": 0,
+        "externalTotal": 3
+      },
+      "graph": {
+        "id": 142168741217,
+        "conclusion": "success"
+      },
+      "scene": {
+        "id": 142168740603,
+        "status": "completed",
+        "conclusion": "success",
+        "originalSceneCore": {
+          "checks": 4488,
+          "negatives": 54,
+          "targets": [
+            "native-O0",
+            "native-O3",
+            "wasm-O0",
+            "wasm-O3"
+          ],
+          "revision": "8e2f00bab647c07805552da520f13e227a0a7707",
+          "blob": "17f1169774d9a1f9de4e678f35122cefeb121fbd",
+          "methods": [
+            "reset",
+            "beginBulkLoad",
+            "setPage",
+            "getSceneRevision",
+            "hasPendingDependencies",
+            "quarantineMissingElements",
+            "hasQuarantinedElements",
+            "getQuarantinedElementIds",
+            "getPendingDiagnostics"
+          ],
+          "scope": "original SceneCore construction and empty-state reset/page/bulk/quarantine diagnostics; linked SpatialGridIndex, DirtyRegionSet and RenderOrderIndex; no populated operation/element/Stroke state in this slice"
+        },
+        "graphChildChecks": 8044,
+        "strokeChild": {
+          "checks": 4634,
+          "targets": [
+            "native-O0",
+            "native-O3",
+            "wasm-O0",
+            "wasm-O3"
+          ],
+          "callSites": 4,
+          "childFunctions": 8,
+          "childNodes": 523,
+          "scope": "persistent owned parent -> verified owned-call-graph-inout stroke child via internal bounded snapshot ABI; no JS child serialization"
+        }
+      }
+    },
+    "artifacts": {
+      "frozen": {
+        "id": 15423360583,
+        "sha256": "9ef4e43779d1f9e02719c43bf0f96225974865859a8f9bdffc5ba3b21e6df982"
+      },
+      "nativeKernel": {
+        "id": 15421632767,
+        "sha256": "43a4ff8fc19ff6afb1b66ba0c0ee4bb86cde2624e26a65b73161f98f664750d3"
+      },
+      "graph": {
+        "id": 15423315861,
+        "sha256": "6930a70a48b718d207a569887bc9bccbfa8eeb9de544d0139f7d943edb8c8f25"
+      },
+      "scene": {
+        "id": 15422556800,
+        "sha256": "b0b274e6eaeef15174fbe57087cf38ebbcd96cd861cc5e56d2f69aef4a18c705"
+      }
+    },
+    "conclusion": "success"
   }
 }

@@ -1,0 +1,5 @@
+PASS native 0
+PASS native 3
+PASS wasm 0
+PASS wasm 3
+G26_SCENE_CORE_OWNED {"checks":4486,"negatives":52,"targets":["native-O0","native-O3","wasm-O0","wasm-O3"],"revision":"8e2f00bab647c07805552da520f13e227a0a7707","blob":"17f1169774d9a1f9de4e678f35122cefeb121fbd","methods":["reset","beginBulkLoad","setPage","getSceneRevision","hasPendingDependencies","quarantineMissingElements","hasQuarantinedElements","getQuarantinedElementIds","getPendingDiagnostics"],"scope":"original SceneCore construction and empty-state reset/page/bulk/quarantine diagnostics; linked SpatialGridIndex, DirtyRegionSet and RenderOrderIndex; no populated operation/element/Stroke state in this slice"}

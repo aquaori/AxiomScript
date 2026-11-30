@@ -1,0 +1,46 @@
+{
+  "source": "8e2f00bab647c07805552da520f13e227a0a7707",
+  "blob": "b97425cb949dc40f7ef16872c917b010ffd4eebf",
+  "file": "apps/frontend/src/scene/renderIR.ts",
+  "entries": [
+    "renderIRItemsEqual"
+  ],
+  "proof": {
+    "functions": 5,
+    "nodes": 728,
+    "ownership": "one immutable call region; no heap writes or reference escapes"
+  },
+  "variants": [
+    "dot",
+    "quadratic",
+    "shape",
+    "glyph",
+    "bitmap",
+    "image"
+  ],
+  "cases": 1784,
+  "aliasCases": 422,
+  "engines": [
+    {
+      "target": "native",
+      "opt": "0",
+      "correct": 1784
+    },
+    {
+      "target": "native",
+      "opt": "3",
+      "correct": 1784
+    },
+    {
+      "target": "wasm",
+      "opt": "0",
+      "correct": 1784
+    },
+    {
+      "target": "wasm",
+      "opt": "3",
+      "correct": 1784
+    }
+  ],
+  "scope": "unchanged production renderIRItemsEqual plus all four reachable helpers; correctness only; not whole scene"
+}

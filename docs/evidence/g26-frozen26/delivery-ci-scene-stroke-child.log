@@ -1,0 +1,1 @@
+G26_OWNED_STROKE_CHILD {"checks":4634,"targets":["native-O0","native-O3","wasm-O0","wasm-O3"],"callSites":4,"childFunctions":8,"childNodes":523,"scope":"persistent owned parent -> verified owned-call-graph-inout stroke child via internal bounded snapshot ABI; no JS child serialization"}

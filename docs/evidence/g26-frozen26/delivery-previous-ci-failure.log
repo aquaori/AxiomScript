@@ -1,0 +1,7 @@
+Run 46504528158, commit e73c2cf13cf332d66597f250a14e313be9e58bf1
+graph job 142151109879:
+2026-11-30T20:19:12.3678942Z TypeError: AXS read-only graph arity
+2026-11-30T20:19:12.3680600Z     at file:///home/runner/work/AxiomScript/AxiomScript/tests/g26-readonly-graph.mjs:33:73
+scene-readonly job 142151110390:
+2026-11-30T20:19:10.8333794Z TypeError: AXS read-only graph arity
+2026-11-30T20:19:10.8338899Z     at check (file:///home/runner/work/AxiomScript/AxiomScript/benchmarks/aevia/g26-render-ir-readonly.mjs:44:41)

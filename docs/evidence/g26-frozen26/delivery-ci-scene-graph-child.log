@@ -1,0 +1,5 @@
+PASS native 0
+PASS native 3
+PASS wasm 0
+PASS wasm 3
+G26_OWNED_GRAPH_CHILD 8044 state projection checks

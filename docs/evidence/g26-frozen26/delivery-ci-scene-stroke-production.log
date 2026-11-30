@@ -1,0 +1,1 @@
+G26_STROKE_PRODUCTION {"checks":6321,"targets":["native-O0","native-O3","wasm-O0","wasm-O3"],"functions":8,"nodes":523,"scope":"unchanged production compileStrokeSample + finishCompiledStroke; owned-call-graph-inout; borrowed alias preservation and verified writeback"}

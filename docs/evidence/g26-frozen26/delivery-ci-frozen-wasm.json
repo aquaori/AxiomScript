@@ -1,0 +1,302 @@
+{
+  "version": 1,
+  "scope": "supplemental O0/O3 WASM checks on native-selected successes; all original failures retained in denominator",
+  "date": "2026-11-30T20:47:19.560Z",
+  "node": "v22.23.5",
+  "rows": [
+    {
+      "id": "external-date-fns-0",
+      "cohort": "primary",
+      "nativeCorrect": false,
+      "backend": null,
+      "checks": 0,
+      "correct": false
+    },
+    {
+      "id": "external-date-fns-1",
+      "cohort": "primary",
+      "nativeCorrect": false,
+      "backend": null,
+      "checks": 0,
+      "correct": false
+    },
+    {
+      "id": "external-date-fns-2",
+      "cohort": "primary",
+      "nativeCorrect": true,
+      "backend": "graph",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "external-date-fns-3",
+      "cohort": "primary",
+      "nativeCorrect": true,
+      "backend": "graph",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "external-date-fns-4",
+      "cohort": "primary",
+      "nativeCorrect": true,
+      "backend": "cir",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "external-date-fns-5",
+      "cohort": "primary",
+      "nativeCorrect": true,
+      "backend": "cir",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "external-date-fns-6",
+      "cohort": "primary",
+      "nativeCorrect": false,
+      "backend": null,
+      "checks": 0,
+      "correct": false
+    },
+    {
+      "id": "external-date-fns-7",
+      "cohort": "primary",
+      "nativeCorrect": false,
+      "backend": null,
+      "checks": 0,
+      "correct": false
+    },
+    {
+      "id": "external-umbrella-0",
+      "cohort": "primary",
+      "nativeCorrect": true,
+      "backend": "cir",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "external-umbrella-1",
+      "cohort": "primary",
+      "nativeCorrect": true,
+      "backend": "graph",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "external-umbrella-2",
+      "cohort": "primary",
+      "nativeCorrect": true,
+      "backend": "graph",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "external-umbrella-3",
+      "cohort": "primary",
+      "nativeCorrect": true,
+      "backend": "graph",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "external-umbrella-4",
+      "cohort": "primary",
+      "nativeCorrect": true,
+      "backend": "graph",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "external-umbrella-5",
+      "cohort": "primary",
+      "nativeCorrect": true,
+      "backend": "cir",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "external-umbrella-6",
+      "cohort": "primary",
+      "nativeCorrect": true,
+      "backend": "cir",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "external-umbrella-7",
+      "cohort": "primary",
+      "nativeCorrect": true,
+      "backend": "cir",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "external-d3-array-0",
+      "cohort": "primary",
+      "nativeCorrect": true,
+      "backend": "graph",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "external-d3-array-1",
+      "cohort": "primary",
+      "nativeCorrect": true,
+      "backend": "graph",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "external-d3-array-2",
+      "cohort": "primary",
+      "nativeCorrect": false,
+      "backend": null,
+      "checks": 0,
+      "correct": false
+    },
+    {
+      "id": "external-d3-array-3",
+      "cohort": "primary",
+      "nativeCorrect": true,
+      "backend": "graph",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "external-d3-array-4",
+      "cohort": "primary",
+      "nativeCorrect": true,
+      "backend": "graph",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "external-d3-array-5",
+      "cohort": "primary",
+      "nativeCorrect": true,
+      "backend": "graph",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "external-d3-array-6",
+      "cohort": "primary",
+      "nativeCorrect": true,
+      "backend": "cir",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "external-d3-array-7",
+      "cohort": "primary",
+      "nativeCorrect": true,
+      "backend": "graph",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "holdout-date-fns-0",
+      "cohort": "holdout",
+      "nativeCorrect": false,
+      "backend": null,
+      "checks": 0,
+      "correct": false
+    },
+    {
+      "id": "holdout-date-fns-1",
+      "cohort": "holdout",
+      "nativeCorrect": false,
+      "backend": null,
+      "checks": 0,
+      "correct": false
+    },
+    {
+      "id": "holdout-date-fns-2",
+      "cohort": "holdout",
+      "nativeCorrect": false,
+      "backend": null,
+      "checks": 0,
+      "correct": false
+    },
+    {
+      "id": "holdout-date-fns-3",
+      "cohort": "holdout",
+      "nativeCorrect": false,
+      "backend": null,
+      "checks": 0,
+      "correct": false
+    },
+    {
+      "id": "holdout-umbrella-0",
+      "cohort": "holdout",
+      "nativeCorrect": true,
+      "backend": "cir",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "holdout-umbrella-1",
+      "cohort": "holdout",
+      "nativeCorrect": true,
+      "backend": "graph",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "holdout-umbrella-2",
+      "cohort": "holdout",
+      "nativeCorrect": true,
+      "backend": "cir",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "holdout-umbrella-3",
+      "cohort": "holdout",
+      "nativeCorrect": true,
+      "backend": "cir",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "holdout-d3-array-0",
+      "cohort": "holdout",
+      "nativeCorrect": true,
+      "backend": "graph",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "holdout-d3-array-1",
+      "cohort": "holdout",
+      "nativeCorrect": false,
+      "backend": null,
+      "checks": 0,
+      "correct": false
+    },
+    {
+      "id": "holdout-d3-array-2",
+      "cohort": "holdout",
+      "nativeCorrect": true,
+      "backend": "graph",
+      "checks": 30,
+      "correct": true
+    },
+    {
+      "id": "holdout-d3-array-3",
+      "cohort": "holdout",
+      "nativeCorrect": true,
+      "backend": "graph",
+      "checks": 30,
+      "correct": true
+    }
+  ],
+  "summary": {
+    "total": 36,
+    "nativeCorrect": 26,
+    "wasmCorrect": 26,
+    "checks": 780
+  }
+}

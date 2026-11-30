@@ -1,0 +1,1 @@
+G26_RENDER_HARDENING {"checks":102,"scope":"exact UTF-8 comparator AST proof; Native/WASM callback/visitor reentry guards; raw dispose guard; callback exception cleanup; stable live cursor and detached suffix ownership; scalar type checks; IEEE-754 constructor defaults; ASan/UBSan"}

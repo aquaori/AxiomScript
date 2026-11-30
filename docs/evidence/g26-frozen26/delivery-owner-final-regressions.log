@@ -1,0 +1,9 @@
+G26_OWNED_GENERAL {"mapString":true,"nestedArrays":true,"typedArray":true,"callback":true,"dispose":true}
+G26_OWNED_ADVERSARIAL {"hir":true,"sameValueZero":true,"utf16":true,"toUint32":true,"indexChecks":true,"reentrancy":true,"malformedAbi":true,"scratchReset":true,"ownerReset":true}
+G26_OWNED_MODULE_GRAPH 4564 exact checks, original spatial trace through linked child, explicit shared region reset
+PASS native 0
+PASS native 3
+PASS wasm 0
+PASS wasm 3
+G26_OWNED_GRAPH_CHILD 8044 state projection checks
+G26_OWNED_STROKE_CHILD {"checks":4634,"targets":["native-O0","native-O3","wasm-O0","wasm-O3"],"callSites":4,"childFunctions":8,"childNodes":523,"scope":"persistent owned parent -> verified owned-call-graph-inout stroke child via internal bounded snapshot ABI; no JS child serialization"}

@@ -1,0 +1,1559 @@
+{
+  "version": 1,
+  "mode": "g20",
+  "scope": "all frozen external sources only; identical source verification, adapter, cold/hot differential and backend selection; no timing",
+  "externalCorrectness": true,
+  "holdout": false,
+  "checkpoint": "3485e4eeada51974743055e155c25b9fee897a5f",
+  "workingTreeChanges": "",
+  "compilerCheckpoint": "7f82833d4ddd1ca585cd153207f703a0aba749d2",
+  "compilerChanges": "crates/core/src/batch.rs\ncrates/core/src/cir.rs\ncrates/core/src/cir_verify.rs\ncrates/core/src/compile_main.rs\ncrates/core/src/hir.rs\ncrates/core/src/induction.rs\ncrates/core/src/llvm.rs\ncrates/core/src/lower.rs\ncrates/core/src/number_pow.ll\ncrates/core/src/number_u32.ll\nformal/NativeSDK.lean\nsrc/addon-pgo.mjs\nsrc/addon.mjs\nsrc/aggregate-batch.mjs\nsrc/axs.mjs\nsrc/call-region-runtime.c\nsrc/closed-generator.mjs\nsrc/feedback-build.mjs\nsrc/feedback.mjs\nsrc/frontend.mjs\nsrc/graph-host-state-link.mjs\nsrc/graph-state-link.mjs\nsrc/graph-state-schema.mjs\nsrc/graph-state.mjs\nsrc/graph-vector-fusion.mjs\nsrc/heap-effects.mjs\nsrc/hybrid.mjs\nsrc/interpret.mjs\nsrc/js-inference.mjs\nsrc/metadata.mjs\nsrc/multi-persistent-facade.mjs\nsrc/native-map.mjs\nsrc/native-owned-class.mjs\nsrc/native-pow.mjs\nsrc/native-stable-grid.mjs\nsrc/native-state-addon.mjs\nsrc/native-vector.mjs\nsrc/owned-call-child.mjs\nsrc/owned-graph-child.mjs\nsrc/owned-hir.mjs\nsrc/owned-module-graph.mjs\nsrc/partition-cost.mjs\nsrc/partition-measure.mjs\nsrc/partition-project.mjs\nsrc/partition.mjs\nsrc/persistent-class.mjs\nsrc/pgo.mjs\nsrc/project-modules.mjs\nsrc/quickjs-partition.mjs\nsrc/readonly-graph-abi.mjs\nsrc/readonly-graph-hir.mjs\nsrc/readonly-graph-runtime.c\nsrc/readonly-graph.mjs\nsrc/region-graph.mjs\nsrc/residue-strength.mjs\nsrc/scalar-inline.mjs\nsrc/sdk.mjs\nsrc/semantic.mjs\nsrc/static-facade.mjs\nsrc/typed-ownership.mjs\nsrc/typed-snapshot.mjs\nsrc/v8-state-addon.mjs\nsrc/wasm-graph-include/math.h\nsrc/wasm-graph-include/stdlib.h\nsrc/wasm-graph-include/string.h\nsrc/wasm-graph-runtime.c\nsrc/wasm-graph.mjs\nsrc/wasm-persistent-owner.mjs\nsrc/wasm-value.mjs",
+  "compilerUnchanged": false,
+  "cpu": "AMD EPYC 9V45 96-Core Processor",
+  "versions": {
+    "node": "v22.23.5",
+    "v8": "12.4.254.21-node.57",
+    "clang": "Ubuntu clang version 21.1.8 (6ubuntu1)",
+    "bun": null,
+    "scriptc": null
+  },
+  "date": "2026-11-30T20:46:45.883Z",
+  "protocol": {
+    "primary": "CIR first, then Graph only if CIR compilation/link fails; never choose by observed speed or retry a wrong result",
+    "inputs": [
+      0,
+      1,
+      2,
+      7,
+      19,
+      37,
+      101,
+      257
+    ],
+    "warmups": 8,
+    "samples": 12,
+    "processes": 3,
+    "tieThreshold": 0.05,
+    "hotGeneratedInput": 20000,
+    "externalRepeats": 20000
+  },
+  "summary": {
+    "all": {
+      "total": 24,
+      "acceptedAny": 19,
+      "selectedCorrect": 19,
+      "baselineReady": 24,
+      "timed": 0,
+      "faster": 0,
+      "equivalent": 0,
+      "slower": 0,
+      "robustFaster": 0,
+      "compatibility": 0.7916666666666666,
+      "jointWinRate": 0,
+      "conditionalWinRate": null,
+      "medianSpeedup": null,
+      "geomeanSpeedup": null,
+      "p5Speedup": null,
+      "p95Speedup": null,
+      "status": {
+        "compile-failed": 5,
+        "validated": 19
+      }
+    },
+    "external-ts": {
+      "total": 16,
+      "acceptedAny": 12,
+      "selectedCorrect": 12,
+      "baselineReady": 16,
+      "timed": 0,
+      "faster": 0,
+      "equivalent": 0,
+      "slower": 0,
+      "robustFaster": 0,
+      "compatibility": 0.75,
+      "jointWinRate": 0,
+      "conditionalWinRate": null,
+      "medianSpeedup": null,
+      "geomeanSpeedup": null,
+      "p5Speedup": null,
+      "p95Speedup": null,
+      "status": {
+        "compile-failed": 4,
+        "validated": 12
+      }
+    },
+    "external-js": {
+      "total": 8,
+      "acceptedAny": 7,
+      "selectedCorrect": 7,
+      "baselineReady": 8,
+      "timed": 0,
+      "faster": 0,
+      "equivalent": 0,
+      "slower": 0,
+      "robustFaster": 0,
+      "compatibility": 0.875,
+      "jointWinRate": 0,
+      "conditionalWinRate": null,
+      "medianSpeedup": null,
+      "geomeanSpeedup": null,
+      "p5Speedup": null,
+      "p95Speedup": null,
+      "status": {
+        "validated": 7,
+        "compile-failed": 1
+      }
+    }
+  },
+  "rows": [
+    {
+      "id": "external-date-fns-0",
+      "group": "external-ts",
+      "status": "compile-failed",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "linked": false,
+          "status": "compile-failed",
+          "reason": "AXS100 build/g4/repos/date-fns-date-fns/pkgs/core/src/startOfMonth/index.ts:34:1: selected function requires unsupported generic, generator or async semantics"
+        },
+        {
+          "backend": "graph",
+          "compiled": false,
+          "linked": false,
+          "status": "compile-failed",
+          "reason": "AXS100 build/g4/repos/date-fns-date-fns/pkgs/core/src/startOfMonth/index.ts:34:1: selected function requires unsupported generic, generator or async semantics"
+        }
+      ],
+      "baselineReady": true,
+      "correct": false,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-date-fns-0",
+        "group": "external-ts",
+        "repository": "date-fns/date-fns",
+        "ref": "a9739fb3e5384a810e90d7376446f6d84ecc5029",
+        "path": "pkgs/core/src/getWeekOfMonth/index.ts",
+        "blob": "40d2e1bf57eaee7211c78cc01b04aecada3ffb0d"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "getWeekOfMonth",
+      "selected": null,
+      "oracle": [
+        "0",
+        "1",
+        "3",
+        "13",
+        "52",
+        "118",
+        "312",
+        "813"
+      ],
+      "hotOracle": [
+        "62094",
+        "62096",
+        "62098",
+        "62100",
+        "62102",
+        "62104",
+        "62106"
+      ]
+    },
+    {
+      "id": "external-date-fns-1",
+      "group": "external-ts",
+      "status": "compile-failed",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "linked": false,
+          "status": "compile-failed",
+          "reason": "AXS100 build/g4/repos/date-fns-date-fns/pkgs/core/src/previousSaturday/index.ts:32:1: selected function requires unsupported generic, generator or async semantics"
+        },
+        {
+          "backend": "graph",
+          "compiled": false,
+          "linked": false,
+          "status": "compile-failed",
+          "reason": "AXS100 build/g4/repos/date-fns-date-fns/pkgs/core/src/previousSaturday/index.ts:32:1: selected function requires unsupported generic, generator or async semantics"
+        }
+      ],
+      "baselineReady": true,
+      "correct": false,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-date-fns-1",
+        "group": "external-ts",
+        "repository": "date-fns/date-fns",
+        "ref": "a9739fb3e5384a810e90d7376446f6d84ecc5029",
+        "path": "pkgs/core/src/previousSaturday/index.ts",
+        "blob": "8dc4f2b0bb5a0ba621698de70b89786d7a583786"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "previousSaturday",
+      "selected": null,
+      "oracle": [
+        "0",
+        "946080000000",
+        "1892764800000",
+        "6626188800000",
+        "17995478400000",
+        "35072092800000",
+        "96016752000000",
+        "246051648000000"
+      ],
+      "hotOracle": [
+        "36205919740800000",
+        "36208594339200000",
+        "36211268937600000",
+        "36213943536000000",
+        "36216618134400000",
+        "36219292732800000",
+        "36221967331200000"
+      ]
+    },
+    {
+      "id": "external-date-fns-2",
+      "group": "external-ts",
+      "status": "validated",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "linked": false,
+          "status": "compile-failed",
+          "reason": "AXS100 build/g4/repos/date-fns-date-fns/pkgs/core/src/toDate/index.ts:42:1: selected function requires unsupported generic, generator or async semantics"
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 159.07831099999976,
+          "status": "validated",
+          "linkMs": 1921.4597159999998,
+          "bytes": 16864,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-date-fns-2/graph",
+          "checks": 15
+        }
+      ],
+      "baselineReady": true,
+      "correct": true,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-date-fns-2",
+        "group": "external-ts",
+        "repository": "date-fns/date-fns",
+        "ref": "a9739fb3e5384a810e90d7376446f6d84ecc5029",
+        "path": "pkgs/core/src/getMilliseconds/index.ts",
+        "blob": "60871621cc6c082ad1572b33e528e4f29345922c"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "getMilliseconds",
+      "selected": "graph",
+      "oracle": [
+        "0",
+        "0",
+        "73",
+        "1533",
+        "7483",
+        "16618",
+        "48650",
+        "126408"
+      ],
+      "hotOracle": [
+        "9990000",
+        "9990000",
+        "9990073",
+        "9990219",
+        "9990438",
+        "9990730",
+        "9991095"
+      ]
+    },
+    {
+      "id": "external-date-fns-3",
+      "group": "external-ts",
+      "status": "validated",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "linked": false,
+          "status": "compile-failed",
+          "reason": "AXS100 build/g4/repos/date-fns-date-fns/pkgs/core/src/endOfSecond/index.ts:40:1: selected function requires unsupported generic, generator or async semantics"
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 156.3626830000003,
+          "status": "validated",
+          "linkMs": 161.77596799999992,
+          "bytes": 16872,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-date-fns-3/graph",
+          "checks": 15
+        }
+      ],
+      "baselineReady": true,
+      "correct": true,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-date-fns-3",
+        "group": "external-ts",
+        "repository": "date-fns/date-fns",
+        "ref": "a9739fb3e5384a810e90d7376446f6d84ecc5029",
+        "path": "pkgs/core/src/endOfSecond/index.ts",
+        "blob": "d0acb20353223188cbb99d108f674c596aae51e0"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "endOfSecond",
+      "selected": "graph",
+      "oracle": [
+        "0",
+        "946684800999",
+        "1893369601998",
+        "6626793606993",
+        "17987011223981",
+        "35027337668963",
+        "95615165220899",
+        "243297996131743"
+      ],
+      "hotOracle": [
+        "18933710609270484",
+        "18934657295531484",
+        "18935603981792484",
+        "18936550668053484",
+        "18937497354314484",
+        "18938444040575484",
+        "18939390726836484"
+      ]
+    },
+    {
+      "id": "external-date-fns-4",
+      "group": "external-ts",
+      "status": "validated",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 128.94318900000053,
+          "status": "validated",
+          "linkMs": 137.02695700000004,
+          "bytes": 16352,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-date-fns-4/cir",
+          "checks": 15
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 112.6900599999999,
+          "status": "validated",
+          "linkMs": 125.71892500000013,
+          "bytes": 17232,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-date-fns-4/graph",
+          "checks": 15
+        }
+      ],
+      "baselineReady": true,
+      "correct": true,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-date-fns-4",
+        "group": "external-ts",
+        "repository": "date-fns/date-fns",
+        "ref": "a9739fb3e5384a810e90d7376446f6d84ecc5029",
+        "path": "pkgs/core/src/hoursToMinutes/index.ts",
+        "blob": "1a40990944d063739bf537d83584297c18023cc1"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "hoursToMinutes",
+      "selected": "cir",
+      "oracle": [
+        "0",
+        "-2880",
+        "-5700",
+        "-18900",
+        "-44460",
+        "-66600",
+        "-11160",
+        "-64260"
+      ],
+      "hotOracle": [
+        "-42660",
+        "-44460",
+        "-46200",
+        "-47880",
+        "-49500",
+        "-51060",
+        "-52560"
+      ]
+    },
+    {
+      "id": "external-date-fns-5",
+      "group": "external-ts",
+      "status": "validated",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 112.74712600000021,
+          "status": "validated",
+          "linkMs": 107.2088249999997,
+          "bytes": 16352,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-date-fns-5/cir",
+          "checks": 15
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 118.37929899999926,
+          "status": "validated",
+          "linkMs": 129.9406229999995,
+          "bytes": 17232,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-date-fns-5/graph",
+          "checks": 15
+        }
+      ],
+      "baselineReady": true,
+      "correct": true,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-date-fns-5",
+        "group": "external-ts",
+        "repository": "date-fns/date-fns",
+        "ref": "a9739fb3e5384a810e90d7376446f6d84ecc5029",
+        "path": "pkgs/core/src/secondsToHours/index.ts",
+        "blob": "51701accd55c8de1e89ca452eea2147e0bd87920"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "secondsToHours",
+      "selected": "cir",
+      "oracle": [
+        "0",
+        "-10",
+        "-19",
+        "-62",
+        "-145",
+        "-215",
+        "-50",
+        "-237"
+      ],
+      "hotOracle": [
+        "-2817",
+        "-2823",
+        "-2829",
+        "-2834",
+        "-2839",
+        "-2844",
+        "-2849"
+      ]
+    },
+    {
+      "id": "external-date-fns-6",
+      "group": "external-ts",
+      "status": "compile-failed",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "linked": false,
+          "status": "compile-failed",
+          "reason": "AXS100 build/g4/repos/date-fns-date-fns/pkgs/core/src/constructNow/index.ts:32:1: selected function requires unsupported generic, generator or async semantics"
+        },
+        {
+          "backend": "graph",
+          "compiled": false,
+          "linked": false,
+          "status": "compile-failed",
+          "reason": "AXS100 build/g4/repos/date-fns-date-fns/pkgs/core/src/constructNow/index.ts:32:1: selected function requires unsupported generic, generator or async semantics"
+        }
+      ],
+      "baselineReady": true,
+      "correct": false,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-date-fns-6",
+        "group": "external-ts",
+        "repository": "date-fns/date-fns",
+        "ref": "a9739fb3e5384a810e90d7376446f6d84ecc5029",
+        "path": "pkgs/core/src/isThisYear/index.ts",
+        "blob": "cb5b03e7dc2d0e27c766ebd145ca043cd501a5ad"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "isThisYear",
+      "selected": null,
+      "oracle": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "hotOracle": [
+        "365",
+        "365",
+        "365",
+        "365",
+        "365",
+        "365",
+        "365"
+      ]
+    },
+    {
+      "id": "external-date-fns-7",
+      "group": "external-ts",
+      "status": "compile-failed",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "linked": false,
+          "status": "compile-failed",
+          "reason": "AXS100 build/g4/repos/date-fns-date-fns/pkgs/core/src/constructNow/index.ts:32:1: selected function requires unsupported generic, generator or async semantics"
+        },
+        {
+          "backend": "graph",
+          "compiled": false,
+          "linked": false,
+          "status": "compile-failed",
+          "reason": "AXS100 build/g4/repos/date-fns-date-fns/pkgs/core/src/constructNow/index.ts:32:1: selected function requires unsupported generic, generator or async semantics"
+        }
+      ],
+      "baselineReady": true,
+      "correct": false,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-date-fns-7",
+        "group": "external-ts",
+        "repository": "date-fns/date-fns",
+        "ref": "a9739fb3e5384a810e90d7376446f6d84ecc5029",
+        "path": "pkgs/core/src/isThisQuarter/index.ts",
+        "blob": "28e0479b89563b9eb7478cf09d206831b6e4105d"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "isThisQuarter",
+      "selected": null,
+      "oracle": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "hotOracle": [
+        "92",
+        "92",
+        "92",
+        "92",
+        "92",
+        "92",
+        "92"
+      ]
+    },
+    {
+      "id": "external-umbrella-0",
+      "group": "external-ts",
+      "status": "validated",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 176.94704300000012,
+          "status": "validated",
+          "linkMs": 111.62403199999972,
+          "bytes": 16304,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-umbrella-0/cir",
+          "checks": 15
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 158.8705570000002,
+          "status": "validated",
+          "linkMs": 149.3684430000012,
+          "bytes": 17168,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-umbrella-0/graph",
+          "checks": 15
+        }
+      ],
+      "baselineReady": true,
+      "correct": true,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-umbrella-0",
+        "group": "external-ts",
+        "repository": "thi-ng/umbrella",
+        "ref": "926cde29285ab2264c424ebf5f64968aa5b09fc5",
+        "path": "packages/math/src/mix.ts",
+        "blob": "9bc1ff4d53026e357630bff238b6afeeeb9d182e"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "mix",
+      "selected": "cir",
+      "oracle": [
+        "0",
+        "0",
+        "1",
+        "21",
+        "171",
+        "588.5",
+        "3008.3999999999996",
+        "7539.500000000001"
+      ],
+      "hotOracle": [
+        "629672.4000000001",
+        "629687.8000000002",
+        "629702.9000000001",
+        "629717.7000000002",
+        "629732.2000000002",
+        "629746.4000000001",
+        "629760.3000000002"
+      ]
+    },
+    {
+      "id": "external-umbrella-1",
+      "group": "external-ts",
+      "status": "validated",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "linked": false,
+          "status": "compile-failed",
+          "reason": "AXS compile: unknown variant `trap`, expected one of `let`, `assign`, `set`, `set_index`, `set_dynamic_index`, `update_field`, `if`, `while`, `block`, `return`, `eval`, `break`, `continue` at line 1 column 447\n"
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 108.68994700000076,
+          "status": "validated",
+          "linkMs": 136.71394399999917,
+          "bytes": 17256,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-umbrella-1/graph",
+          "checks": 15
+        }
+      ],
+      "baselineReady": true,
+      "correct": true,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-umbrella-1",
+        "group": "external-ts",
+        "repository": "thi-ng/umbrella",
+        "ref": "926cde29285ab2264c424ebf5f64968aa5b09fc5",
+        "path": "packages/math/src/permutations.ts",
+        "blob": "41fe83df096ad72e090a37bbf64b0e33ad2c5949"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "factorial",
+      "selected": "graph",
+      "oracle": [
+        "0",
+        "1",
+        "2",
+        "874",
+        "43955588",
+        "131864143",
+        "351637746",
+        "923049028"
+      ],
+      "hotOracle": [
+        "73228559438",
+        "73228599758",
+        "73228962638",
+        "73232591438",
+        "73272508238",
+        "73272508239",
+        "73272508240"
+      ]
+    },
+    {
+      "id": "external-umbrella-2",
+      "group": "external-ts",
+      "status": "validated",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "linked": false,
+          "status": "compile-failed",
+          "reason": "AXS100 build/g4/repos/thi-ng-umbrella/packages/math/src/min-error.ts:26:25: selected function requires unsupported generic, generator or async semantics"
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 119.05293800000072,
+          "status": "validated",
+          "linkMs": 164.2035939999987,
+          "bytes": 26256,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-umbrella-2/graph",
+          "checks": 15
+        }
+      ],
+      "baselineReady": true,
+      "correct": true,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-umbrella-2",
+        "group": "external-ts",
+        "repository": "thi-ng/umbrella",
+        "ref": "926cde29285ab2264c424ebf5f64968aa5b09fc5",
+        "path": "packages/math/src/min-error.ts",
+        "blob": "2778887f3ca52ce64dd0e914bddb25d5b649944f"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "minError",
+      "selected": "graph",
+      "oracle": [
+        "0",
+        "0",
+        "0.1015625",
+        "1.1015625",
+        "5.3671875",
+        "14.921875",
+        "64.587890625",
+        "161.76953125"
+      ],
+      "hotOracle": [
+        "13223.13671875",
+        "13223.56640625",
+        "13224.01171875",
+        "13224.46484375",
+        "13224.93359375",
+        "13225.41015625",
+        "13225.89453125"
+      ]
+    },
+    {
+      "id": "external-umbrella-3",
+      "group": "external-ts",
+      "status": "validated",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "linked": false,
+          "status": "compile-failed",
+          "reason": "AXS100 build/g4/repos/thi-ng-umbrella/packages/math/src/polynomial.ts:39:2: unsupported expression CallExpression"
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 140.37154700000065,
+          "status": "validated",
+          "linkMs": 152.7538650000006,
+          "bytes": 16784,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-umbrella-3/graph",
+          "checks": 15
+        }
+      ],
+      "baselineReady": true,
+      "correct": true,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-umbrella-3",
+        "group": "external-ts",
+        "repository": "thi-ng/umbrella",
+        "ref": "926cde29285ab2264c424ebf5f64968aa5b09fc5",
+        "path": "packages/math/src/polynomial.ts",
+        "blob": "13a63a3a94a456ff7b8e8954c15c37f6289b9e0e"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "polynomial",
+      "selected": "graph",
+      "oracle": [
+        "0",
+        "1",
+        "2.234",
+        "15.694",
+        "165.29800000000003",
+        "329.91400000000004",
+        "950.1199999999994",
+        "2448.194"
+      ],
+      "hotOracle": [
+        "191784.1999999932",
+        "191790.7679999932",
+        "191798.9139999932",
+        "191808.9139999932",
+        "191821.06799999322",
+        "191835.69999999323",
+        "191853.15799999324"
+      ]
+    },
+    {
+      "id": "external-umbrella-4",
+      "group": "external-ts",
+      "status": "validated",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "linked": false,
+          "status": "compile-failed",
+          "reason": "AXS100 build/g4/repos/thi-ng-umbrella/packages/math/src/prime.ts:11:1: selected function requires unsupported generic, generator or async semantics"
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 246.08192100000088,
+          "status": "validated",
+          "linkMs": 123.36839099999997,
+          "bytes": 16736,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-umbrella-4/graph",
+          "checks": 15
+        }
+      ],
+      "baselineReady": true,
+      "correct": true,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-umbrella-4",
+        "group": "external-ts",
+        "repository": "thi-ng/umbrella",
+        "ref": "926cde29285ab2264c424ebf5f64968aa5b09fc5",
+        "path": "packages/math/src/prime.ts",
+        "blob": "edc0ae9299b18b69a5fc374fbac4d5a8840db392"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "primesUntil",
+      "selected": "graph",
+      "oracle": [
+        "0",
+        "18",
+        "47",
+        "244",
+        "1280",
+        "4904",
+        "48774",
+        "113932"
+      ],
+      "hotOracle": [
+        "10024315",
+        "10024416",
+        "10024546",
+        "10024676",
+        "10024837",
+        "10024998",
+        "10025159"
+      ]
+    },
+    {
+      "id": "external-umbrella-5",
+      "group": "external-ts",
+      "status": "validated",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 154.80929800000013,
+          "status": "validated",
+          "linkMs": 111.39421599999696,
+          "bytes": 16304,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-umbrella-5/cir",
+          "checks": 15
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 130.76034099999742,
+          "status": "validated",
+          "linkMs": 141.6557189999985,
+          "bytes": 17192,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-umbrella-5/graph",
+          "checks": 15
+        }
+      ],
+      "baselineReady": true,
+      "correct": true,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-umbrella-5",
+        "group": "external-ts",
+        "repository": "thi-ng/umbrella",
+        "ref": "926cde29285ab2264c424ebf5f64968aa5b09fc5",
+        "path": "packages/math/src/safe-div.ts",
+        "blob": "7c21aa573466aa1c60beef2c4553115cdbd30914"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "safeDiv",
+      "selected": "cir",
+      "oracle": [
+        "0",
+        "0",
+        "-0.2",
+        "-8.7",
+        "-28.549999999999997",
+        "22.266666666666673",
+        "-144.65",
+        "-53.20000000000006"
+      ],
+      "hotOracle": [
+        "31.55000000000004",
+        "31.55000000000004",
+        "50.55000000000004",
+        "60.55000000000004",
+        "67.55000000000004",
+        "73.05000000000004",
+        "77.65000000000003"
+      ]
+    },
+    {
+      "id": "external-umbrella-6",
+      "group": "external-ts",
+      "status": "validated",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 137.77743999999802,
+          "status": "validated",
+          "linkMs": 111.2569739999999,
+          "bytes": 16304,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-umbrella-6/cir",
+          "checks": 15
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 136.12873499999841,
+          "status": "validated",
+          "linkMs": 133.23466100000223,
+          "bytes": 17192,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-umbrella-6/graph",
+          "checks": 15
+        }
+      ],
+      "baselineReady": true,
+      "correct": true,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-umbrella-6",
+        "group": "external-ts",
+        "repository": "thi-ng/umbrella",
+        "ref": "926cde29285ab2264c424ebf5f64968aa5b09fc5",
+        "path": "packages/math/src/abs.ts",
+        "blob": "996004ee76dfe3956cda6e683e17a8208258d9f5"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "absDiff",
+      "selected": "cir",
+      "oracle": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "186",
+        "3271",
+        "8093"
+      ],
+      "hotOracle": [
+        "725614",
+        "725627",
+        "725640",
+        "725653",
+        "725666",
+        "725679",
+        "725692"
+      ]
+    },
+    {
+      "id": "external-umbrella-7",
+      "group": "external-ts",
+      "status": "validated",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 121.61657399999967,
+          "status": "validated",
+          "linkMs": 106.28579700000046,
+          "bytes": 16304,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-umbrella-7/cir",
+          "checks": 15
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 119.34009499999956,
+          "status": "validated",
+          "linkMs": 122.4308060000003,
+          "bytes": 16768,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-umbrella-7/graph",
+          "checks": 15
+        }
+      ],
+      "baselineReady": true,
+      "correct": true,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-umbrella-7",
+        "group": "external-ts",
+        "repository": "thi-ng/umbrella",
+        "ref": "926cde29285ab2264c424ebf5f64968aa5b09fc5",
+        "path": "packages/math/src/api.ts",
+        "blob": "1ee67ab457017a5abb444154a1fde4fe14a854e3"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "PI",
+      "selected": "cir",
+      "oracle": [
+        "0",
+        "0",
+        "3.141592653589793",
+        "65.97344572538566",
+        "430.39819354180173",
+        "863.9379797371931",
+        "2513.274122871835",
+        "6411.99060597677"
+      ],
+      "hotOracle": [
+        "502541.7272388064",
+        "502566.8599800351",
+        "502595.1343139174",
+        "502626.55024045333",
+        "502661.1077596428",
+        "502698.8068714859",
+        "502739.64757598256"
+      ]
+    },
+    {
+      "id": "external-d3-array-0",
+      "group": "external-js",
+      "status": "validated",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "linked": false,
+          "status": "compile-failed",
+          "reason": "AXS100 build/g4/repos/d3-d3-array/__g4_external-d3-array-0.ts:2:75: unsupported expression CallExpression"
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 119.09951699999874,
+          "status": "validated",
+          "linkMs": 126.29922599999918,
+          "bytes": 16920,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-d3-array-0/graph",
+          "checks": 15
+        }
+      ],
+      "baselineReady": true,
+      "correct": true,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-d3-array-0",
+        "group": "external-js",
+        "repository": "d3/d3-array",
+        "ref": "24c015e4d894ee44af6cf6a2cc9e300b1885b0d9",
+        "path": "src/array.js",
+        "blob": "80084030e57eea14e15c90d72598f8443fd42f7b"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "slice",
+      "selected": "graph",
+      "oracle": [
+        "0",
+        "3",
+        "6",
+        "21",
+        "57",
+        "111",
+        "303",
+        "771"
+      ],
+      "hotOracle": [
+        "60000",
+        "60003",
+        "60006",
+        "60009",
+        "60012",
+        "60015",
+        "60018"
+      ]
+    },
+    {
+      "id": "external-d3-array-1",
+      "group": "external-js",
+      "status": "validated",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "linked": false,
+          "status": "compile-failed",
+          "reason": "AXS100 build/g4/repos/d3-d3-array/src/every.js:4:7: unsupported expression TypeOfExpression"
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 326.43561200000113,
+          "status": "validated",
+          "linkMs": 129.2197359999991,
+          "bytes": 17152,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-d3-array-1/graph",
+          "checks": 15
+        }
+      ],
+      "baselineReady": true,
+      "correct": true,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-d3-array-1",
+        "group": "external-js",
+        "repository": "d3/d3-array",
+        "ref": "24c015e4d894ee44af6cf6a2cc9e300b1885b0d9",
+        "path": "src/every.js",
+        "blob": "484cac23efffd1253b68164cb4efada62c0c2fcd"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "default",
+      "selected": "graph",
+      "oracle": [
+        "0",
+        "0",
+        "1",
+        "6",
+        "17",
+        "33",
+        "91",
+        "233"
+      ],
+      "hotOracle": [
+        "18181",
+        "18182",
+        "18183",
+        "18184",
+        "18185",
+        "18186",
+        "18187"
+      ]
+    },
+    {
+      "id": "external-d3-array-2",
+      "group": "external-js",
+      "status": "compile-failed",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "linked": false,
+          "status": "compile-failed",
+          "reason": "\u001b[96mbuild/g4/repos/d3-d3-array/src/rank.js\u001b[0m:\u001b[93m11\u001b[0m:\u001b[93m25\u001b[0m - \u001b[91merror\u001b[0m\u001b[90m TS7006: \u001b[0mParameter 'i' implicitly has an 'any' type.\n\n\u001b[7m11\u001b[0m   const compareIndex = (i, j) => valueof(V[i], V[j]);\n\u001b[7m  \u001b[0m \u001b[91m                        ~\u001b[0m\n\u001b[96mbuild/g4/repos/d3-d3-array/src/rank.js\u001b[0m:\u001b[93m11\u001b[0m:\u001b[93m28\u001b[0m - \u001b[91merror\u001b[0m\u001b[90m TS7006: \u001b[0mParameter 'j' implicitly has an 'any' type.\n\n\u001b[7m11\u001b[0m   const compareIndex = (i, j) => valueof(V[i], V[j]);\n\u001b[7m  \u001b[0m \u001b[91m                           ~\u001b[0m\n\u001b[96mbuild/g4/repos/d3-d3-array/src/rank.js\u001b[0m:\u001b[93m12\u001b[0m:\u001b[93m7\u001b[0m - \u001b[91merror\u001b[0m\u001b[90m TS7034: \u001b[0mVariable 'k' implicitly has type 'any' in some locations where its type cannot be determined.\n\n\u001b[7m12\u001b[0m   let k, r;\n\u001b[7m  \u001b[0m \u001b[91m      ~\u001b[0m\n\u001b[96mbuild/g4/repos/d3-d3-array/src/rank.js\u001b[0m:\u001b[93m12\u001b[0m:\u001b[93m10\u001b[0m - \u001b[91merror\u001b[0m\u001b[90m TS7034: \u001b[0mVariable 'r' implicitly has type 'any' in some locations where its type cannot be determined.\n\n\u001b[7m12\u001b[0m   let k, r;\n\u001b[7m  \u001b[0m \u001b[91m         ~\u001b[0m\n\u001b[96mbuild/g4/repos/d3-d3-array/src/rank.js\u001b[0m:\u001b[93m13\u001b[0m:\u001b[93m3\u001b[0m - \u001b[91merror\u001b[0m\u001b[90m TS2740: \u001b[0mType 'Uint32Array<ArrayBuffer>' is missing the following properties from type 'number[]': pop, push, concat, shift, and 5 more.\n\n\u001b[7m13\u001b[0m   values = Uint32Array.from(V, (_, i) => i);\n\u001b[7m  \u001b[0m \u001b[91m  ~~~~~~\u001b[0m\n\u001b[96mbuild/g4/repos/d3-d3-array/src/rank.js\u001b[0m:\u001b[93m17\u001b[0m:\u001b[93m33\u001b[0m - \u001b[91merror\u001b[0m\u001b[90m TS7005: \u001b[0mVariable 'k' implicitly has an 'any' type.\n\n\u001b[7m17\u001b[0m       const c = compareIndex(j, k === undefined ? j : k);\n\u001b[7m  \u001b[0m \u001b[91m             "
+        },
+        {
+          "backend": "graph",
+          "compiled": false,
+          "linked": false,
+          "status": "compile-failed",
+          "reason": "\u001b[96mbuild/g4/repos/d3-d3-array/src/rank.js\u001b[0m:\u001b[93m11\u001b[0m:\u001b[93m25\u001b[0m - \u001b[91merror\u001b[0m\u001b[90m TS7006: \u001b[0mParameter 'i' implicitly has an 'any' type.\n\n\u001b[7m11\u001b[0m   const compareIndex = (i, j) => valueof(V[i], V[j]);\n\u001b[7m  \u001b[0m \u001b[91m                        ~\u001b[0m\n\u001b[96mbuild/g4/repos/d3-d3-array/src/rank.js\u001b[0m:\u001b[93m11\u001b[0m:\u001b[93m28\u001b[0m - \u001b[91merror\u001b[0m\u001b[90m TS7006: \u001b[0mParameter 'j' implicitly has an 'any' type.\n\n\u001b[7m11\u001b[0m   const compareIndex = (i, j) => valueof(V[i], V[j]);\n\u001b[7m  \u001b[0m \u001b[91m                           ~\u001b[0m\n\u001b[96mbuild/g4/repos/d3-d3-array/src/rank.js\u001b[0m:\u001b[93m12\u001b[0m:\u001b[93m7\u001b[0m - \u001b[91merror\u001b[0m\u001b[90m TS7034: \u001b[0mVariable 'k' implicitly has type 'any' in some locations where its type cannot be determined.\n\n\u001b[7m12\u001b[0m   let k, r;\n\u001b[7m  \u001b[0m \u001b[91m      ~\u001b[0m\n\u001b[96mbuild/g4/repos/d3-d3-array/src/rank.js\u001b[0m:\u001b[93m12\u001b[0m:\u001b[93m10\u001b[0m - \u001b[91merror\u001b[0m\u001b[90m TS7034: \u001b[0mVariable 'r' implicitly has type 'any' in some locations where its type cannot be determined.\n\n\u001b[7m12\u001b[0m   let k, r;\n\u001b[7m  \u001b[0m \u001b[91m         ~\u001b[0m\n\u001b[96mbuild/g4/repos/d3-d3-array/src/rank.js\u001b[0m:\u001b[93m13\u001b[0m:\u001b[93m3\u001b[0m - \u001b[91merror\u001b[0m\u001b[90m TS2740: \u001b[0mType 'Uint32Array<ArrayBuffer>' is missing the following properties from type 'number[]': pop, push, concat, shift, and 5 more.\n\n\u001b[7m13\u001b[0m   values = Uint32Array.from(V, (_, i) => i);\n\u001b[7m  \u001b[0m \u001b[91m  ~~~~~~\u001b[0m\n\u001b[96mbuild/g4/repos/d3-d3-array/src/rank.js\u001b[0m:\u001b[93m17\u001b[0m:\u001b[93m33\u001b[0m - \u001b[91merror\u001b[0m\u001b[90m TS7005: \u001b[0mVariable 'k' implicitly has an 'any' type.\n\n\u001b[7m17\u001b[0m       const c = compareIndex(j, k === undefined ? j : k);\n\u001b[7m  \u001b[0m \u001b[91m             "
+        }
+      ],
+      "baselineReady": true,
+      "correct": false,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-d3-array-2",
+        "group": "external-js",
+        "repository": "d3/d3-array",
+        "ref": "24c015e4d894ee44af6cf6a2cc9e300b1885b0d9",
+        "path": "src/rank.js",
+        "blob": "44fb675bafa56bffba3df9ff0dc28c9c96de1cb8"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "default",
+      "selected": null,
+      "oracle": [
+        "0",
+        "0",
+        "0",
+        "9",
+        "33",
+        "64",
+        "189",
+        "484"
+      ],
+      "hotOracle": [
+        "38178",
+        "38178",
+        "38179",
+        "38181",
+        "38184",
+        "38187",
+        "38190"
+      ]
+    },
+    {
+      "id": "external-d3-array-3",
+      "group": "external-js",
+      "status": "validated",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "linked": false,
+          "status": "compile-failed",
+          "reason": "AXS100 build/g4/repos/d3-d3-array/src/maxIndex.js:4:7: initialized local identifier required"
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 443.1786190000021,
+          "status": "validated",
+          "linkMs": 124.8385109999981,
+          "bytes": 16680,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-d3-array-3/graph",
+          "checks": 15
+        }
+      ],
+      "baselineReady": true,
+      "correct": true,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-d3-array-3",
+        "group": "external-js",
+        "repository": "d3/d3-array",
+        "ref": "24c015e4d894ee44af6cf6a2cc9e300b1885b0d9",
+        "path": "src/maxIndex.js",
+        "blob": "87da1a2c48b87096a44883ef7f72b3a8cdd2991a"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "default",
+      "selected": "graph",
+      "oracle": [
+        "0",
+        "3",
+        "6",
+        "12",
+        "24",
+        "48",
+        "114",
+        "288"
+      ],
+      "hotOracle": [
+        "21822",
+        "21825",
+        "21828",
+        "21828",
+        "21828",
+        "21828",
+        "21828"
+      ]
+    },
+    {
+      "id": "external-d3-array-4",
+      "group": "external-js",
+      "status": "validated",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "linked": false,
+          "status": "compile-failed",
+          "reason": "AXS100 build/g4/repos/d3-d3-array/src/ascending.js:4:10: unsupported expression operator =="
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 612.9551699999975,
+          "status": "validated",
+          "linkMs": 131.69408000000112,
+          "bytes": 16680,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-d3-array-4/graph",
+          "checks": 15
+        }
+      ],
+      "baselineReady": true,
+      "correct": true,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-d3-array-4",
+        "group": "external-js",
+        "repository": "d3/d3-array",
+        "ref": "24c015e4d894ee44af6cf6a2cc9e300b1885b0d9",
+        "path": "src/greatestIndex.js",
+        "blob": "2f390e5b42b8e04958a108026eea7bfbb785f74c"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "default",
+      "selected": "graph",
+      "oracle": [
+        "0",
+        "3",
+        "6",
+        "12",
+        "24",
+        "48",
+        "114",
+        "288"
+      ],
+      "hotOracle": [
+        "21822",
+        "21825",
+        "21828",
+        "21828",
+        "21828",
+        "21828",
+        "21828"
+      ]
+    },
+    {
+      "id": "external-d3-array-5",
+      "group": "external-js",
+      "status": "validated",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "linked": false,
+          "status": "compile-failed",
+          "reason": "AXS100 build/g4/repos/d3-d3-array/src/superset.js:4:20: unsupported expression CallExpression"
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 579.9772369999991,
+          "status": "validated",
+          "linkMs": 150.9330430000009,
+          "bytes": 16864,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-d3-array-5/graph",
+          "checks": 15
+        }
+      ],
+      "baselineReady": true,
+      "correct": true,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-d3-array-5",
+        "group": "external-js",
+        "repository": "d3/d3-array",
+        "ref": "24c015e4d894ee44af6cf6a2cc9e300b1885b0d9",
+        "path": "src/subset.js",
+        "blob": "8a1c56407ef3d476e67af176b82ac09b2d31f82e"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "default",
+      "selected": "graph",
+      "oracle": [
+        "0",
+        "0",
+        "1",
+        "4",
+        "8",
+        "15",
+        "37",
+        "95"
+      ],
+      "hotOracle": [
+        "7273",
+        "7274",
+        "7275",
+        "7276",
+        "7276",
+        "7276",
+        "7276"
+      ]
+    },
+    {
+      "id": "external-d3-array-6",
+      "group": "external-js",
+      "status": "validated",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 231.36457099999825,
+          "status": "validated",
+          "linkMs": 105.41410700000051,
+          "bytes": 16304,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-d3-array-6/cir",
+          "checks": 15
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 249.2961209999994,
+          "status": "validated",
+          "linkMs": 137.89330600000176,
+          "bytes": 17200,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-d3-array-6/graph",
+          "checks": 15
+        }
+      ],
+      "baselineReady": true,
+      "correct": true,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-d3-array-6",
+        "group": "external-js",
+        "repository": "d3/d3-array",
+        "ref": "24c015e4d894ee44af6cf6a2cc9e300b1885b0d9",
+        "path": "src/identity.js",
+        "blob": "0c86fdf011dbdde1fb19fd34fb4cdbbc3fe01c98"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "default",
+      "selected": "cir",
+      "oracle": [
+        "0",
+        "0",
+        "1",
+        "21",
+        "171",
+        "666",
+        "4662",
+        "11265"
+      ],
+      "hotOracle": [
+        "959289",
+        "959307",
+        "959326",
+        "959346",
+        "959367",
+        "959389",
+        "959412"
+      ]
+    },
+    {
+      "id": "external-d3-array-7",
+      "group": "external-js",
+      "status": "validated",
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "linked": false,
+          "status": "compile-failed",
+          "reason": "AXS100 build/g4/repos/d3-d3-array/src/variance.js:5:7: initialized local identifier required"
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "linked": true,
+          "compileMs": 740.7375719999982,
+          "status": "validated",
+          "linkMs": 136.51745400000073,
+          "bytes": 16728,
+          "bin": "/home/runner/work/AxiomScript/AxiomScript/build/g4/native/external-d3-array-7/graph",
+          "checks": 15
+        }
+      ],
+      "baselineReady": true,
+      "correct": true,
+      "results": {},
+      "timingFailures": {},
+      "comparatorFailures": {},
+      "source": {
+        "id": "external-d3-array-7",
+        "group": "external-js",
+        "repository": "d3/d3-array",
+        "ref": "24c015e4d894ee44af6cf6a2cc9e300b1885b0d9",
+        "path": "src/deviation.js",
+        "blob": "d5dbe7a9839485d1f311bf059ec1d828d2d9dfa0"
+      },
+      "sourceVerified": true,
+      "adapterEntry": "default",
+      "selected": "graph",
+      "oracle": [
+        "0",
+        "1.707825127659933",
+        "2.9988195763957384",
+        "8.72898994923188",
+        "31.111532130249824",
+        "65.43962910972576",
+        "184.99947711033337",
+        "469.88553474069977"
+      ],
+      "hotOracle": [
+        "36767.13164143726",
+        "36768.08906854502",
+        "36768.90556512595",
+        "36769.862992233706",
+        "36771.15398668244",
+        "36772.8618118101",
+        "36775.02205870957"
+      ]
+    }
+  ],
+  "limits": "All frozen tasks including failures count in joint denominator. Matched timed tasks alone count in conditional win rate. Generated and API tasks compare scalar results, not every possible semantic behavior. Octane V8 per-suite scores only; no fabricated AXS score. Three process clusters give exploratory bootstrap. RSS is full process. Not a representative population."
+}
