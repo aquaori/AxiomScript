@@ -7,7 +7,12 @@ enum { UNDEF=0, NIL=1, NUM=2, BOOL=3, STR=4, ARR=5, OBJ=6 };
 enum { RO_BAD=1, RO_TYPE=2, RO_ACCESS=3, RO_RESULT=4 };
 #define RO_MAX_BYTES (16u*1024u*1024u)
 #define RO_MAX_NODES 262144u
-typedef struct {const unsigned char *data;uint32_t bytes,nodes,roots,payload;int status;} RC;
+typedef struct RN RN;
+typedef struct {const unsigned char *data;uint32_t bytes,nodes,roots,payload;int status;
+#ifdef AXS_CALL_REGION
+ unsigned char *arena;size_t cursor,capacity;RN **owned;uint32_t count,slots;
+#endif
+} RC;
 typedef struct {uint32_t tag,id,len;double num;const unsigned char *text;} RV;
 static uint32_t u32(const unsigned char*p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static uint64_t u64(const unsigned char*p){return (uint64_t)u32(p)|((uint64_t)u32(p+4)<<32);}
@@ -57,12 +62,26 @@ static RV node(RC*c,uint32_t i){
 static int truth(RV v){switch(v.tag){case UNDEF:case NIL:return 0;case NUM:return v.num!=0&&v.num==v.num;case BOOL:return v.num!=0;case STR:return v.len!=0;default:return 1;}}
 static int equal(RV a,RV b){
  if(a.tag!=b.tag)return 0;
- switch(a.tag){case UNDEF:case NIL:return 1;case BOOL:case NUM:return a.num==b.num;case STR:return a.len==b.len&&bytes_equal(a.text,b.text,2u*a.len);case ARR:case OBJ:return a.id==b.id;default:return 0;}
+ switch(a.tag){case UNDEF:case NIL:return 1;case BOOL:case NUM:return a.num==b.num;case STR:return a.len==b.len&&bytes_equal(a.text,b.text,2u*a.len);case ARR:case OBJ:return a.id==b.id;
+#ifdef AXS_CALL_REGION
+ case 7:case 8:return a.id==b.id;
+#endif
+default:return 0;}
 }
 static int nullish(RV a){return a.tag==UNDEF||a.tag==NIL;}
+#ifdef AXS_CALL_REGION
+#define OWNED_ID 0x80000000u
+enum {MAP=7,SET=8};
+static RV owned_get(RC*,RV,const unsigned char*,uint32_t);
+static RV owned_index(RC*,RV,uint32_t);
+static uint32_t length(RC*,RV);
+#endif
 static RV get(RC*c,RV a,const unsigned char*key,uint32_t len,int optional){
  if(c->status)return undef();
  if(optional&&nullish(a))return undef();
+#ifdef AXS_CALL_REGION
+ if(a.id&OWNED_ID)return owned_get(c,a,key,len);
+#endif
  if(a.tag==ARR||a.tag==STR){
   static const unsigned char length[]={108,0,101,0,110,0,103,0,116,0,104,0};
   if(len==6&&bytes_equal(key,length,12))return number(a.len);
@@ -78,9 +97,16 @@ static RV indexv(RC*c,RV a,RV b){
  if(b.tag!=NUM)return fault(c,RO_TYPE);
  if(a.tag!=ARR&&a.tag!=STR)return fault(c,RO_ACCESS);
  // Check range before conversion, including NaN and infinities.
- if(!(b.num>=0&&b.num<(double)a.len))return undef();
+ uint32_t len=a.len;
+#ifdef AXS_CALL_REGION
+ if(a.id&OWNED_ID)len=length(c,a);
+#endif
+ if(!(b.num>=0&&b.num<(double)len))return undef();
  uint32_t i=(uint32_t)b.num;if((double)i!=b.num)return undef();
  if(a.tag==STR)return string(a.text+2u*i,1);
+#ifdef AXS_CALL_REGION
+ if(a.id&OWNED_ID)return owned_index(c,a,i);
+#endif
  return node(c,u32(c->data+u32(entry(c,a.id)+8)+4u*i));
 }
 static RV unary(RC*c,int op,RV a){

@@ -561,7 +561,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     });
     diagnosticFailure(remaining);
   }
-  if(readonlyGraph)return lowerReadOnlyGraph({ts,checker,rows:activeRows,funcs,resolve,constants,staticValues,builtin,fail});
+  if(readonlyGraph)return lowerReadOnlyGraph({ts,checker,rows:activeRows,funcs,resolve,constants,staticValues,builtin,fail,owned:readonlyGraph==='owned'});
   function returnKind(n){
     if(n.type)return primitive(n.type)?kind(n.type):project?exactScalar(checker.getTypeFromTypeNode(n.type)):null;
     const sig=checker.getSignatureFromDeclaration(n);

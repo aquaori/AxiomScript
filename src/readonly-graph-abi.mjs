@@ -5,9 +5,10 @@ import {types as utilTypes} from 'node:util';
 const MAX_BYTES=16*1024*1024,MAX_NODES=262144;
 const fail=m=>{throw new TypeError('AXS read-only graph: '+m);};
 const objectProtoKeys=new Set(['constructor','__defineGetter__','__defineSetter__','hasOwnProperty','__lookupGetter__','__lookupSetter__','isPrototypeOf','propertyIsEnumerable','toString','valueOf','__proto__','toLocaleString']);
-export function encodeReadOnlySnapshot(args){
+export function encodeReadOnlySnapshot(args,withObjects=false){
  if(!Array.isArray(args)||args.length>64)fail('invalid arguments');
  if(Reflect.ownKeys(Object.prototype).some(k=>typeof k!=='string'||!objectProtoKeys.has(k)))fail('modified object prototype');
+ if(Reflect.ownKeys(Array.prototype).some(k=>typeof k==='string'&&/^(0|[1-9][0-9]*)$/.test(k)))fail('modified array prototype');
  const objects=new Map(),nodes=[],queue=[],payload=[];let bytes=0;
  function chunk(buf){if(bytes+buf.length>MAX_BYTES)throw new RangeError('AXS snapshot capacity');const off=bytes;bytes+=buf.length;payload.push(buf);return off;}
  function str(s){if(s.length>MAX_BYTES/2)throw new RangeError('AXS snapshot string capacity');return chunk(Buffer.from(s,'utf16le'));}
@@ -41,7 +42,7 @@ export function encodeReadOnlySnapshot(args){
    const data=Buffer.alloc(len*4);
    for(let j=0;j<len;j++){
     const d=Object.getOwnPropertyDescriptor(v,String(j));
-    if(!d||!Object.hasOwn(d,'value'))fail('array holes or accessors unsupported');
+    if(!d||!Object.hasOwn(d,'value')||withObjects&&!d.enumerable)fail('array holes, accessors or nonenumerable elements unsupported');
     data.writeUInt32LE(intern(d.value),j*4);
    }
    nodes[i]={tag:5,len,offset:chunk(data)};
@@ -51,7 +52,7 @@ export function encodeReadOnlySnapshot(args){
    const data=Buffer.alloc(keys.length*12);
    for(let j=0;j<keys.length;j++){
     const key=keys[j],d=Object.getOwnPropertyDescriptor(v,key);
-    if(!d||!Object.hasOwn(d,'value'))fail('record accessors unsupported');
+    if(!d||!Object.hasOwn(d,'value')||withObjects&&!d.enumerable)fail('record accessors or nonenumerable fields unsupported');
     data.writeUInt32LE(str(key),j*12);data.writeUInt32LE(key.length,j*12+4);data.writeUInt32LE(intern(d.value),j*12+8);
    }
    // Record keys are offsets within the payload; patch them once the
@@ -72,5 +73,35 @@ export function encodeReadOnlySnapshot(args){
   else if(n.tag>=4){out.writeUInt32LE(n.len,at+4);out.writeUInt32LE(base+n.offset,at+8);}
   if(n.tag===6)for(let j=0;j<n.len;j++)n.records.writeUInt32LE(base+n.records.readUInt32LE(j*12),j*12);
  }
- return Buffer.concat([out,...payload],total);
+ const bytesOut=Buffer.concat([out,...payload],total);
+ if(!withObjects)return bytesOut;
+ const refs=[];for(const [v,i] of objects)refs[i]=v;return {bytes:bytesOut,objects:refs};
+}
+
+// Decode the checked result packet; imported identities are never copied.
+// Fresh result containers are allocated before their children to permit
+// backreferences and cyclic clone results. Only transport is done in JS.
+export function decodeRegionResult(input,objects){
+ const b=Buffer.from(input);let pos=0;const owned=new Map();
+ function need(n){if(!Number.isSafeInteger(n)||n<0||n>b.length-pos)fail('invalid result packet');}
+ function u8(){need(1);return b[pos++];}
+ function u32(){need(4);const v=b.readUInt32LE(pos);pos+=4;return v;}
+ function str(){const n=u32();need(2*n);const s=b.toString('utf16le',pos,pos+2*n);pos+=2*n;return s;}
+ function read(depth){
+  if(depth>128)fail('result depth');
+  const tag=u8();if(tag===0)return undefined;if(tag===1)return null;
+  if(tag===2){need(8);const n=b.readDoubleLE(pos);pos+=8;return n;}
+  if(tag===3){const n=u8();if(n>1)fail('boolean result');return !!n;}
+  if(tag===4)return str();
+  if(tag===7){const id=u32();if(!Object.hasOwn(objects,id))fail('invalid imported identity');return objects[id];}
+  if(tag===8){const id=u32();if(!owned.has(id))fail('invalid result backreference');return owned.get(id);}
+  if(tag!==5&&tag!==6)fail('invalid result tag');
+  const id=u32(),len=u32();if(owned.has(id)||id>=MAX_NODES||len>MAX_NODES)fail('invalid result container');
+  const v=tag===5?[]:{};owned.set(id,v);
+  for(let i=0;i<len;i++){
+   if(tag===5)v.push(read(depth+1));
+   else {const k=str();if(Object.hasOwn(v,k))fail('duplicate result property');Object.defineProperty(v,k,{value:read(depth+1),enumerable:true,writable:true,configurable:true});}
+  }return v;
+ }
+ const result=read(0);if(pos!==b.length)fail('trailing result data');return result;
 }

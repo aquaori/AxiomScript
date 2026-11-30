@@ -7,6 +7,7 @@ on:
       - 'crates/**'
       - 'tests/g26-*.mjs'
       - 'benchmarks/aevia/scene-sequence/**'
+      - 'benchmarks/aevia/g26-render-ir-*.mjs'
       - '.github/workflows/g26-correctness.yml'
   workflow_dispatch:
 permissions:
@@ -120,8 +121,12 @@ jobs:
           npm ci --prefix build/aevia-project --ignore-scripts --no-audit --no-fund
       - name: Original nested Render IR differential
         run: node benchmarks/aevia/g26-render-ir-readonly.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/g26/render-ir-readonly
+      - name: Original Render IR state transition differential
+        run: node benchmarks/aevia/g26-render-ir-delta.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/g26/render-ir-delta
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: g26-render-ir-readonly
-          path: build/g26/render-ir-readonly/
+          name: g26-render-ir-correctness
+          path: |
+            build/g26/render-ir-readonly/
+            build/g26/render-ir-delta/
