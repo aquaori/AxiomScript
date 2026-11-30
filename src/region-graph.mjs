@@ -345,14 +345,14 @@ function boundedRing(f,a){
  return null;
 }
 // Two-generation region certificate for heterogeneous closed object graphs.
-// Each shape allocates once per iteration; all loop-carried roots are
+// Each shape allocates a fixed number of rows per iteration; all loop-carried roots are
 // refreshed; reference edges are confined to their originating generation.
 // Thus generation t-2 is unreachable when generation t overwrites it.
 function closedGenerationRing(f,a){
  const nodes=[],loops=[],allocs=[];
  const scan=x=>{if(!x||typeof x!=='object')return;nodes.push(x);if(x.op==='while')loops.push(x);if(x.op==='object')allocs.push(x);for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(scan):scan(v);};
  scan(f.body);
- if(loops.length!==1||allocs.length<2||allocs.length!==a.schema.length||nodes.some(x=>x.op==='inline'))return null;
+ if(loops.length!==1||allocs.length<2||nodes.some(x=>x.op==='inline'))return null;
  const l=loops[0];if(a.marks.has(l))return null;
  const inside=new Set();
  const collect=x=>{if(!x||typeof x!=='object')return;inside.add(x);for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(collect):collect(v);};
@@ -381,7 +381,7 @@ function closedGenerationRing(f,a){
   if(x.op==='let'&&ref(x.id)){
    if(x.value.op==='object'){
     const kind=a.kinds.get(x.value),id=Number(kind.slice(1));
-    if(!kind.startsWith('r')||shapes.has(id))return null;
+    if(!kind.startsWith('r'))return null;
     for(const fld of x.value.fields)if(isRef(a.kinds.get(fld.value))?!newRef(fld.value):!scalarTree(fld.value))return null;
     shapes.add(id);entries.push({id,allocation:x.value,capacity:2,pinnedSlots:0});
     fresh.add(x.id);
@@ -399,10 +399,18 @@ function closedGenerationRing(f,a){
   }
   if(!scalarTree(x))return null;
  }
- if(entries.length!==allocs.length||[...roots].some(id=>!refreshed.has(id)))return null;
+ if(entries.length!==allocs.length||shapes.size!==a.schema.length||[...roots].some(id=>!refreshed.has(id)))return null;
  if(allocs.some(x=>!entries.some(e=>e.allocation===x))||
     [...a.bindings].some(([id,b])=>isRef(b.kind)&&!locals.has(id)&&!roots.has(id)))return null;
- return {entries,loop:l,roots:[...roots]};
+ // All allocations are direct unconditional let statements. Group rows
+ // of each shape into contiguous generation blocks; the cursor advances
+ // once per allocation, so a capacity 2*count reuses only rows aged two
+ // whole iterations, including when shapes are interleaved.
+ const counts=new Map();for(const e of entries)counts.set(e.id,(counts.get(e.id)||0)+1);
+ if([...counts.values()].some(n=>n>32))return null;
+ for(const e of entries)e.capacity=2*counts.get(e.id);
+ const regions=[...new Map(entries.map(e=>[e.id,e])).values()];
+ return {entries,regions,loop:l,roots:[...roots]};
 }
 // Conservative integer certificates, derived only from definitions in HIR.
 // The induction rule uses JS binary64 round-to-nearest: 0,+1,...,2^53
@@ -482,7 +490,7 @@ function verifyPlan(a,p){
 // accesses are guarded against the current region extent, all rows fully
 // initialized before publication. No raw addresses cross allocation calls.
 function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,group){
- const rings=group?.entries??(ring?[{...ring,id:0}]:[]),byAllocation=new Map(rings.map(r=>[r.allocation,r])),stackIds=new Set(stackRing?rings.map(r=>r.id):[]);
+ const rings=group?.regions??(ring?[{...ring,id:0}]:[]),byAllocation=new Map((group?.entries??rings).map(r=>[r.allocation,r])),stackIds=new Set(stackRing?rings.map(r=>r.id):[]);
  const lines=[],line=s=>lines.push(s);let seq=0;
  const u32=(e,v)=>integers?.fact(e)?'(uint32_t)(int64_t)('+v+')':'axs_u32('+v+')';
  const temp=(k,s)=>{const v='t'+seq++;line(ct(k)+' '+v+' = '+s+';');return v;};
@@ -613,9 +621,9 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
   // Conservative upper bound: at most eight bytes per stored scalar field,
   // including row padding. Keep this local frame contribution <= 4096 B.
   // Larger rings retain the original checked heap-backed implementation.
-  const rings=group?.entries??(ring?[{...ring,id:0}]:[]);
+  const rings=group?.regions??(ring?[{...ring,id:0}]:[]);
    const stackRing=!!(rings.length&&ringStack&&rings.reduce((n,r)=>n+r.capacity*Math.max(1,p[r.id].fields.filter(x=>x.stored).length)*8,0)<=4096);
-  functions.push({generationRing:group?{capacities:group.entries.map(r=>({shape:r.id,capacity:r.capacity})),roots:group.roots}:null,ringStorage:rings.length?(stackRing?'stack':'heap'):null,integerCounters:integers?.counters??0,ringCapacity:ring?.capacity??null,pinnedSlots:ring?.pinnedSlots??0,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size});
+  functions.push({generationRing:group?{capacities:group.regions.map(r=>({shape:r.id,capacity:r.capacity})),roots:group.roots}:null,ringStorage:rings.length?(stackRing?'stack':'heap'):null,integerCounters:integers?.counters??0,ringCapacity:ring?.capacity??null,pinnedSlots:ring?.pinnedSlots??0,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size});
   // Different functions may use different schemas; scope generated helpers
   // via deterministic function prefix, not user-controlled identifiers.
   const prefix='g'+functions.length+'_';

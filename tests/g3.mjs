@@ -153,6 +153,25 @@ try{
    for(const n of [0,1,2,3,17,100000]){const [st,v,live,bytes]=exec(bin,[n]).split(/\s+/).map(Number);assert.equal(st,0);assert.equal(v,oracle(n),name);checks++;if(n===100000){if(active)assert.equal(live,4);console.log('G3_GENERATION '+JSON.stringify({name,layout,active,storage:fn.ringStorage,live,bytes}));}}
   }
  }
+ // Fixed-size allocation batches may contain multiple objects of the
+ // same shape. Test interleaving, two distinct identities in the same
+ // generation, and same-shape cycles under both physical layouts.
+ const batchCases=[
+ ['same-shape','interface A{x:number;next:A|null} export function run(n:number):number{let h:A|null=null;let s=0;for(let i=0;i<n;i++){const a:A={x:i,next:null};const b:A={x:i+2,next:a};a.next=b;if(h!==null&&h.next!==null){s+=h.x+h.next.x;if(h!==a&&h.next!==b)s+=1;}if(a!==b)s+=1;h=a;}return s;}',[4],4],
+ ['interleaved','interface A{x:number;b:B|null} interface B{y:number;a:A|null} export function run(n:number):number{let h:A|null=null;let s=0;for(let i=0;i<n;i++){const a:A={x:i,b:null};const b:B={y:i+2,a:a};const c:A={x:i+3,b:b};a.b=b;b.a=c;if(h!==null&&h.b!==null){s+=h.x+h.b.y;if(h.b.a!==null)s+=h.b.a.x;}if(a!==c&&c!==h)s+=1;h=a;}return s;}',[2,4],6]
+ ];
+ for(const [name,source,capacities,peak] of batchCases){
+  fs.writeFileSync(file,source);const oracle=await js(source);
+  for(const layout of ['aos','soa'])for(const opts of [{},{ringStack:false},{generationRing:false}]){
+   const r=compileRegionGraph(file,{layout,instrument:true,...opts}),fn=r.functions[0],active=opts.generationRing!==false;
+   assert.equal(!!fn.generationRing,active,name);
+   if(active)assert.deepEqual(fn.generationRing.capacities.map(x=>x.capacity).sort((a,b)=>a-b),capacities);
+   const src=path.join(dir,'batch-generation-'+name+'-'+layout+'-'+checks+'.c'),bin=src.slice(0,-2);
+   fs.writeFileSync(src,r.c+'\n#include <stdio.h>\nint main(int argc,char **argv){int st=0;AXSGraphStats m;double v=axs_graph_checked_run(&st,&m,strtod(argv[1],0));printf("%d %.17g %zu %zu\\n",st,v,m.peakLive,m.peakBytes);return 0;}');
+   const b=spawnSync(process.env.CLANG||'clang',['-O1','-g','-fno-fast-math','-ffp-contract=off','-fsanitize=address,undefined',src,'-lm','-o',bin],{encoding:'utf8'});assert.equal(b.status,0,b.stderr);
+   for(const n of [0,1,2,3,17,100000]){const [st,v,live,bytes]=exec(bin,[n]).split(/\s+/).map(Number);assert.equal(st,0);assert.equal(v,oracle(n),name);checks++;if(n===100000){if(active)assert.equal(live,peak);console.log('G3_GENERATION_BATCH '+JSON.stringify({name,layout,active,storage:fn.ringStorage,live,bytes}));}}
+  }
+ }
  // Scalar lambda lifting. Mutable captures are read at invocation, not
  // frozen at declaration; no local function object may escape.
  const closureCases=[
