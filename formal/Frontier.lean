@@ -271,3 +271,26 @@ theorem checked_world_sound (worlds : List W) (roots : W → List V)
 #eval check ([0] : List Nat) [(0,1)] [1] (fun i => i == 0)
 
 end ExecutableCut
+
+
+namespace PackedRecord
+/- Actual bounds check used by the record-load lowering:
+   count = length / stride, length % stride = 0, i < count, field < stride.
+   This theorem covers the integer offset and eight-byte scalar access,
+   assuming the host supplies an allocation of length * 8 bytes. -/
+theorem element_bound (i field stride count : Nat)
+    (hi : i < count) (hf : field < stride) :
+    i * stride + field < count * stride := by
+  have h₁ : i * stride + field < i * stride + stride :=
+    Nat.add_lt_add_left hf _
+  have h₂ : (i + 1) * stride ≤ count * stride :=
+    Nat.mul_le_mul_right stride (Nat.succ_le_of_lt hi)
+  rw [Nat.add_mul, Nat.one_mul] at h₂
+  exact Nat.lt_of_lt_of_le h₁ h₂
+
+theorem byte_bound (i field stride count : Nat)
+    (hi : i < count) (hf : field < stride) :
+    8 * (i * stride + field) + 8 ≤ 8 * (count * stride) :=
+  AXSModel.index_byte_bound _ _ (element_bound i field stride count hi hf)
+
+end PackedRecord
