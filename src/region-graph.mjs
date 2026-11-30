@@ -57,6 +57,7 @@ function infer(f,signatures){
      const sub=e=>expr(e,env,depth);
      switch(x.op){
       case 'let':declare(x.id,sub(x.value),!!x.mutable,env);break;
+      case 'declare':declare(x.id,tv(),true,env);break;
       case 'assign':if(!env.has(x.id)||!vars.get(x.id).mutable)fail('invalid assignment');unify(vars.get(x.id).t,sub(x.value));break;
       case 'set':case 'update_field':{
        const a=ref(sub(x.object)),t=sub(x.value);
@@ -99,7 +100,7 @@ function infer(f,signatures){
  for(const l of loops){
    const local=new Set(),used=new Set();let alloc=false;
    const walk=v=>{if(!v||typeof v!=='object')return;
-     if(v.op==='let')local.add(v.id);
+     if(v.op==='let'||v.op==='declare')local.add(v.id);
      if(v.op==='var'||v.op==='assign')used.add(v.id);
      if(v.op==='object')alloc=true;
      for(const x of Object.values(v))if(typeof x==='object')Array.isArray(x)?x.forEach(walk):walk(x);
@@ -156,6 +157,7 @@ function audit(f,a,signatures){
    const sub=v=>e(v,env,forbidden);
    switch(x.op){
     case 'let':decl(x.id,sub(x.value),env);break;
+    case 'declare':decl(x.id,a.bindings.get(x.id)?.kind,env);break;
     case 'assign':if(!env.has(x.id)||forbidden.has(x.id)||!a.bindings.get(x.id).mutable)fail('audit: invalid assignment');same(env.get(x.id),sub(x.value));break;
     case 'set':case 'update_field':{
      const t=field(sub(x.object),x.field);same(t,sub(x.value));if(x.op==='update_field')same(t,'num');break;}
@@ -177,6 +179,29 @@ function audit(f,a,signatures){
 // Bounded-age analysis for flat, nonescaping reference graphs. A ring is
 // legal only when every reference to the row being reused has disappeared.
 // Age -1 denotes null; max joins conservatively include every prior age.
+// Definite assignment is checked separately from type inference, including
+// untrusted HIR. A loop may execute zero times; its writes cannot initialize
+// a binding after the loop. Branch joins retain every possibly-unset binding.
+function auditDefinite(f){
+ function read(x,unset){
+  if(!x||typeof x!=='object')return;
+  if(x.op==='var'&&unset.has(x.id))fail('possibly uninitialized local read');
+  for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(z=>read(z,unset)):read(v,unset);
+ }
+ function block(xs,input){
+  let unset=new Set(input);
+  for(const x of xs)switch(x.op){
+   case 'declare':unset.add(x.id);break;
+   case 'let':case 'assign':read(x.value,unset);unset.delete(x.id);break;
+   case 'if':{read(x.cond,unset);const y=block(x.yes,unset),n=block(x.no,unset);unset=new Set([...y,...n]);break;}
+   case 'block':unset=block(x.body,unset);break;
+   case 'while':read(x.cond,unset);block(x.body,unset);break;
+   default:read(x,unset);break;
+  }
+  return unset;
+ }
+ block(f.body,new Set());
+}
 function boundedRing(f,a){
  if(a.schema.length!==1||a.schema[0].fields.some(x=>isRef(x.kind)))return null;
  const allocations=[],loops=[];
@@ -308,6 +333,7 @@ function emitFunction(f,a,p,instrument,ring,extentChecks){
  const block=(xs,mark=null)=>{
   for(const x of xs)switch(x.op){
    case 'let':{const v=expr(x.value);line(ct(a.bindings.get(x.id).kind)+' v'+x.id+' = '+v+';');break;}
+   case 'declare':line(ct(a.bindings.get(x.id).kind)+' v'+x.id+';');break;
    case 'assign':{const v=expr(x.value);line('v'+x.id+' = '+v+';');break;}
    case 'set':case 'update_field':{const v=expr(x.object),[i,j]=field(x.object,x.field);guard(i,v);
      const old=x.op==='update_field'?temp('num',cell(i,j,v)):null;
@@ -360,7 +386,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  function visit(n){if(done.has(n))return;if(visiting.has(n)||!edges.has(n))fail('recursive or unresolved graph scalar call');visiting.add(n);for(const v of edges.get(n))visit(v);visiting.delete(n);done.add(n);}
  for(const n of edges.keys())visit(n);
  for(const f of hir.functions){
-  const a=infer(f,signatures);audit(f,a,signatures);const p=plan?plan.find(x=>x.name===f.name)?.schemas:planFor(a,layout,prune);
+  const a=infer(f,signatures);audit(f,a,signatures);auditDefinite(f);const p=plan?plan.find(x=>x.name===f.name)?.schemas:planFor(a,layout,prune);
   verifyPlan(a,p);
   const ring=ringReuse?boundedRing(f,a):null;
   functions.push({ringCapacity:ring?.capacity??null,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size});
