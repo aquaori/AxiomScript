@@ -18,7 +18,7 @@ fn scan(xs:&[Inst],fields:&mut BTreeSet<(String,Kind)>,objects:&mut BTreeSet<usi
         _=>{}
     }}
 }
-struct Emitter<'a>{out:String,target:Target,plan:Option<&'a FunctionPlan>,seq:usize,checked:bool}
+struct Emitter<'a>{out:String,target:Target,plan:Option<&'a FunctionPlan>,seq:usize,checked:bool,fallible:BTreeSet<String>}
 impl<'a> Emitter<'a>{
     fn fresh(&mut self)->usize{let x=self.seq;self.seq+=1;x}
     fn line(&mut self,s:impl AsRef<str>){self.out.push_str("  ");self.out.push_str(s.as_ref());self.out.push('\n');}
@@ -104,6 +104,9 @@ impl<'a> Emitter<'a>{
         self.line(format!("store ptr {name}, ptr {slot}, align 8"));label
     }
     fn block(&mut self,xs:&[Inst],back:Option<(&str,&str)>){
+        // Within this structured block, checked SSA buffer/index pairs dominate later accesses.
+        // A buffer descriptor is immutable and host storage cannot detach during native execution.
+        let mut record_bases:BTreeMap<(usize,usize,usize),(usize,usize)>=BTreeMap::new();
         for x in xs{match x{
             Inst::Number{dst,bits}=>self.line(format!("%r{dst} = select i1 true, double 0x{bits:016X}, double 0x{bits:016X}")),
             Inst::Boolean{dst,value}=>self.line(format!("%r{dst} = icmp eq i1 0, {}",if *value{0}else{1})),
@@ -233,19 +236,23 @@ impl<'a> Emitter<'a>{
                 }
             }
             Inst::RecordLoad{buffer,index,stride,field,dst}=>{
-                let (p,n)=self.buffer_parts(*buffer);let count=self.fresh();let rem=self.fresh();let aligned=self.fresh();let cap=self.fresh();
-                self.line(format!("%t{count} = udiv i32 %t{n}, {stride}"));
-                self.line(format!("%t{rem} = urem i32 %t{n}, {stride}"));
-                self.line(format!("%t{aligned} = icmp eq i32 %t{rem}, 0"));
-                self.line(format!("%t{cap} = icmp ule i32 %t{n}, 10000000"));
-                let (i,valid)=self.buffer_index(*index,count);let shape=self.fresh();let ok=self.fresh();let id=self.fresh();
-                self.line(format!("%t{shape} = and i1 %t{aligned}, %t{cap}"));
-                self.line(format!("%t{ok} = and i1 %t{shape}, %t{valid}"));
-                self.line(format!("br i1 %t{ok}, label %record_ok{id}, label %record_bad{id}"));
-                self.label(&format!("record_bad{id}"));self.failure(3);
-                self.label(&format!("record_ok{id}"));
-                let base=self.fresh();let offset=self.fresh();let ptr=self.fresh();
-                self.line(format!("%t{base} = mul i32 %t{i}, {stride}"));
+                let key=(buffer.reg,index.reg,*stride);
+                let (p,base)=if let Some(pair)=record_bases.get(&key){*pair}else{
+                    let (p,n)=self.buffer_parts(*buffer);let count=self.fresh();let rem=self.fresh();let aligned=self.fresh();let cap=self.fresh();
+                    self.line(format!("%t{count} = udiv i32 %t{n}, {stride}"));
+                    self.line(format!("%t{rem} = urem i32 %t{n}, {stride}"));
+                    self.line(format!("%t{aligned} = icmp eq i32 %t{rem}, 0"));
+                    self.line(format!("%t{cap} = icmp ule i32 %t{n}, 10000000"));
+                    let (i,valid)=self.buffer_index(*index,count);let shape=self.fresh();let ok=self.fresh();let id=self.fresh();
+                    self.line(format!("%t{shape} = and i1 %t{aligned}, %t{cap}"));
+                    self.line(format!("%t{ok} = and i1 %t{shape}, %t{valid}"));
+                    self.line(format!("br i1 %t{ok}, label %record_ok{id}, label %record_bad{id}"));
+                    self.label(&format!("record_bad{id}"));self.failure(3);
+                    self.label(&format!("record_ok{id}"));
+                    let base=self.fresh();self.line(format!("%t{base} = mul i32 %t{i}, {stride}"));
+                    record_bases.insert(key,(p,base));(p,base)
+                };
+                let offset=self.fresh();let ptr=self.fresh();
                 self.line(format!("%t{offset} = add i32 %t{base}, {field}"));
                 self.line(format!("%t{ptr} = getelementptr double, ptr %t{p}, i32 %t{offset}"));
                 self.line(format!("%r{} = load double, ptr %t{ptr}, align 8",dst.reg));
@@ -282,7 +289,7 @@ impl<'a> Emitter<'a>{
                 let args=args.join(", ");let symbol=if self.checked{"axs_checked"}else{"axs_fn"};
                 if dst.kind==Kind::Num{self.line(format!("%r{} = call double @{symbol}_{function}({args})",dst.reg));}
                 else{let t=self.fresh();self.line(format!("%t{t} = call i32 @{symbol}_{function}({args})"));self.line(format!("%r{} = icmp ne i32 %t{t}, 0",dst.reg));}
-                if self.checked{
+                if self.checked&&self.fallible.contains(function){
                     let st=self.fresh();let bad=self.fresh();let id=self.fresh();
                     self.line(format!("%t{st} = load i32, ptr %error, align 4"));
                     self.line(format!("%t{bad} = icmp ne i32 %t{st}, 0"));
@@ -383,12 +390,30 @@ fn has_checked_read(xs:&[Inst])->bool{xs.iter().any(|x|match x{
     Inst::Loop{header,body,..}=>has_checked_read(header)||has_checked_read(body),
     _=>false,
 })}
+fn collect_calls(xs:&[Inst],out:&mut BTreeSet<String>){for x in xs{match x{
+    Inst::Call{function,..}=>{out.insert(function.clone());},
+    Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{collect_calls(yes,out);collect_calls(no,out);},
+    Inst::Loop{header,body,..}=>{collect_calls(header,out);collect_calls(body,out);},
+    _=>{}
+}}}
+fn failure_closure(m:&crate::cir::Module,p:&ModulePlan)->BTreeSet<String>{
+    let mut set=BTreeSet::new();let mut calls=BTreeMap::new();
+    for(f,plan)in m.functions.iter().zip(&p.functions){
+        if plan.heap_sites>0||has_checked_read(&f.body){set.insert(f.name.clone());}
+        let mut edges=BTreeSet::new();collect_calls(&f.body,&mut edges);calls.insert(f.name.clone(),edges);
+    }
+    loop{
+        let before=set.len();
+        for(name,edges)in &calls{if edges.iter().any(|x|set.contains(x)){set.insert(name.clone());}}
+        if before==set.len(){return set;}
+    }
+}
 pub fn checked_native(target:Target,p:&ModulePlan,m:&crate::cir::Module)->bool{target==Target::Native&&(p.functions.iter().any(|f|f.heap_sites>0)||m.functions.iter().any(|f|has_checked_read(&f.body)))}
 pub fn emit(m:Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan)->Result<String,String>{
     memory::verify(&m,target,mode,budget,p)?;
     let m=m.module();
     let checked=checked_native(target,p,m);
-    let mut e=Emitter{out:String::new(),target,plan:None,seq:0,checked};
+    let mut e=Emitter{out:String::new(),target,plan:None,seq:0,checked,fallible:failure_closure(m,p)};
     if checked||p.functions.iter().any(|f|!f.owned_sites.is_empty())||m.functions.iter().any(|f|has_checked_read(&f.body)){e.out.push_str("declare void @llvm.trap()\n");}
     if checked{e.out.push_str("declare ptr @malloc(i64)\ndeclare void @free(ptr)\n\n");}
     let mut attrs=Vec::new();
