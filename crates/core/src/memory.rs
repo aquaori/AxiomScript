@@ -26,6 +26,7 @@ pub struct FunctionPlan{
     pub frame_bytes:usize,pub unshared_bytes:usize,pub heap_sites:usize,pub elided_sites:usize,
     pub strategy:String,
     #[serde(default)]pub owned_sites:Vec<usize>, #[serde(default)]pub owned_frame_bytes:usize,
+    #[serde(default)]pub owned_stack:BTreeMap<usize,usize>,
 }
 #[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
 pub struct ModulePlan{pub version:u32,pub mode:Mode,pub frame_budget:usize,pub functions:Vec<FunctionPlan>}
@@ -131,18 +132,66 @@ fn select_groups(groups:&[Region],f:&Facts,budget:usize)->BTreeSet<usize>{
     for i in ids{if groups[i].bytes<=left{left-=groups[i].bytes;selected.insert(i);}}
     selected
 }
+// Infer a finite upper bound from all definitions of a numeric slot.
+// Cycles, parameters, arithmetic and unknown definitions deliberately fall back
+// to the already checked runtime capacity. This does not prove length validity.
+fn owned_caps(f:&cir::Function)->BTreeMap<usize,usize>{
+    #[derive(Default)]
+    struct Defs{numbers:BTreeMap<usize,u64>,loads:BTreeMap<usize,usize>,selects:BTreeMap<usize,(usize,usize)>,stores:BTreeMap<usize,Vec<usize>>,sites:BTreeMap<usize,usize>}
+    fn scan(xs:&[Inst],d:&mut Defs){for x in xs{match x{
+        Inst::Number{dst,bits}=>{d.numbers.insert(*dst,*bits);}
+        Inst::SlotLoad{slot,dst}=>{d.loads.insert(dst.reg,*slot);}
+        Inst::SlotInit{slot,value}|Inst::SlotStore{slot,value}=>{d.stores.entry(*slot).or_default().push(value.reg);}
+        Inst::Select{dst,yes,no,..}=>{d.selects.insert(dst.reg,(yes.reg,no.reg));}
+        Inst::OwnedAlloc{object,length}=>{d.sites.insert(*object,length.reg);}
+        Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{scan(yes,d);scan(no,d);}
+        Inst::Loop{header,body,..}=>{scan(header,d);scan(body,d);}
+        _=>{}
+    }}}
+    fn bound(r:usize,d:&Defs,active:&mut BTreeSet<usize>,fuel:&mut usize)->Option<usize>{
+        if *fuel==0||!active.insert(r){return None;}*fuel-=1;
+        let result=(||{
+            if let Some(bits)=d.numbers.get(&r){
+                let n=f64::from_bits(*bits);
+                if n.is_nan(){return Some(0);}
+                if n> -1.0&&n<(cir::OWNED_CAP+1) as f64{return Some(n.max(0.0).trunc() as usize);}
+                return None;
+            }
+            if let Some((a,b))=d.selects.get(&r){return Some(bound(*a,d,active,fuel)?.max(bound(*b,d,active,fuel)?));}
+            let slot=d.loads.get(&r)?;
+            let mut cap=0;
+            for v in d.stores.get(slot)?{cap=cap.max(bound(*v,d,active,fuel)?);}
+            Some(cap)
+        })();
+        active.remove(&r);result
+    }
+    let mut d=Defs::default();scan(&f.body,&mut d);
+    d.sites.iter().map(|(&id,&r)|(id,bound(r,&d,&mut BTreeSet::new(),&mut 4096).unwrap_or(cir::OWNED_CAP).max(1))).collect()
+}
+fn owned_placement(f:&cir::Function,mode:Mode,target:Target,budget:usize)->Res<BTreeMap<usize,usize>>{
+    let caps=owned_caps(f);let mut result=BTreeMap::new();let mut left=budget;
+    if target==Target::Wasm{
+        // Preserve the previous WASM budget contract.
+        for id in caps.keys(){let cap=cir::OWNED_CAP;left=left.checked_sub(cap*8).ok_or("owned WASM arrays exceed frame budget")?;result.insert(*id,cap);}
+    }else if mode!=Mode::Heap{
+        let mut sites:Vec<_>=caps.into_iter().collect();sites.sort_by_key(|&(id,cap)|(cap,id));
+        for(id,cap)in sites{if cap*8<=left{left-=cap*8;result.insert(id,cap);}}
+    }
+    Ok(result)
+}
 fn calculate(p:&mut FunctionPlan){
     p.unshared_bytes=p.objects.values().map(|o|o.bytes).sum();
     p.frame_bytes=p.owned_frame_bytes+p.regions.iter().map(|r|r.bytes).sum::<usize>()+p.objects.values().filter(|o|o.place==Place::Scalar).map(|o|o.fields.len()*8).sum::<usize>();
-    p.heap_sites=p.objects.values().filter(|o|o.place==Place::Heap).count()+if p.owned_frame_bytes==0{p.owned_sites.len()}else{0};
+    p.heap_sites=p.objects.values().filter(|o|o.place==Place::Heap).count()+p.owned_sites.len()-p.owned_stack.len();
     p.elided_sites=p.objects.values().filter(|o|o.place==Place::Elided).count()-p.owned_sites.len();
 }
 fn plan_function(f:&cir::Function,mode:Mode,target:Target,budget:usize)->Res<FunctionPlan>{
     let fct=facts(f);
-    let owned_frame_bytes=if target==Target::Wasm{fct.owned.len().checked_mul(cir::OWNED_CAP*8).ok_or("owned frame overflow")?}else{0};
+    let owned_stack=owned_placement(f,mode,target,budget)?;
+    let owned_frame_bytes=owned_stack.values().map(|n|n*8).sum::<usize>();
     let budget=budget.checked_sub(owned_frame_bytes).ok_or("owned WASM arrays exceed frame budget")?;
     let mut p=FunctionPlan{name:f.name.clone(),objects:fct.fields.iter().map(|(&id,fs)|(id,layout(fs))).collect(),
-        regions:Vec::new(),frame_bytes:0,unshared_bytes:0,heap_sites:0,elided_sites:0,strategy:String::new(),owned_sites:fct.owned.iter().copied().collect(),owned_frame_bytes};
+        regions:Vec::new(),frame_bytes:0,unshared_bytes:0,heap_sites:0,elided_sites:0,strategy:String::new(),owned_sites:fct.owned.iter().copied().collect(),owned_frame_bytes,owned_stack};
     let ids:Vec<_>=p.objects.iter().filter(|(_,o)|o.bytes>0).map(|(&id,_)|id).collect();
     let exact=ids.len()<=14;
     let mut groups=if exact{exact_groups(&ids,&p.objects,&fct)}else{greedy_groups(&ids,&p.objects,&fct)};
@@ -212,7 +261,9 @@ pub fn verify(m:&Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan
     if p.version!=1||p.mode!=mode||p.frame_budget!=budget||budget>64*1024*1024||p.functions.len()!=m.module().functions.len(){return Err("memory plan version, mode or function count mismatch".into());}
     for (f,plan) in m.module().functions.iter().zip(&p.functions){
         let fact=facts(f);
-        let owned_frame_bytes=if target==Target::Wasm{fact.owned.len().checked_mul(cir::OWNED_CAP*8).ok_or("owned frame overflow")?}else{0};
+        let expected=owned_placement(f,mode,target,budget)?;
+        if plan.owned_stack!=expected{return Err("invalid owned stack capacity or placement".into());}
+        let owned_frame_bytes=expected.values().map(|n|n*8).sum::<usize>();
         if plan.owned_sites!=fact.owned.iter().copied().collect::<Vec<_>>()||plan.owned_frame_bytes!=owned_frame_bytes||owned_frame_bytes>budget{return Err("invalid owned array storage accounting".into());}
         if f.name!=plan.name||plan.objects.len()!=fact.fields.len(){return Err("memory plan object set mismatch".into());}
         for (&id,expected) in &fact.fields{
