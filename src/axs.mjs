@@ -77,7 +77,7 @@ async function main(){
     if(opts.target&&opts.target!=='native')throw Error('graph currently supports native standalone only');
     if(Object.keys(opts).some(k=>!['target','out','entry','opt','select','layout','optimization','pgo-train'].includes(k)))throw Error('unsupported graph option');
     const {compileRegionGraph,linkRegionGraph}=await import('./region-graph.mjs');
-    const r=compileRegionGraph(file,{entries,layout:opts.layout||'auto',integerStorage:aggressive,guardedIntegers:aggressive});
+    const r=compileRegionGraph(file,{entries,layout:opts.layout||'auto',integerStorage:aggressive,guardedIntegers:aggressive,...(profile==='conservative'?{prune:false,ringReuse:false,readOnlyMarks:false,provenanceMarks:false,integerFacts:false}:{})});
     const out=linkRegionGraph(r,opts.out||(process.platform==='win32'?'out.exe':'out'),{entry:opts.entry,opt,pgoTrain:opts['pgo-train']});
     console.log('AXS graph native: '+out);return;
   }
@@ -107,7 +107,7 @@ async function main(){
     const out=await buildTarget(result);
     fs.writeFileSync(out+'.explore.json',JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));return;
   }
-  const result=compileIR(file,{target,entries,valueEntries,budget:Number(opts.budget||256),cache:opts.cache||(command==='dev'?'.axs/proofs.json':undefined),memory:opts.memory||'auto',boundedMaps:aggressive,frameBudget:Number(opts['frame-budget']||65536),plan:opts.plan,batch:opts.batch==='on',joint:opts.joint==='on',induction:opts.induction!=='off',zeroElision:opts['zero-elision']!=='off'});
+  const result=compileIR(file,{target,entries,valueEntries,budget:Number(opts.budget||256),cache:opts.cache||(command==='dev'?'.axs/proofs.json':undefined),memory:opts.memory||'auto',boundedMaps:aggressive,frameBudget:Number(opts['frame-budget']||65536),plan:opts.plan,batch:opts.batch==='on',joint:opts.joint==='on',induction:opts.induction?opts.induction!=='off':profile!=='conservative',zeroElision:opts['zero-elision']?opts['zero-elision']!=='off':profile!=='conservative'});
   if(command==='emit')process.stdout.write(result.llvm);
   else if(command==='analyze')console.log(JSON.stringify(result.cir,null,2));
   else if(command==='check')console.log('AXS verified CIR for '+result.exports.length+' exports');

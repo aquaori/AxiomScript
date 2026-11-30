@@ -37,7 +37,8 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   const bufferType=n=>!!n&&ts.isTypeReferenceNode(n)&&ts.isIdentifier(n.typeName)&&n.typeName.text==='Float64Array'&&!n.typeArguments&&builtin(n.typeName);
   const primitive=n=>[ts.SyntaxKind.NumberKeyword,ts.SyntaxKind.BooleanKeyword].includes(n?.kind)||bufferType(n);
   const paramType=p=>p.type||ts.getJSDocType(p);
-  const scalarParam=p=>primitive(paramType(p));
+  const paramKind=p=>{const t=paramType(p);if(t)return primitive(t)?kind(t):null;const inferred=checker.getTypeAtLocation(p.name);if(inferred.flags&ts.TypeFlags.NumberLike)return 'num';if(inferred.flags&ts.TypeFlags.BooleanLike||inferred.isUnion()&&inferred.types.every(x=>x.flags&ts.TypeFlags.BooleanLike))return 'bool';return null;};
+  const scalarParam=p=>paramKind(p)!==null;
   const modules=[],seen=new Set(),imports=[],rows=[],constants=new Map(),valueFns=new Set(),valueAbi=[];
   let recordBindings=new Map(),recordArrays=new Map(),recordViews=new Map(),closures=new Map(),maps=new Map();
   function visit(src){
@@ -439,7 +440,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     maps=prepareMaps(n);const local=prepareClosures(n);closures=local.local;
     if(local.rows.length&&(valueABI||n.parameters.some(p=>!scalarParam(p)||bufferType(paramType(p)))))fail(n,'local closures currently require a scalar enclosing ABI');
     for(const row of local.rows){
-      functions.push({name:row.name,exported:false,params:[...row.arrow.parameters.map(p=>({id:id(p.name),kind:kind(paramType(p))})),...row.captures],ret:row.ret,body:[node(row.expression,{op:'return',value:expr(row.expression)})]});
+      functions.push({name:row.name,exported:false,params:[...row.arrow.parameters.map(p=>({id:id(p.name),kind:paramKind(p)})),...row.captures],ret:row.ret,body:[node(row.expression,{op:'return',value:expr(row.expression)})]});
     }
     const ret=returnKind(n);
     if(!exported&&(!ret||n.parameters.some(p=>!scalarParam(p)))){
@@ -450,7 +451,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     const params=n.parameters.flatMap(p=>{
       if(!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken)fail(p,'unsupported parameter');
       if(scalarParam(p)){
-        const k=kind(paramType(p));logical.push({kind:k});return [{id:id(p.name),kind:k}];
+        const k=paramKind(p);logical.push({kind:k});return [{id:id(p.name),kind:k}];
       }
       if(!valueABI||!p.type)fail(p,'object boundary requires explicit @axsValue scalar-record ABI');
       let t=checker.getTypeAtLocation(p.name);

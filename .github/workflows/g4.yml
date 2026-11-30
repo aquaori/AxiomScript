@@ -29,6 +29,8 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           cargo build --locked --release --bins
           node benchmarks/g4/stats.test.mjs
+      - name: Install upstream type dependency (pinned)
+        run: npm install --prefix build/g4 --no-audit --no-fund --ignore-scripts @thi.ng/api@8.12.28
       - name: Install pinned comparison engines
         run: |
           npm install --prefix "$RUNNER_TEMP/g4-comparators" --no-audit --no-fund node@24 bun@1.4.5

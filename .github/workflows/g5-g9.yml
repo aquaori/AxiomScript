@@ -75,6 +75,8 @@ jobs:
           sudo apt-get install -y clang lld llvm time
           npm ci --ignore-scripts --no-audit --no-fund
           cargo build --locked --release --bins
+      - name: Install upstream type dependency (pinned)
+        run: npm install --prefix build/g4 --no-audit --no-fund --ignore-scripts @thi.ng/api@8.12.28
       - name: Install comparison engines
         run: |
           npm install --prefix "$RUNNER_TEMP/g5-comparators" --no-audit --no-fund node@24 bun@1.4.5
