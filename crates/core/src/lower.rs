@@ -335,7 +335,7 @@ impl Lower<'_>{
                 let v=self.expr(value,s,out)?;
                 let a=scalar(v)?;
                 match (operator.as_str(),a.kind){
-                    ("-",Kind::Num)|("!",Kind::Bool)=>{},
+                    ("-"|"to_u8"|"to_u16"|"to_u32"|"to_i8"|"to_i16"|"to_i32"|"to_f32",Kind::Num)|("!",Kind::Bool)=>{},
                     _=>return err("unsupported unary operation"),
                 }
                 let dst=self.new_reg(a.kind);

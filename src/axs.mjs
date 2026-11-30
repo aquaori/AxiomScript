@@ -14,7 +14,7 @@ export function invoke(args,input){
   if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'AXS compiler failed');
   return r.stdout;
 }
-export function compileIR(file,{entries,valueEntries,boundedMaps=false,...options}={}){return compileHIR(extractHIR(file,{entries,valueEntries,boundedMaps}),options);}
+export function compileIR(file,{entries,valueEntries,boundedMaps=false,narrowArrays=false,...options}={}){return compileHIR(extractHIR(file,{entries,valueEntries,boundedMaps,narrowArrays}),options);}
 export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',frameBudget=65536,plan,batch=false,joint=false,induction=true,zeroElision=true,scalarInline=false,semanticAudit=false}={}){
   const semantic=semanticAudit?analyzeSemanticHIR(hir):null;
   const optimized=scalarInline?inlineScalarHIR(hir):{hir,inlined:0};

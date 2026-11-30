@@ -3,7 +3,7 @@
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {ts} from './compiler.mjs';
-export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false,dynamicMaps=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false}={}) {
+export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false,dynamicMaps=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false,narrowArrays=false}={}) {
   if(!Array.isArray(valueEntries)||new Set(valueEntries).size!==valueEntries.length||valueEntries.some(x=>typeof x!=='string'))throw Error('invalid value entries');
   if(entries!==undefined&&(!Array.isArray(entries)||!entries.length||new Set(entries).size!==entries.length||entries.some(x=>typeof x!=='string'||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(x))))throw Error('invalid selected entries');
   file=path.resolve(file);
@@ -44,7 +44,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   const scalarParam=p=>paramKind(p)!==null;
   const modules=[],seen=new Set(),imports=[],rows=[],constants=new Map(),valueFns=new Set(),valueAbi=[];
   const classes=new Map(),methods=new Map(),stringKeys=new Map();let thisId=null;
-  let recordBindings=new Map(),recordArrays=new Map(),recordViews=new Map(),closures=new Map(),maps=new Map();
+  let recordBindings=new Map(),recordArrays=new Map(),recordViews=new Map(),closures=new Map(),maps=new Map(),narrow=new Map();
   function visit(src){
     if(seen.has(src))return;seen.add(src);modules.push(src);
     for(const n of src.statements)if(ts.isImportDeclaration(n)){
@@ -318,6 +318,38 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   const loadMap=(id,key)=>({op:'index_or',object:variable(id),index:key,fallback:num(0)});
   const occupied=(m,key)=>({op:'binary',operator:'!==',left:loadMap(m.present,key),right:num(0)});
   function unassert(n){while(ts.isParenthesizedExpression(n)||ts.isNonNullExpression(n))n=n.expression;return n;}
+  const narrowKinds={Uint8Array:'to_u8',Uint16Array:'to_u16',Uint32Array:'to_u32',Int8Array:'to_i8',Int16Array:'to_i16',Int32Array:'to_i32',Float32Array:'to_f32'};
+  const convert=(op,value)=>({op:'unary',operator:op,value});
+  function prepareNarrow(owner){
+    const out=new Map();if(!narrowArrays)return out;
+    function scan(n){
+      if(n!==owner&&ts.isFunctionLike(n))return;
+      if(ts.isVariableDeclaration(n)&&n.initializer&&ts.isNewExpression(n.initializer)&&ts.isIdentifier(n.initializer.expression)&&Object.hasOwn(narrowKinds,n.initializer.expression.text)&&builtin(n.initializer.expression)){
+        const e=n.initializer,arg=e.arguments?.[0];
+        if(!ts.isIdentifier(n.name)||!(n.parent.flags&ts.NodeFlags.Const)||e.typeArguments||e.arguments?.length!==1||!arg)fail(n,'narrow typed array requires local const and fixed length or literal');
+        const len=fixedIndex(arg)?Number(arg.text):ts.isArrayLiteralExpression(arg)&&arg.elements.length<=4096&&!arg.elements.some(e=>ts.isOmittedExpression(e)||ts.isSpreadElement(e))?arg.elements.length:null;
+        if(len===null)fail(n,'narrow typed array requires fixed length or dense literal');
+        out.set(resolve(n.name),{decl:n,op:narrowKinds[e.expression.text],len});
+      }
+      ts.forEachChild(n,scan);
+    }scan(owner.body);
+    function uses(n){
+      if(ts.isIdentifier(n)&&out.has(resolve(n))){
+        const a=out.get(resolve(n));if(n!==a.decl.name){
+          const p=n.parent;
+          if(ts.isElementAccessExpression(p)&&p.expression===n&&!p.questionDotToken){
+            const parent=p.parent,write=ts.isBinaryExpression(parent)&&parent.left===p&&parent.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&parent.operatorToken.kind<=ts.SyntaxKind.LastAssignment;
+            if(write&&(!fixedIndex(p.argumentExpression)||Number(p.argumentExpression.text)>=a.len||parent.operatorToken.kind!==ts.SyntaxKind.EqualsToken))fail(p,'narrow typed array write requires fixed in-bounds assignment');
+            if((ts.isPrefixUnaryExpression(parent)||ts.isPostfixUnaryExpression(parent))&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(parent.operator))fail(p,'unsupported typed array update');
+            if(ts.isDeleteExpression(parent))fail(p,'typed array delete unsupported');
+          }else if(ts.isPropertyAccessExpression(p)&&p.expression===n&&p.name.text==='length'&&!p.questionDotToken){
+            if(ts.isBinaryExpression(p.parent)&&p.parent.left===p&&p.parent.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&p.parent.operatorToken.kind<=ts.SyntaxKind.LastAssignment)fail(p,'length is readonly');
+          }else fail(n,'narrow typed array identity, alias, method or view escape unsupported');
+          for(let q=n.parent;q&&q!==owner;q=q.parent)if(ts.isFunctionLike(q))fail(n,'narrow array cannot escape into closure');
+        }
+      }ts.forEachChild(n,uses);
+    }uses(owner.body);return out;
+  }
   function recordView(n){
     n=unassert(n);
     if(ts.isIdentifier(n))return recordViews.get(resolve(n))||null;
@@ -422,6 +454,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         if(!graphNumeric||!(n.flags&ts.NodeFlags.Let))fail(d,'initialized local identifier required');
         return node(d,{op:'declare',id:id(d.name)});
       }
+      const a=narrow.get(resolve(d.name));if(a){const arg=d.initializer.arguments[0],value=ts.isArrayLiteralExpression(arg)?{op:'typed_array',items:arg.elements.map(e=>convert(a.op,expr(e))),length:null}:{op:'typed_array',items:[],length:a.len};return node(d,{op:'let',id:id(d.name),mutable:false,value});}
       const m=maps.get(resolve(d.name));
       if(m?.dynamic)return [node(d,{op:'map_init',id:m.head})];
       if(m)return [node(d,{op:'let',id:m.values,mutable:false,value:{op:'owned_array',length:num(m.capacity)}}),node(d,{op:'let',id:m.present,mutable:false,value:{op:'owned_array',length:num(m.capacity)}}),node(d,{op:'let',id:m.size,mutable:true,value:num(0)})];
@@ -457,6 +490,8 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         if(ts.isIdentifier(n.left))return node(n,{op:'assign',id:id(n.left),value:expr(n.right)});
         if(ts.isElementAccessExpression(n.left)&&!n.left.questionDotToken){
           const a=n.left.argumentExpression;
+          const narrowType=ts.isIdentifier(n.left.expression)?narrow.get(resolve(n.left.expression)):null;
+          if(narrowType){if(!fixedIndex(a)||Number(a.text)>=narrowType.len)fail(n,'narrow array write out of bounds');return node(n,{op:'set_index',object:expr(n.left.expression),index:index(a),value:convert(narrowType.op,expr(n.right))});}
           if(fixedIndex(a))return node(n,{op:'set_index',object:expr(n.left.expression),index:index(a),value:expr(n.right)});
           return node(n,{op:'set_dynamic_index',object:expr(n.left.expression),index:expr(a),value:expr(n.right)});
         }
@@ -515,7 +550,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   const body=n=>ts.isBlock(n.body)?stmts(n.body):[node(n.body,{op:'return',value:expr(n.body)})];
   for(const {n,source,functionName,exported,valueABI} of activeRows){
     sf=source;recordBindings=new Map();recordArrays=new Map();recordViews=new Map();closures=new Map();
-    maps=prepareMaps(n);const local=prepareClosures(n);closures=local.local;
+    maps=prepareMaps(n);narrow=prepareNarrow(n);const local=prepareClosures(n);closures=local.local;
     if(local.rows.length&&(valueABI||n.parameters.some(p=>!scalarParam(p)||bufferType(paramType(p)))))fail(n,'local closures currently require a scalar enclosing ABI');
     for(const row of local.rows){
       functions.push({name:row.name,exported:false,params:[...row.arrow.parameters.map(p=>({id:id(p.name),kind:paramKind(p)})),...row.captures],ret:row.ret,body:[node(row.expression,{op:'return',value:expr(row.expression)})]});
@@ -568,7 +603,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     sf=c.source;
     inline_functions.push({name:c.name+'_new',params:(c.ctor?.parameters??[]).map(p=>id(p.name)),body:[{span:span(c.ctor??c.symbol.valueDeclaration),op:'return',value:{op:'object',fields:c.fields.map(f=>({name:f.name,value:structuredClone(f.value)}))}}]});
     for(const m of c.methods){
-      thisId=m.receiver;activeClass=c;recordBindings=new Map();recordArrays=new Map();recordViews=new Map();maps=new Map();closures=new Map();
+      thisId=m.receiver;activeClass=c;recordBindings=new Map();recordArrays=new Map();recordViews=new Map();maps=new Map();closures=new Map();narrow=new Map();
       // No closure captures of this; no early/void returns; method calls
       // are restricted to exact receivers. A void body gets an unobservable
       // scalar result only for a statement call.

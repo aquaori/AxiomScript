@@ -114,6 +114,21 @@ impl<'a> Emitter<'a>{
             Inst::Boolean{dst,value}=>self.line(format!("%r{dst} = icmp eq i1 0, {}",if *value{0}else{1})),
             Inst::Unary{dst,operator,value}=>{
                 if operator=="-"{self.line(format!("%r{} = fneg double %r{}",dst.reg,value.reg));}
+                else if operator=="to_f32"{let t=self.fresh();self.line(format!("%t{t} = fptrunc double %r{} to float",value.reg));self.line(format!("%r{} = fpext float %t{t} to double",dst.reg));}
+                else if operator.starts_with("to_"){
+                    // JS ToUintN/ToIntN: remainder modulo 2^N and truncate
+                    // towards zero. NaN/Inf -> 0. Convert only a bounded,
+                    // ordered operand; truncation to iN implements modulo.
+                    let (width,signed)=match operator.as_str(){"to_u8"=>(8,false),"to_u16"=>(16,false),"to_u32"=>(32,false),"to_i8"=>(8,true),"to_i16"=>(16,true),"to_i32"=>(32,true),_=>unreachable!()};
+                    let modulus=(1u64<<width) as f64;
+                    let rem=self.fresh();let ok=self.fresh();let safe=self.fresh();let wide=self.fresh();let low=self.fresh();
+                    self.line(format!("%t{rem} = call double @axs_number_rem(double %r{}, double 0x{:016X})",value.reg,modulus.to_bits()));
+                    self.line(format!("%t{ok} = fcmp ord double %t{rem}, %t{rem}"));
+                    self.line(format!("%t{safe} = select i1 %t{ok}, double %t{rem}, double 0.000000e+00"));
+                    self.line(format!("%t{wide} = fptosi double %t{safe} to i64"));
+                    self.line(format!("%t{low} = trunc i64 %t{wide} to i{width}"));
+                    self.line(format!("%r{} = {} i{width} %t{low} to double",dst.reg,if signed{"sitofp"}else{"uitofp"}));
+                }
                 else{self.line(format!("%r{} = xor i1 %r{}, true",dst.reg,value.reg));}
             }
             Inst::Binary{dst,operator,left,right}=>{

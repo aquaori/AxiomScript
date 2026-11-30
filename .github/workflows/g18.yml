@@ -8,6 +8,7 @@ on:
       - 'tests/g18-heap-effects.mjs'
       - 'tests/g19-class.mjs'
       - 'tests/g20-string-keys.mjs'
+      - 'tests/g20-narrow-array.mjs'
       - 'benchmarks/native-kernel/**'
       - '.github/workflows/g18.yml'
   workflow_dispatch:
@@ -32,6 +33,7 @@ jobs:
           node tests/g18-heap-effects.mjs
           node tests/g19-class.mjs
           node tests/g20-string-keys.mjs
+          node tests/g20-narrow-array.mjs
           npm run test:ir
   corpus:
     runs-on: ubuntu-latest
