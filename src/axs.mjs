@@ -12,7 +12,7 @@ export function invoke(args,input){
   return r.stdout;
 }
 export function compileIR(file,{entries,valueEntries,...options}={}){return compileHIR(extractHIR(file,{entries,valueEntries}),options);}
-export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',frameBudget=65536,plan,batch=false,joint=false,induction=true}={}){
+export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',frameBudget=65536,plan,batch=false,joint=false,induction=true,zeroElision=true}={}){
   if(!['native','wasm'].includes(target)||!Number.isSafeInteger(budget)||budget<1||budget>4096)throw Error('invalid target or budget');
   const args=['--target',target,'--budget',String(budget)];
   if(cache)args.push('--proof-cache',path.resolve(cache));
@@ -21,6 +21,7 @@ export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',f
   if(batch)args.push('--batch');
   if(joint)args.push('--joint');
   if(!induction)args.push('--no-induction');
+  if(!zeroElision)args.push('--no-zero-elision');
   const result=JSON.parse(invoke(args,JSON.stringify(hir)));
   if(result.version!==1)throw Error('unexpected compiler protocol version');
   return {...result,hir};
@@ -62,9 +63,9 @@ export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false}
 }
 async function main(){
   const [command,file,...args]=process.argv.slice(2);
-  if(!file||!['build','dev','check','emit','analyze','hir','verify','explore','repair'].includes(command))throw Error('usage: axs build|dev|check|emit|analyze|hir|verify|explore|repair FILE [--target native|wasm|addon] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3] [--cache PATH] [--memory auto|stack|scalar|heap] [--frame-budget N] [--plan PATH] [--agent on|off] [--batch on|off] [--joint on|off] [--agent-lock PATH] [--replay on|off] [--select NAME[,NAME]] [--value-entries NAME[,NAME]] [--induction on|off]');
+  if(!file||!['build','dev','check','emit','analyze','hir','verify','explore','repair'].includes(command))throw Error('usage: axs build|dev|check|emit|analyze|hir|verify|explore|repair FILE [--target native|wasm|addon] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3] [--cache PATH] [--memory auto|stack|scalar|heap] [--frame-budget N] [--plan PATH] [--agent on|off] [--batch on|off] [--joint on|off] [--agent-lock PATH] [--replay on|off] [--select NAME[,NAME]] [--value-entries NAME[,NAME]] [--induction on|off] [--zero-elision on|off]');
   const opts={};
-  for(let i=0;i<args.length;i+=2){if(!['--target','--out','--entry','--budget','--opt','--cache','--memory','--frame-budget','--plan','--agent','--batch','--joint','--agent-lock','--replay','--select','--value-entries','--induction'].includes(args[i])||!args[i+1])throw Error('invalid option '+args[i]);opts[args[i].slice(2)]=args[i+1];}
+  for(let i=0;i<args.length;i+=2){if(!['--target','--out','--entry','--budget','--opt','--cache','--memory','--frame-budget','--plan','--agent','--batch','--joint','--agent-lock','--replay','--select','--value-entries','--induction','--zero-elision'].includes(args[i])||!args[i+1])throw Error('invalid option '+args[i]);opts[args[i].slice(2)]=args[i+1];}
   if(command==='verify'){process.stdout.write(invoke(['--verify-cir'],fs.readFileSync(file,'utf8')));return;}
   const entries=opts.select?.split(','),valueEntries=opts['value-entries']?.split(',');
   if(command==='hir'){console.log(JSON.stringify(extractHIR(file,{entries,valueEntries}),null,2));return;}
@@ -73,7 +74,8 @@ async function main(){
   const target=addon?'native':opts.target||'native';
   const buildTarget=async result=>addon?(await import('./addon.mjs')).linkAddon(result,opts.out||'out.node',{opt:opts.opt||(command==='dev'?'0':'2')}):linkIR(result,opts.out||(target==='wasm'?'out.wasm':process.platform==='win32'?'out.exe':'out'),{target,entry:opts.entry,opt:opts.opt||(command==='dev'?'0':'2')});
   if(opts.induction&&!['on','off'].includes(opts.induction))throw Error('invalid induction option');
-  if(opts.induction&&command==='explore')throw Error('induction ablation must be run separately');
+  if(opts['zero-elision']&&!['on','off'].includes(opts['zero-elision']))throw Error('invalid zero-elision option');
+  if((opts.induction||opts['zero-elision'])&&command==='explore')throw Error('induction ablation must be run separately');
   if(opts.joint&&!['on','off'].includes(opts.joint))throw Error('invalid joint option');
   if(opts.joint==='on'&&command==='explore')throw Error('joint explore must be run separately');
   if(opts.batch&&!['on','off'].includes(opts.batch))throw Error('invalid batch option');
@@ -91,7 +93,7 @@ async function main(){
     const out=await buildTarget(result);
     fs.writeFileSync(out+'.explore.json',JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));return;
   }
-  const result=compileIR(file,{target,entries,valueEntries,budget:Number(opts.budget||256),cache:opts.cache||(command==='dev'?'.axs/proofs.json':undefined),memory:opts.memory||'auto',frameBudget:Number(opts['frame-budget']||65536),plan:opts.plan,batch:opts.batch==='on',joint:opts.joint==='on',induction:opts.induction!=='off'});
+  const result=compileIR(file,{target,entries,valueEntries,budget:Number(opts.budget||256),cache:opts.cache||(command==='dev'?'.axs/proofs.json':undefined),memory:opts.memory||'auto',frameBudget:Number(opts['frame-budget']||65536),plan:opts.plan,batch:opts.batch==='on',joint:opts.joint==='on',induction:opts.induction!=='off',zeroElision:opts['zero-elision']!=='off'});
   if(command==='emit')process.stdout.write(result.llvm);
   else if(command==='analyze')console.log(JSON.stringify(result.cir,null,2));
   else if(command==='check')console.log('AXS verified CIR for '+result.exports.length+' exports');
