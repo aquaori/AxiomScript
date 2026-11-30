@@ -18,7 +18,7 @@ fn scan(xs:&[Inst],fields:&mut BTreeSet<(String,Kind)>,objects:&mut BTreeSet<usi
         _=>{}
     }}
 }
-struct Emitter<'a>{out:String,target:Target,plan:Option<&'a FunctionPlan>,seq:usize,checked:bool,fallible:BTreeSet<String>,induction:crate::induction::Proofs}
+struct Emitter<'a>{out:String,target:Target,plan:Option<&'a FunctionPlan>,seq:usize,checked:bool,fallible:BTreeSet<String>,induction:crate::induction::Proofs,use_induction:bool}
 impl<'a> Emitter<'a>{
     fn fresh(&mut self)->usize{let x=self.seq;self.seq+=1;x}
     fn line(&mut self,s:impl AsRef<str>){self.out.push_str("  ");self.out.push_str(s.as_ref());self.out.push('\n');}
@@ -353,7 +353,7 @@ impl<'a> Emitter<'a>{
         }}
     }
     fn function(&mut self,f:&Function,p:&'a FunctionPlan,attr:Option<usize>){
-        self.plan=Some(p);self.induction=crate::induction::derive(f);
+        self.plan=Some(p);self.induction=if self.use_induction{crate::induction::derive(f)}else{crate::induction::Proofs::default()};
         let params=f.params.iter().map(|v|if v.kind==Kind::Buffer{format!("ptr %p{}, i32 %n{}",v.reg,v.reg)}else{format!("{} %{}{}",abi(v.kind),if v.kind==Kind::Num{"r"}else{"a"},v.reg)}).collect::<Vec<_>>().join(", ");
         let linkage=if f.exported{""}else{"internal "};
         let attr=attr.map_or(String::new(),|a|format!(" #{a}"));
@@ -441,10 +441,13 @@ fn failure_closure(m:&crate::cir::Module,p:&ModulePlan)->BTreeSet<String>{
 }
 pub fn checked_native(target:Target,p:&ModulePlan,m:&crate::cir::Module)->bool{target==Target::Native&&(p.functions.iter().any(|f|f.heap_sites>0||!f.owned_sites.is_empty())||m.functions.iter().any(|f|has_checked_read(&f.body)))}
 pub fn emit(m:Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan)->Result<String,String>{
+    emit_config(m,target,mode,budget,p,true)
+}
+pub fn emit_config(m:Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan,use_induction:bool)->Result<String,String>{
     memory::verify(&m,target,mode,budget,p)?;
     let m=m.module();
     let checked=checked_native(target,p,m);
-    let mut e=Emitter{out:String::new(),target,plan:None,seq:0,checked,fallible:failure_closure(m,p),induction:crate::induction::Proofs::default()};
+    let mut e=Emitter{out:String::new(),target,plan:None,seq:0,checked,fallible:failure_closure(m,p),induction:crate::induction::Proofs::default(),use_induction};
     if checked||p.functions.iter().any(|f|!f.owned_sites.is_empty())||m.functions.iter().any(|f|has_checked_read(&f.body)){e.out.push_str("declare void @llvm.trap()\n");}
     if checked{e.out.push_str("declare ptr @malloc(i64)\ndeclare void @free(ptr)\n\n");}
     let mut attrs=Vec::new();
