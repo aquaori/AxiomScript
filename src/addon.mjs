@@ -4,13 +4,13 @@ import {spawnSync} from 'node:child_process';
 import {writeMetadata} from './metadata.mjs';
 import {aggregateBatchSpecs,aggregateBatchBody} from './aggregate-batch.mjs';
 const ctype=k=>k==='num'?'double':'int';
-export function wrapper(exports,batches=[],checked=false,valueABI=[]){
+export function wrapper(exports,batches=[],checked=false,valueABI=[],persistentABI=null){
   const aggregate=new Map(valueABI.filter(f=>f.output).map(f=>[f.name,f.output])),aggregateBatches=aggregateBatchSpecs(exports,valueABI);
   const names=[...exports.map(f=>f.name),...batches.flatMap(f=>[f.name+'_batch',...(f.soa?[f.name+'_soa']:[])]),...aggregateBatches.map(f=>f.name+'_aggregate_batch')];if(new Set(names).size!==names.length)throw Error('addon public export collision');
   const symbol=checked?'axs_checked_':'axs_fn_';
   const out=['#include <node_api.h>','#include <stdbool.h>','#include <stdint.h>','#define CHECK(x) do { if ((x)!=napi_ok) { napi_throw_error(env,0,"AXS N-API operation failed"); return NULL; } } while(0)'];
   out.push('static int buffer(napi_env,napi_value,double**,size_t*);');
-  if(aggregate.size)out.push('static int overlaps(const double*,size_t,const double*,size_t);');
+  if(aggregate.size||persistentABI)out.push('static int overlaps(const double*,size_t,const double*,size_t);');
   for(const f of exports){
     if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name)||!['num','bool'].includes(f.ret)||!f.params.every(k=>['num','bool','buffer'].includes(k)))throw Error('invalid addon signature');
     out.push('extern '+ctype(f.ret)+' '+symbol+f.name+'('+ ([...(checked?['int32_t*']:[]),...f.params.flatMap(k=>k==='buffer'?['double*','uint32_t']:[ctype(k)])].join(', ')||'void')+');');
@@ -31,6 +31,9 @@ export function wrapper(exports,batches=[],checked=false,valueABI=[]){
       const last=f.params.length-1;if(f.params[last]!=='buffer')throw Error('invalid aggregate result buffer');
       for(let i=0;i<last;i++)if(f.params[i]==='buffer')out.push('  if(overlaps(a'+i+',n'+i+',a'+last+',n'+last+')){napi_throw_type_error(env,0,"AXS aggregate result overlaps input");return NULL;}');
     }
+    if(persistentABI?.methods.some(m=>m.exportName===f.name)){
+      for(let i=0;i<f.params.length;i++)if(f.params[i]==='buffer')for(let j=i+1;j<f.params.length;j++)if(f.params[j]==='buffer')out.push('  if(overlaps(a'+i+',n'+i+',a'+j+',n'+j+')){napi_throw_type_error(env,0,"AXS persistent buffers overlap");return NULL;}');
+    }
     if(checked)out.push('  int32_t status=0;');
     out.push('  '+ctype(f.ret)+' v='+symbol+f.name+'('+[...(checked?['&status']:[]),...f.params.flatMap((k,i)=>k==='buffer'?['a'+i,'(uint32_t)n'+i]:['a'+i])].join(',')+');');
     if(checked)out.push('  if(status){if(status==1)napi_throw_range_error(env,0,"AXS owned array length");else if(status==3)napi_throw_type_error(env,0,"AXS record index");else napi_throw_error(env,0,"AXS native allocation failed");return NULL;}');
@@ -43,7 +46,7 @@ export function wrapper(exports,batches=[],checked=false,valueABI=[]){
       'if(napi_is_arraybuffer(env,ab,&regular)!=napi_ok||!regular)return 0;',
       'if(napi_is_detached_arraybuffer(env,ab,&detached)!=napi_ok||detached)return 0;',
       'if((*len&&ptr==NULL)||((uintptr_t)ptr%8)!=0)return 0;*data=(double*)ptr;return 1;}');
-    if(batches.length||aggregate.size)out.push('static int overlaps(const double *a,size_t n,const double *b,size_t m){if(!n||!m)return 0;uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;return x<=y?y-x<n*8:x-y<m*8;}');
+    if(batches.length||aggregate.size||persistentABI)out.push('static int overlaps(const double *a,size_t n,const double *b,size_t m){if(!n||!m)return 0;uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;return x<=y?y-x<n*8:x-y<m*8;}');
     for(const f of batches){
       const count=f.buffers||0;
       if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name)||!Number.isSafeInteger(f.arity)||f.arity<1||f.arity>32||!Number.isSafeInteger(count)||count<0||f.arity+count>32||f.max_rows!==10000000)throw Error('invalid batch metadata');
@@ -83,7 +86,7 @@ export function linkAddon(result,out,{opt='2',include=process.env.AXS_NODE_INCLU
   const headers=candidates.find(d=>fs.existsSync(path.join(d,'node_api.h')));if(!headers)throw Error('Node-API headers missing; set AXS_NODE_INCLUDE');
   out=path.resolve(out);if(!out.endsWith('.node'))throw Error('addon output must end in .node');
   fs.mkdirSync(path.dirname(out),{recursive:true});
-  fs.writeFileSync(out+'.ll',result.llvm);fs.writeFileSync(out+'.wrapper.c',wrapper(result.exports,result.batch_exports,result.checked_native,result.hir?.value_abi??[]));
+  fs.writeFileSync(out+'.ll',result.llvm);fs.writeFileSync(out+'.wrapper.c',wrapper(result.exports,result.batch_exports,result.checked_native,result.hir?.value_abi??[],result.hir?.persistent_abi??null));
   fs.writeFileSync(out+'.plan.json',JSON.stringify(result.memory_plan,null,2));fs.writeFileSync(out+'.cir.json',JSON.stringify(result.cir,null,2));
   const flags=['-O'+opt,'-fno-fast-math','-ffp-contract=off','-shared','-fPIC','-DNAPI_VERSION=8','-I',headers,out+'.ll',out+'.wrapper.c','-o',out];
   if(process.platform==='darwin')flags.push('-undefined','dynamic_lookup');

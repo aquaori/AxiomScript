@@ -8,6 +8,7 @@ on:
       - 'benchmarks/aevia/scene-manifest.json'
       - 'benchmarks/aevia/project-kernels.mjs'
       - 'benchmarks/aevia/project-aggregates.mjs'
+      - 'benchmarks/aevia/project-persistent.mjs'
       - '.github/workflows/scene-audit.yml'
   workflow_dispatch:
 permissions:
@@ -38,6 +39,8 @@ jobs:
         run: node benchmarks/aevia/project-kernels.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/scene-audit/kernels
       - name: Original aggregate and tuple differential tests
         run: node benchmarks/aevia/project-aggregates.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/scene-audit/aggregates
+      - name: Original persistent class state machine
+        run: node benchmarks/aevia/project-persistent.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/scene-audit/persistent
       - name: Audit complete frozen Scene directory
         run: node benchmarks/project-audit/run.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/scene-audit
       - uses: actions/upload-artifact@v4

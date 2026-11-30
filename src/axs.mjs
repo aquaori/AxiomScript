@@ -14,8 +14,9 @@ export function invoke(args,input){
   if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'AXS compiler failed');
   return r.stdout;
 }
-export function compileIR(file,{entries,valueEntries,boundedMaps=false,narrowArrays=false,inferJS=false,projectRoot,projectConfig,...options}={}){return compileHIR(extractHIR(file,{entries,valueEntries,boundedMaps,narrowArrays,inferJS,projectRoot,projectConfig}),options);}
+export function compileIR(file,{entries,valueEntries,boundedMaps=false,narrowArrays=false,inferJS=false,projectRoot,projectConfig,persistentClass,...options}={}){return compileHIR(extractHIR(file,{entries,valueEntries,boundedMaps,narrowArrays,inferJS,projectRoot,projectConfig,persistentClass}),options);}
 export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',frameBudget=65536,plan,batch=false,joint=false,induction=true,zeroElision=true,remSpecialization='proven',scalarInline=false,semanticAudit=false}={}){
+  if(batch&&hir.persistent_abi)throw Error('persistent state methods do not support independent row batching');
   if(batch&&hir.value_abi?.some(f=>f.output))throw Error('aggregate output ABI does not support batch');
   const semantic=semanticAudit?analyzeSemanticHIR(hir):null;
   const optimized=scalarInline?inlineScalarHIR(hir):{hir,inlined:0};

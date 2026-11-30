@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {aggregateBatchSpecs} from './aggregate-batch.mjs';
+import {persistentFacade} from './persistent-class.mjs';
 const aggregateDecl=f=>'export function '+f.name+'_aggregate_batch(input: Float64Array, output: Float64Array, tags: Float64Array): void;';
 const batchDecl=f=>'export function '+f.name+'_batch(input: Float64Array, output: Float64Array'+Array.from({length:f.buffers||0},(_,i)=>', shared'+i+': Float64Array').join('')+'): void;';
 const type=k=>k==='num'?'number':k==='bool'?'boolean':'Float64Array';
@@ -70,7 +71,7 @@ export function writeMetadata(result,out,target){
   const hash=s=>createHash('sha256').update(s).digest('hex');
   const valueABI=result.hir?.value_abi||[];
   const aggregateBatches=target==='addon'?aggregateBatchSpecs(result.exports,valueABI):[];
-  const meta={version:1,target,aggregateBatches,exports:result.exports,batchExports:result.batch_exports||[],valueABI,checkedNative:!!result.checked_native,dependencies:result.hir?.dependencies||null,effects:result.effects||null,llvmSha256:hash(result.llvm),binarySha256:hash(fs.readFileSync(out))};
+  const meta={version:1,target,aggregateBatches,persistentABI:result.hir?.persistent_abi??null,exports:result.exports,batchExports:result.batch_exports||[],valueABI,checkedNative:!!result.checked_native,dependencies:result.hir?.dependencies||null,effects:result.effects||null,llvmSha256:hash(result.llvm),binarySha256:hash(fs.readFileSync(out))};
   fs.writeFileSync(out+'.manifest.json',JSON.stringify(meta,null,2)+'\n');
   if(target==='addon'){
     const declarations=result.exports.map(f=>'export function '+f.name+'('+f.params.map((k,i)=>'arg'+i+': '+type(k)).join(', ')+'): '+type(f.ret)+';');
@@ -78,5 +79,6 @@ export function writeMetadata(result,out,target){
     for(const f of aggregateBatches)declarations.push(aggregateDecl(f));
     fs.writeFileSync(out+'.d.ts',declarations.join('\n')+'\n');
     writeValueFacade(result,out,valueABI);
+    const facade=persistentFacade(result,out);if(facade)fs.writeFileSync(out+'.class.mjs',facade);
   }
 }
