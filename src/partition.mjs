@@ -15,7 +15,7 @@ const encode=x=>typeof x==='boolean'?x:Object.is(x,-0)?'-0':String(x);
 const decode=(x,k)=>k==='bool'?x:Number(x);
 const exact=(a,b)=>Object.is(a,b);
 function processRun(bin,args){const r=spawnSync(bin,args,{encoding:'utf8',timeout:120000,maxBuffer:8*1024*1024});if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'exit '+r.status);return r.stdout;}
-export function analysis(file,moduleMap){
+export function analysis(file,moduleMap,{allowDependencies=true}={}){
  const p=ts.createProgram([file],{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,allowJs:true,checkJs:false,strict:true,types:[],skipLibCheck:true});
  const sf=p.getSourceFile(file),checker=p.getTypeChecker();if(!sf||!ts.isExternalModule(sf))throw Error('partition requires an explicit ESM source module');
  const moduleEdits=[];
@@ -33,11 +33,12 @@ export function analysis(file,moduleMap){
   ts.forEachChild(n,imports);
  }
  imports(sf);
+ const topFns=new Map(sf.statements.filter(n=>ts.isFunctionDeclaration(n)&&n.name&&n.body).map(n=>[checker.getSymbolAtLocation(n.name),n.name.text]));
  const names=new Set(),rows=[],types=sf.statements.filter(n=>ts.isInterfaceDeclaration(n)||ts.isTypeAliasDeclaration(n)).map(n=>n.getText(sf)).join('\n');
  for(const n of sf.statements)if(ts.isFunctionDeclaration(n)&&n.name&&n.body){
   const name=n.name.text;if(names.has(name))throw Error('overloads/duplicate declarations require residual-only module');names.add(name);
   const params=n.parameters.map(p=>({name:ts.isIdentifier(p.name)?p.name.text:null,kind:kind(p.type||ts.getJSDocType(p))}));
-  const ret=kind(n.type||ts.getJSDocReturnType(n)),row={name,n,params,ret,nodes:0,loops:0,reason:null};rows.push(row);
+  const ret=kind(n.type||ts.getJSDocReturnType(n)),row={name,n,params,ret,nodes:0,loops:0,deps:[],reason:null};rows.push(row);
   if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)||n.asteriskToken||n.typeParameters||n.modifiers?.some(m=>![ts.SyntaxKind.ExportKeyword,ts.SyntaxKind.DefaultKeyword].includes(m.kind))||!ret||params.length>16||params.some(x=>!x.name||!x.kind)||n.parameters.some(x=>x.initializer||x.dotDotDotToken||x.questionToken)){row.reason='requires explicit scalar, synchronous, fixed-arity signature';continue;}
   const within=d=>d.getSourceFile()===sf&&d.pos>=n.pos&&d.end<=n.end;
   function visit(x){
@@ -48,13 +49,16 @@ export function analysis(file,moduleMap){
     const par=x.parent;
     if((ts.isPropertyAccessExpression(par)&&par.name===x)||(ts.isPropertyAssignment(par)&&par.name===x&&!ts.isComputedPropertyName(par.name))||(ts.isBindingElement(par)&&par.propertyName===x))return;
     const sym=ts.isShorthandPropertyAssignment(par)?checker.getShorthandAssignmentValueSymbol(par):checker.getSymbolAtLocation(x);
-    if(x.text===name||!sym?.declarations?.length||!sym.declarations.every(within)){row.reason='external binding or recursion: '+x.text;return;}
+    if(sym?.declarations?.length&&sym.declarations.every(within)&&x.text!==name){}else if(allowDependencies&&topFns.has(sym)&&topFns.get(sym)!==name&&ts.isCallExpression(par)&&par.expression===x){const dep=topFns.get(sym);if(!row.deps.includes(dep))row.deps.push(dep);}else{row.reason='external binding or recursion: '+x.text;return;}
    }
    ts.forEachChild(x,visit);
   }
   visit(n.body);
-  row.source=types+'\nexport function '+name+'('+params.map(p=>p.name+':'+typeName(p.kind)).join(',')+'):'+typeName(ret)+' '+n.body.getText(sf);
+  row.decl='export function '+name+'('+params.map(p=>p.name+':'+typeName(p.kind)).join(',')+'):'+typeName(ret)+' '+n.body.getText(sf);
  }
+ const byName=new Map(rows.map(r=>[r.name,r]));
+ for(const row of rows){if(row.reason)continue;const visited=new Set(),stack=new Set();function walk(r){if(!r||r.reason||stack.has(r.name))throw Error('unverified or recursive call dependency '+(r?.name||'?'));if(visited.has(r.name))return;stack.add(r.name);for(const d of r.deps)walk(byName.get(d));stack.delete(r.name);visited.add(r.name);}
+  try{walk(row);row.group=[...visited];row.dependencies=row.group.filter(n=>n!==row.name);row.source=types+'\n'+row.group.map(n=>byName.get(n).decl).join('\n');}catch(e){row.reason=e.message;}}
  return {sf,rows,moduleEdits};
 }
 function graphAddon(result,out,opt){
@@ -114,9 +118,9 @@ export async function partitionBuild(file,out,{level='O2',profilePath,training,f
  if(cfg.train&&training)profile=collect(file,source,rows,prefix,out,training,digest);
  if(cfg.train&&!profile)throw Error('O4 requires explicit training or existing profile');
  if(!externalStats&&/\b__axs_stats\b/.test(source))throw Error('reserved __axs_stats name');
- const decisions=[],chosen=new Map(),edits=[...moduleEdits],imports=[],dir=path.join(out,'native');fs.mkdirSync(dir,{recursive:true});
+ const decisions=[],chosen=new Map(),edits=[...moduleEdits],imports=[],originals=new Map(rows.map((r,i)=>[r.name,prefix+'orig'+i])),captured=new Set(),dir=path.join(out,'native');fs.mkdirSync(dir,{recursive:true});
  for(const [idx,r] of rows.entries()){
-  const decision={name:r.name,sourceBytes:r.n.getWidth(sf),status:'host',reason:r.reason,candidates:[],calls:profile?.functions?.[r.name]?.calls??null};decisions.push(decision);
+  const decision={name:r.name,sourceBytes:r.n.getWidth(sf),status:'host',reason:r.reason,dependencies:r.dependencies??[],candidates:[],calls:profile?.functions?.[r.name]?.calls??null};decisions.push(decision);
   if(r.reason||!cfg.partition){decision.reason=r.reason||'O0 host-only';continue;}
   const work=path.join(dir,'kernel-'+idx+'.ts');fs.writeFileSync(work,r.source);
   const pf=profile?.functions?.[r.name];let semantic=null;
@@ -159,15 +163,17 @@ export async function partitionBuild(file,out,{level='O2',profilePath,training,f
   if(!selected&&cfg.batch){const options=built.filter(x=>x.c.batch&&rows.some(y=>matchBatch(y,new Map([[r.name,{...r,batch:true}]]),sf)));const ok=options.filter(x=>!profile||x.c.batchTraining?.length&&x.c.batchTraining.every(t=>t.correct&&t.hostNs/t.nativeNs>=1.1));if(ok.length){selected=ok[0];batchOnly=true;decision.selected=selected.c.label;decision.reason=profile?'verified batch training gain':'static canonical batch loop (unmeasured)';}}
   if(!selected){decision.reason=choice.reason;continue;}
   decision.status=batchOnly?'batch-only':'native';decision.backend=selected.c.backend;decision.batch=selected.c.batch;
-  const id=prefix+'k'+idx,orig=prefix+'orig'+idx;
-  imports.push('const '+id+'='+prefix+'require('+JSON.stringify('./native/'+path.basename(selected.bin))+');const '+orig+'='+r.name+';');
+  const id=prefix+'k'+idx,orig=originals.get(r.name);
+  imports.push('const '+id+'='+prefix+'require('+JSON.stringify('./native/'+path.basename(selected.bin))+');');
+  for(const name of [r.name,...r.dependencies])if(!captured.has(name)){captured.add(name);imports.push('const '+originals.get(name)+'='+name+';');}
+  const identity=r.dependencies.map(name=>name+'==='+originals.get(name)).join('&&')||'true';
   const valid=r.params.map(p=>'typeof '+p.name+'==='+JSON.stringify(typeName(p.kind))).join('&&')||'true';
-  if(!batchOnly)edits.push({at:r.n.body.getStart(sf)+1,code:'if(new.target===undefined&&arguments.length==='+r.params.length+'&&'+valid+'){try{const '+prefix+'v='+id+'['+JSON.stringify(r.name)+']('+r.params.map(p=>p.name).join(',')+');'+prefix+'stats.native++;return '+prefix+'v;}catch{} }'+prefix+'stats.host++;'});
-  chosen.set(r.name,{...r,id,orig,batch:selected.c.batch});
+  if(!batchOnly)edits.push({at:r.n.body.getStart(sf)+1,code:'if(new.target===undefined&&arguments.length==='+r.params.length+'&&'+valid+'&&'+identity+'){try{const '+prefix+'v='+id+'['+JSON.stringify(r.name)+']('+r.params.map(p=>p.name).join(',')+');'+prefix+'stats.native++;return '+prefix+'v;}catch{} }'+prefix+'stats.host++;'});
+  chosen.set(r.name,{...r,id,orig,identity,batch:selected.c.batch});
  }
  // One safe loop-fusion pattern; preserve source loop exactly as fallback.
  let fused=0;
- if(cfg.batch)for(const r of rows){const b=matchBatch(r,chosen,sf);if(!b)continue;const target=chosen.get(b.k);const guard=b.k+'==='+target.orig+'&&'+prefix+'safe('+b.input+')&&'+prefix+'safe('+b.output+')&&'+b.input+'.length==='+b.output+'.length&&'+b.input+'.length<=10000000';
+ if(cfg.batch)for(const r of rows){const b=matchBatch(r,chosen,sf);if(!b)continue;const target=chosen.get(b.k);const guard=b.k+'==='+target.orig+'&&'+target.identity+'&&'+prefix+'safe('+b.input+')&&'+prefix+'safe('+b.output+')&&'+b.input+'.length==='+b.output+'.length&&'+b.input+'.length<=10000000';
   const call='if('+guard+'){try{'+target.id+'['+JSON.stringify(b.k+'_batch')+']('+b.input+','+b.output+');'+prefix+'stats.batchCalls++;'+prefix+'stats.batchRows+='+b.output+'.length;return '+b.output+';}catch{}}';
   edits.push({at:b.at,code:call});fused++;
  }

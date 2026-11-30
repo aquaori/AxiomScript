@@ -40,5 +40,7 @@ try{
  assert.equal(p2.report.modules,2);assert(p2.report.nativeFunctions>=1);assert.deepEqual(Object.keys(j0),Object.keys(j2));assert(!Object.keys(j2).includes('__axs_stats'));
  for(const n of [0,1,5,11]){assert.equal(j2.run(n),j0.run(n));assert.equal(await j2.later(n),await j0.later(n));checks+=2;}
  const stat=await load(path.join(dir,'p2','m1','stats.mjs'));assert(stat.stats.native>0);
+ const groupFile=path.join(dir,'group.ts');fs.writeFileSync(groupFile,'function helper(x:number):number{return x*3;}export function run(n:number):number{let s=0;for(let i=0;i<n;i++)s+=helper(i);return s;}export function replace(){helper=(x:number)=>x*5;}');
+ const g0=await partitionBuild(groupFile,path.join(dir,'g0'),{level:'O0'}),g2=await partitionBuild(groupFile,path.join(dir,'g2'),{level:'O2'}),m0=await load(g0.entry),m2=await load(g2.entry);assert(g2.report.decisions.some(d=>d.name==='run'&&d.status==='native'&&d.dependencies.includes('helper')));assert.equal(m2.run(100),m0.run(100));const nativeBefore=m2.__axs_stats.native;m0.replace();m2.replace();assert.equal(m2.run(100),m0.run(100));assert.equal(m2.__axs_stats.native,nativeBefore);assert(m2.__axs_stats.host>0);checks+=2;
  console.log('G11_TEST '+JSON.stringify({checks,autoPartition:true,batchFusion:true,profileReuse:true,hostFallback:true,levels:true,stats:app.__axs_stats,o4:p.report.decisions.map(x=>({name:x.name,status:x.status,reason:x.reason}))}));
 }finally{fs.rmSync(dir,{recursive:true,force:true});}

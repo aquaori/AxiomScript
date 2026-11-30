@@ -11,7 +11,7 @@ export function quickjsBuild(file,out,{entry='run',level='O2',quickjs=process.en
  quickjs=path.resolve(quickjs);if(!fs.existsSync(path.join(quickjs,'quickjs.h'))||!fs.existsSync(path.join(quickjs,'libquickjs.a')))throw Error('QuickJS headers or static archive missing');
  if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(entry)||level==='O4')throw Error('QuickJS standalone supports O0-O3 and named scalar entry');
  const cfg=levelConfig(level);file=path.resolve(file);out=path.resolve(out);const folder=out+'.build';if(fs.existsSync(folder)&&fs.readdirSync(folder).length)throw Error('QuickJS build directory must be empty');fs.mkdirSync(folder,{recursive:true});
- const source=fs.readFileSync(file,'utf8'),{sf,rows}=analysis(file),main=rows.find(r=>r.name===entry);
+ const source=fs.readFileSync(file,'utf8'),{sf,rows}=analysis(file,undefined,{allowDependencies:false}),main=rows.find(r=>r.name===entry);
  if(!main||!main.ret||main.params.some(x=>!x.kind)||main.n.modifiers?.some(m=>m.kind===ts.SyntaxKind.AsyncKeyword))throw Error('QuickJS requires named scalar entry');
  let unsupported=false;function scan(n){if(ts.isImportDeclaration(n)&&!n.importClause?.isTypeOnly||ts.isExportDeclaration(n)&&n.moduleSpecifier&&!n.isTypeOnly||ts.isCallExpression(n)&&n.expression.kind===ts.SyntaxKind.ImportKeyword)unsupported=true;ts.forEachChild(n,scan);}scan(sf);if(unsupported)throw Error('QuickJS standalone has no module loader');
  let prefix='__axs_q'+createHash('sha256').update(source).digest('hex').slice(0,10);while(source.includes(prefix))prefix+='_';
