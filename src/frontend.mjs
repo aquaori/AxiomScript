@@ -601,8 +601,8 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         const args=n.arguments.map(a=>({id:next++,value:expr(a)}));
         return node(n,{op:'block',body:[...args.map(a=>node(n,{op:'let',id:a.id,mutable:false,value:a.value})),...args.map(a=>node(n,{op:'vec_push',id:vec.id,value:variable(a.id)}))]});
       }
-      if(n.expression.name.text==='pop')return node(n,{op:'eval',value:{op:'vec_pop',id:vec.id,fallback:num(0)}});
-      if(n.expression.name.text==='reduce')return node(n,{op:'eval',value:expr(n)});
+      if(n.expression.name.text==='pop')return node(n,{op:'let',id:next++,mutable:false,value:{op:'vec_pop',id:vec.id,fallback:num(0)}});
+      if(n.expression.name.text==='reduce')return node(n,{op:'let',id:next++,mutable:false,value:expr(n)});
       fail(n,'unsupported vector statement');
     }
     const m=mapCall(n);
