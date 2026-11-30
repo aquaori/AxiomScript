@@ -493,33 +493,75 @@ function deriveIntegerFacts(f,parameterFacts=new Map()){
  scan(f.body);
  const literal=e=>e?.op==='num'?Buffer.from(e.bits,'hex').readDoubleBE(0):null;
  const positive=(lo,hi)=>({lo,hi,positiveZero:true});
- const counters=new Set();
+ const counters=new Set(),loopBounds=new Map(),executionCounts=new Map();
+ const unit=(id,e)=>e?.op==='binary'&&e.operator==='+'&&e.left.op==='var'&&e.left.id===id&&literal(e.right)===1;
  for(const [id,init] of inits){
-  const d=defs.get(id),x=d[1];
-  if(literal(init)===0&&!Object.is(literal(init),-0)&&d.length===2&&assigns.get(id)===1&&x?.op==='binary'&&x.operator==='+'&&x.left.op==='var'&&x.left.id===id&&literal(x.right)===1)counters.add(id);
+  const d=defs.get(id);
+  if(literal(init)===0&&!Object.is(literal(init),-0)&&d.length>1&&d.length===1+(assigns.get(id)||0)&&d.slice(1).every(e=>unit(id,e)))counters.add(id);
  }
- // Tighten a proven nonnegative unit induction counter only when its
- // unique increment is under a canonical '< bound' loop, with no nested
- // loop between that condition and increment. Bound is a literal or
- // an immutable guarded integer parameter, not an observed assumption.
+ // Structured backedge certificate. All writes to the counter must be
+ // increments dominated by this loop condition, with at most one per
+ // path; every path reaching the next iteration must increment once.
+ // Continue lowering may have multiple syntactic increment sites.
+ function paths(xs,id){
+  let states=[['normal',0]];
+  for(const x of xs){
+   const next=[];
+   for(const [kind,n] of states){
+    if(kind!=='normal'){next.push([kind,n]);continue;}
+    if(x.op==='if'){for(const [k,m] of [...paths(x.yes,id),...paths(x.no,id)])next.push([k,Math.min(2,n+m)]);}
+    else if(x.op==='block'){for(const [k,m] of paths(x.body,id))next.push([k,Math.min(2,n+m)]);}
+    else if(x.op==='continue')next.push(['back',n]);
+    else if(x.op==='break'||x.op==='return')next.push(['exit',n]);
+    else next.push(['normal',Math.min(2,n+(x.op==='assign'&&x.id===id?1:0))]);
+   }
+   states=[...new Map(next.map(x=>[x.join(':'),x])).values()];
+  }
+  return states;
+ }
  function loops(xs){for(const x of xs){if(x.op==='while'){
    const c=x.cond,id=c?.left?.id,b=c?.right;
    if(c?.op==='binary'&&c.operator==='<'&&c.left.op==='var'&&counters.has(id)){
     const limit=b.op==='num'?literal(b):b.op==='var'&&unknownParams.has(b.id)&&!assigns.has(b.id)?parameterFacts.get(b.id)?.hi:null;
     let direct=0;
     function scan(xs){for(const z of xs){if(z.op==='assign'&&z.id===id)direct++;if(z.op==='if'){scan(z.yes);scan(z.no);}else if(z.op==='block')scan(z.body);}}
-    scan(x.body);if(Number.isSafeInteger(limit)&&direct===1)counterBounds.set(id,Math.max(0,limit));
+    scan(x.body);
+    if(Number.isSafeInteger(limit)&&direct===assigns.get(id)){
+     const ps=paths(x.body,id);
+     if(ps.every(([,n])=>n<=1)){counterBounds.set(id,Math.max(0,limit));if(ps.every(([k,n])=>k==='exit'||n===1))loopBounds.set(x,BigInt(Math.max(0,limit)));}
+    }
    }
    loops(x.body);
   }else if(x.op==='if'){loops(x.yes);loops(x.no);}else if(x.op==='block')loops(x.body);}}
  loops(f.body);
+ // A syntactic update site can execute at most the product of enclosing
+ // certified trip bounds. Unknown loops invalidate the accumulator proof.
+ function counts(xs,m){for(const x of xs){
+   if(x.op==='assign')executionCounts.set(x.value,m);
+   else if(x.op==='if'){counts(x.yes,m);counts(x.no,m);}
+   else if(x.op==='block')counts(x.body,m);
+   else if(x.op==='while')counts(x.body,m===null||!loopBounds.has(x)?null:m*loopBounds.get(x));
+ }}
+ counts(f.body,1n);
+ const maxExact=BigInt(M);
+ const range=(lo,hi)=>lo>=-maxExact&&hi<=maxExact?positive(Number(lo),Number(hi)):null;
  function binding(id){
   if(unknownParams.has(id))return assigns.has(id)?null:parameterFacts.get(id)??null;
   if(counters.has(id))return positive(0,counterBounds.get(id)??M);
   if(visiting.has(id))return null;
   if(memo.has(id))return memo.get(id);
   visiting.add(id);const ds=defs.get(id);let out=null;
-  if(ds?.length){const facts=ds.map(fact);if(facts.every(Boolean))out={lo:Math.min(...facts.map(x=>x.lo)),hi:Math.max(...facts.map(x=>x.hi)),positiveZero:facts.every(x=>x.positiveZero)};}
+  if(ds?.length){
+   // Exact nonnegative additive recurrence. Bounds use BigInt so a
+   // binary64-rounded 2^53+1 cannot be mistaken for an exact integer.
+   const init=literal(inits.get(id)),writes=ds.slice(1);
+   if(Number.isSafeInteger(init)&&init>=0&&!Object.is(init,-0)&&writes.length&&ds.length===1+(assigns.get(id)||0)&&writes.every(e=>e.op==='binary'&&e.operator==='+'&&e.left.op==='var'&&e.left.id===id&&executionCounts.get(e)!=null)){
+    let hi=BigInt(init),ok=true;
+    for(const e of writes){const d=fact(e.right);if(!d||d.lo<0||!d.positiveZero){ok=false;break;}hi+=BigInt(d.hi)*executionCounts.get(e);if(hi>maxExact){ok=false;break;}}
+    if(ok)out=range(BigInt(init),hi);
+   }
+   if(!out){const facts=ds.map(fact);if(facts.every(Boolean))out={lo:Math.min(...facts.map(x=>x.lo)),hi:Math.max(...facts.map(x=>x.hi)),positiveZero:facts.every(x=>x.positiveZero)};}
+  }
   visiting.delete(id);memo.set(id,out);return out;
  }
  function fact(e){
@@ -533,14 +575,14 @@ function deriveIntegerFacts(f,parameterFacts=new Map()){
    if(Object.hasOwn(bitOps,op))return {lo:op==='>>>'?0:-2147483648,hi:op==='>>>'?4294967295:2147483647,positiveZero:true};
    const l=fact(e.left),r=fact(e.right);if(!l||!r)return null;
    if(op==='%'&&l.lo>=0&&l.positiveZero&&r.lo>0)return positive(0,Math.min(l.hi,r.hi-1));
-   if(op==='+'&&l.positiveZero&&r.positiveZero&&l.lo+r.lo>=-M&&l.hi+r.hi<=M)return positive(l.lo+r.lo,l.hi+r.hi);
-   if(op==='-'&&l.positiveZero&&r.positiveZero&&l.lo-r.hi>=-M&&l.hi-r.lo<=M)return positive(l.lo-r.hi,l.hi-r.lo);
-   if(op==='*'&&l.lo>=0&&r.lo>=0&&l.positiveZero&&r.positiveZero&&l.hi*r.hi<=M)return positive(l.lo*r.lo,l.hi*r.hi);
+   if(op==='+'&&l.positiveZero&&r.positiveZero)return range(BigInt(l.lo)+BigInt(r.lo),BigInt(l.hi)+BigInt(r.hi));
+   if(op==='-'&&l.positiveZero&&r.positiveZero)return range(BigInt(l.lo)-BigInt(r.hi),BigInt(l.hi)-BigInt(r.lo));
+   if(op==='*'&&l.lo>=0&&r.lo>=0&&l.positiveZero&&r.positiveZero)return range(BigInt(l.lo)*BigInt(r.lo),BigInt(l.hi)*BigInt(r.hi));
   }
   if(e.op==='conditional'){const l=fact(e.yes),r=fact(e.no);if(l&&r)return {lo:Math.min(l.lo,r.lo),hi:Math.max(l.hi,r.hi),positiveZero:l.positiveZero&&r.positiveZero};}
   return null;
  }
- return {fact,binding,counters:counters.size,boundedCounters:counterBounds.size};
+ return {fact,binding,counters:counters.size,boundedCounters:counterBounds.size,certifiedLoops:loopBounds.size};
 }
 function planFor(a,mode,prune){
  if(!['auto','aos','soa'].includes(mode))fail('invalid layout');
@@ -762,7 +804,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
   }
   const guarded=guardedIntegers&&ranges.size>0;
   if(guarded&&feedback)fail('feedback and guards cannot combine');
-  functions.push({profileHotCalls:hotCalls?[...hotCalls]:null,localGC:!!gc,feedbackRanges:[...ranges],profileCapacity:[...initialCapacity],guardedIntegers:!!guarded,generationRing:group?{capacities:group.regions.map(r=>({shape:r.id,capacity:r.capacity})),roots:group.roots}:null,ringStorage:rings.length?(stackRing?'stack':'heap'):null,integerCounters:integers?.counters??0,boundedIntegerCounters:integers?.boundedCounters??0,integerStorage:!!(integerStorage&&integers),ringCapacity:ring?.capacity??null,pinnedSlots:ring?.pinnedSlots??0,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size,provenanceMarks:a.provenance.size});
+  functions.push({profileHotCalls:hotCalls?[...hotCalls]:null,localGC:!!gc,feedbackRanges:[...ranges],profileCapacity:[...initialCapacity],guardedIntegers:!!guarded,generationRing:group?{capacities:group.regions.map(r=>({shape:r.id,capacity:r.capacity})),roots:group.roots}:null,ringStorage:rings.length?(stackRing?'stack':'heap'):null,integerCounters:integers?.counters??0,boundedIntegerCounters:integers?.boundedCounters??0,certifiedIntegerLoops:integers?.certifiedLoops??0,integerStorage:!!(integerStorage&&integers),ringCapacity:ring?.capacity??null,pinnedSlots:ring?.pinnedSlots??0,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size,provenanceMarks:a.provenance.size});
   // Different functions may use different schemas; scope generated helpers
   // via deterministic function prefix, not user-controlled identifiers.
   const prefix='g'+functions.length+'_';
