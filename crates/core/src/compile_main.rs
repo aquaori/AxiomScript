@@ -43,11 +43,12 @@ fn run()->Result<(),String>{
         if data.len()>32*1024*1024{return Err("memory plan too large".into());}
         serde_json::from_str::<memory::ModulePlan>(&data).map_err(|e|e.to_string())?
     }else{memory::synthesize(&v,target,mode,frame_budget)?};
-    let (bulk_code,batch_exports)=if bulk{batch::emit(&v,target)}else{(String::new(),Vec::new())};
+    let checked_native=llvm::checked_native(target,&plan);
+    let (bulk_code,batch_exports)=if bulk{batch::emit(&v,target,checked_native)}else{(String::new(),Vec::new())};
     let mut code=llvm::emit(v,target,mode,frame_budget,&plan)?;code.push_str(&bulk_code);
     let exports=c.functions.iter().filter(|f|f.exported).map(|f|json!({"name":f.name,"ret":f.ret,"params":f.params.iter().map(|x|x.kind).collect::<Vec<_>>() })).collect::<Vec<_>>();
     if let Some(p)=cache_path.as_deref(){cache.save(p)?;}
-    println!("{}",json!({"version":1,"llvm":code,"cir":c,"exports":exports,"proof_audit":audit,"pac":cache.stats(),"memory_plan":plan,"batch_exports":batch_exports,"joint":joint_report,"effects":effects}));
+    println!("{}",json!({"version":1,"llvm":code,"cir":c,"exports":exports,"proof_audit":audit,"pac":cache.stats(),"memory_plan":plan,"batch_exports":batch_exports,"checked_native":checked_native,"joint":joint_report,"effects":effects}));
     Ok(())
 }
 fn main(){if let Err(e)=run(){eprintln!("AXS compile: {e}");std::process::exit(1);}}
