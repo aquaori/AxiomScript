@@ -3,7 +3,8 @@
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {ts} from './compiler.mjs';
-export function extractHIR(file) {
+export function extractHIR(file,{entries}={}) {
+  if(entries!==undefined&&(!Array.isArray(entries)||!entries.length||new Set(entries).size!==entries.length||entries.some(x=>typeof x!=='string'||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(x))))throw Error('invalid selected entries');
   file=path.resolve(file);
   const program=ts.createProgram([file],{strict:true,noEmit:true,target:ts.ScriptTarget.ES2022,types:[],skipLibCheck:true});
   const entry=program.getSourceFile(file);
@@ -63,7 +64,7 @@ export function extractHIR(file) {
     if(nameNode.text.startsWith('__axs_mod_'))fail(n,'reserved function name');
     const functionName=moduleId===0?nameNode.text:'__axs_mod_'+moduleId+'_'+nameNode.text;
     funcs.set(sym,functionName);
-    const exported=source===entry&&!!owner.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword);
+    const exported=source===entry&&(entries?entries.includes(nameNode.text):!!owner.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword));
     const valueABI=exported&&ts.getJSDocTags(owner).some(t=>t.tagName.text==='axsValue')&&n.parameters.some(p=>!primitive(p.type));
     if(valueABI)valueFns.add(functionName);
     rows.push({n,source,functionName,exported,valueABI});
@@ -85,6 +86,24 @@ export function extractHIR(file) {
     }
     fail(n,'only plain synchronous functions, literal constants and type declarations are supported');
    }
+  }
+  let activeRows=rows;
+  if(entries){
+    const byName=new Map(rows.map(row=>[row.functionName,row]));
+    for(const name of entries)if(!byName.get(name)?.exported)throw Error('unknown selected entry '+name);
+    const reachable=new Set(),todo=[...entries];
+    while(todo.length){
+      const name=todo.pop();if(reachable.has(name))continue;reachable.add(name);
+      const row=byName.get(name);if(!row)throw Error('invalid call graph');
+      function visitCalls(n){
+        if(ts.isCallExpression(n)&&ts.isIdentifier(n.expression)){
+          const target=funcs.get(resolve(n.expression));if(target&&!reachable.has(target))todo.push(target);
+        }
+        ts.forEachChild(n,visitCalls);
+      }
+      visitCalls(row.n.body);
+    }
+    activeRows=rows.filter(row=>reachable.has(row.functionName));
   }
   function returnKind(n){
     if(n.type)return primitive(n.type)?kind(n.type):null;
@@ -223,7 +242,7 @@ export function extractHIR(file) {
   }
   const functions=[],inline_functions=[];
   const body=n=>ts.isBlock(n.body)?stmts(n.body):[node(n.body,{op:'return',value:expr(n.body)})];
-  for(const {n,source,functionName,exported,valueABI} of rows){
+  for(const {n,source,functionName,exported,valueABI} of activeRows){
     sf=source;recordBindings=new Map();
     const ret=returnKind(n);
     if(!exported&&(!ret||n.parameters.some(p=>!primitive(p.type)))){
@@ -260,5 +279,5 @@ export function extractHIR(file) {
     }else functions.push({name:functionName,exported,params,ret,body:body(n)});
   }
   const sources=modules.map(src=>({path:path.relative(process.cwd(),src.fileName),sha256:createHash('sha256').update(src.text).digest('hex')}));
-  return {version:1,functions,inline_functions,dependencies:{sources,imports},value_abi:valueAbi};
+  return {version:1,functions,inline_functions,dependencies:{sources,imports,selected:entries||null},value_abi:valueAbi};
 }
