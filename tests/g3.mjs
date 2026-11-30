@@ -52,6 +52,23 @@ try{
  const tr=linkRegionGraph(compileRegionGraph(file),path.join(dir,'truth'));
  for(const n of [0,-0,1,-1,NaN,Infinity,-Infinity]){assert.equal(number(exec(tr,[n])),Number(!!n));checks++;}
  // Reference helpers share the caller's handles, including alias mutations.
+ // Integer certificates must not silently narrow external parameters.
+ const math=[
+ ['export function run(n:number):number{let s=0;for(let i=0;i<n;i++){s+=i%7;}return s;}',true],
+ ['function mod(x:number):number{return x%7;} export function run(n:number):number{let s=0;for(let i=0;i<n;i++){s+=mod(i);}return s;}',true],
+ ['export function run(n:number):number{let s=n%7;n=3;return s;}',false],
+ ['export function run(n:number):number{let s=n%7;if(n>0){n=1;}return s;}',false],
+ ['export function run(n:number):number{let i=0;let s=0;while(i<n){s+=(i&7)>>>1;i++;}return s;}',true]
+ ];
+ for(const [j,[source,canonical]] of math.entries()){
+  fs.writeFileSync(file,source);const oracle=await js(source);
+  for(const options of [{},{integerFacts:false},{inlineScalar:false}]){
+   const rr=compileRegionGraph(file,{entries:['run'],...options});
+   if(canonical&&options.integerFacts!==false)assert(rr.functions.find(f=>f.name==='run').integerCounters>=1);
+   const bin=linkRegionGraph(rr,path.join(dir,'integer-'+j+'-'+checks),{entry:'run'});
+   for(const n of [-9,-0,0,.5,1,7,17,101,NaN]){assert(Object.is(number(exec(bin,[n])),oracle(n)));checks++;}
+  }
+ }
  const refs=[
  'interface R{x:number;y:number} function make(x:number):R{return {x:x,y:2};} function mutate(a:R):number{a.x+=1;return a.x;} export function run(n:number):number{let s=0;for(let i=0;i<n;i++){const p=make(i);const q=p;s+=mutate(q)+p.x;}return s;}',
  'interface R{x:number;next:R|null} function make(x:number):R{return {x:x,next:null};} function join(a:R,b:R):R{a.next=b;return a;} function alias(a:R):R{return a;} export function run(n:number):number{let s=0;for(let i=0;i<n;i++){const a=make(i);const b=make(i+1);const c=alias(join(a,b));if(c===a&&c.next===b){s+=b.x;}}return s;}',
