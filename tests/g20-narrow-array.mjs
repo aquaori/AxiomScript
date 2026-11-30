@@ -20,7 +20,10 @@ try{
   ['const v=new DataView(new ArrayBuffer(8));v.setUint32(0,n,true);return v.getUint32(0,true);',n=>{const v=new DataView(new ArrayBuffer(8));v.setUint32(0,n,true);return v.getUint32(0,true);}],
   ['const v=new DataView(new ArrayBuffer(8));v.setInt32(1,n);v.setUint8(2,255);return v.getInt32(1,true);',n=>{const v=new DataView(new ArrayBuffer(8));v.setInt32(1,n);v.setUint8(2,255);return v.getInt32(1,true);}],
   ['const v=new DataView(new ArrayBuffer(8));v.setInt16(3,n,true);return v.getInt8(3)*1000+v.getUint16(3);',n=>{const v=new DataView(new ArrayBuffer(8));v.setInt16(3,n,true);return v.getInt8(3)*1000+v.getUint16(3);}],
-  ['const v=new DataView(new ArrayBuffer(8));v.setUint32(2,n);return v.getUint16(2)+v.getUint8(5)*65536+v.getUint8(0);',n=>{const v=new DataView(new ArrayBuffer(8));v.setUint32(2,n);return v.getUint16(2)+v.getUint8(5)*65536+v.getUint8(0);}]
+  ['const v=new DataView(new ArrayBuffer(8));v.setUint32(2,n);return v.getUint16(2)+v.getUint8(5)*65536+v.getUint8(0);',n=>{const v=new DataView(new ArrayBuffer(8));v.setUint32(2,n);return v.getUint16(2)+v.getUint8(5)*65536+v.getUint8(0);}],
+  ['const b=new ArrayBuffer(12);const v=new DataView(b,2,8);const w=new DataView(b,4,4);v.setUint32(1,n,true);w.setUint8(1,255);return v.getUint32(1,true)+w.getUint16(0)+b.byteLength+v.byteOffset+w.byteLength;',n=>{const b=new ArrayBuffer(12);const v=new DataView(b,2,8);const w=new DataView(b,4,4);v.setUint32(1,n,true);w.setUint8(1,255);return v.getUint32(1,true)+w.getUint16(0)+b.byteLength+v.byteOffset+w.byteLength;}],
+  ['const v=new DataView(new ArrayBuffer(8),3,5);v.setInt16(1,n);return v.getInt16(1)+v.byteOffset+v.byteLength;',n=>{const v=new DataView(new ArrayBuffer(8),3,5);v.setInt16(1,n);return v.getInt16(1)+v.byteOffset+v.byteLength;}],
+  ['const b=new ArrayBuffer(8);const a=new DataView(b,0,0);const z=new DataView(b,8);return a.byteLength+z.byteOffset+z.byteLength;',n=>{const b=new ArrayBuffer(8);const a=new DataView(b,0,0);const z=new DataView(b,8);return a.byteLength+z.byteOffset+z.byteLength;}]
  ];
  for(const [i,[body,oracle]] of viewCases.entries()){
   fs.writeFileSync(file,'export function run(n:number):number{'+body+'}');
@@ -35,7 +38,11 @@ try{
   'const v=new DataView(new ArrayBuffer(8));return v.getUint32(n);',
   'const v=new DataView(new ArrayBuffer(8));return v.getUint32(0,n>0);',
   'const v=new DataView(new ArrayBuffer(8));const b=v;return b.getInt8(0);',
-  'const v=new DataView(new ArrayBuffer(8));return v.getFloat32(0);'
+  'const v=new DataView(new ArrayBuffer(8));return v.getFloat32(0);',
+  'const b=new ArrayBuffer(8);const v=new DataView(b,7,2);return v.byteLength;',
+  'const b=new ArrayBuffer(8);const v=new DataView(b,n);return v.byteLength;',
+  'const b=new ArrayBuffer(8);const v=new DataView(b,2,2);return v.getUint32(0);',
+  'const b=new ArrayBuffer(8);const a=b;return a.byteLength;'
  ]){fs.writeFileSync(file,'export function run(n:number):number{'+body+'}');assert.throws(()=>compileIR(file,{entries:['run'],narrowArrays:true}));checks++;}
- console.log('G20_NARROW_ARRAY '+JSON.stringify({checks,types:7,negative:8,dataViewCases:4,native:true,wasm:true,scope:'fixed nonescaping narrow arrays and integer DataView; binary64 physical slots with exact store conversion'}));
+ console.log('G20_NARROW_ARRAY '+JSON.stringify({checks,types:7,negative:12,dataViewCases:7,native:true,wasm:true,scope:'fixed nonescaping narrow arrays and alias-preserving integer DataView slices; binary64 physical slots with exact store conversion'}));
 }finally{fs.rmSync(dir,{recursive:true,force:true});}

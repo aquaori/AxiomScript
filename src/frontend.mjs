@@ -356,7 +356,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   const viewKinds={Int8:1,Uint8:1,Int16:2,Uint16:2,Int32:4,Uint32:4};
   function viewCall(n,table=views){
     if(!ts.isCallExpression(n)||!ts.isPropertyAccessExpression(n.expression)||!ts.isIdentifier(n.expression.expression))return null;
-    const v=table.get(resolve(n.expression.expression));if(!v)return null;
+    const v=table.get(resolve(n.expression.expression));if(!v)return null;if(v.kind!=='view')fail(n,'ArrayBuffer methods unsupported');
     const method=n.expression.name.text,m=/^(get|set)(Int8|Uint8|Int16|Uint16|Int32|Uint32)$/.exec(method);
     if(!m||n.questionDotToken||n.expression.questionDotToken||n.typeArguments||n.arguments.some(ts.isSpreadElement))fail(n,'unsupported DataView operation');
     const write=m[1]==='set',width=viewKinds[m[2]],base=write?2:1,args=n.arguments;
@@ -367,16 +367,34 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     if(write&&!ts.isExpressionStatement(n.parent))fail(n,'DataView setter must be a statement');
     return {...v,write,width,signed:m[2].startsWith('Int'),offset,little:endian?.kind===ts.SyntaxKind.TrueKeyword};
   }
+  function viewProperty(n,table=views){
+    if(!ts.isPropertyAccessExpression(n)||!ts.isIdentifier(n.expression))return null;
+    const v=table.get(resolve(n.expression));if(!v)return null;
+    if(n.questionDotToken||!['byteLength',...(v.kind==='view'?['byteOffset']:[])].includes(n.name.text))return null;
+    const p=n.parent;if(ts.isBinaryExpression(p)&&p.left===n&&p.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&p.operatorToken.kind<=ts.SyntaxKind.LastAssignment||ts.isDeleteExpression(p)||(ts.isPostfixUnaryExpression(p)||ts.isPrefixUnaryExpression(p))&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(p.operator))fail(n,'readonly binary view property');
+    return num(n.name.text==='byteLength'?v.len:v.base);
+  }
   function prepareViews(owner){
     const out=new Map();if(!narrowArrays)return out;
+    const isCtor=(n,k)=>n&&ts.isNewExpression(n)&&ts.isIdentifier(n.expression)&&n.expression.text===k&&builtin(n.expression);
+    const bufferLen=(n)=>{const len=n.arguments?.[0];if(n.typeArguments||n.arguments?.length!==1||!len||!fixedIndex(len)||Number(len.text)===0)fail(n,'ArrayBuffer requires fixed nonempty length');return Number(len.text);};
+    const localConst=n=>ts.isIdentifier(n.name)&&(n.parent.flags&ts.NodeFlags.Const);
     function scan(n){
       if(n!==owner&&ts.isFunctionLike(n))return;
-      if(ts.isVariableDeclaration(n)&&n.initializer&&ts.isNewExpression(n.initializer)){
+      if(ts.isVariableDeclaration(n)&&n.initializer){
         const e=n.initializer;
-        if(ts.isIdentifier(e.expression)&&e.expression.text==='DataView'&&builtin(e.expression)){
-          const buf=e.arguments?.[0],len=buf?.arguments?.[0];
-          if(!ts.isIdentifier(n.name)||!(n.parent.flags&ts.NodeFlags.Const)||e.typeArguments||e.arguments?.length!==1||!buf||!ts.isNewExpression(buf)||!ts.isIdentifier(buf.expression)||buf.expression.text!=='ArrayBuffer'||!builtin(buf.expression)||buf.typeArguments||buf.arguments?.length!==1||!len||!fixedIndex(len)||Number(len.text)===0)fail(n,'DataView requires local const over fresh fixed nonempty ArrayBuffer');
-          out.set(resolve(n.name),{decl:n,id:id(n.name),len:Number(len.text)});
+        if(isCtor(e,'ArrayBuffer')){
+          if(!localConst(n))fail(n,'ArrayBuffer requires local const');
+          const len=bufferLen(e);out.set(resolve(n.name),{kind:'buffer',decl:n,id:id(n.name),len,base:0,owns:true,storageLen:len});
+        }else if(isCtor(e,'DataView')){
+          const buf=e.arguments?.[0];
+          if(!localConst(n)||e.typeArguments||!e.arguments||e.arguments.length<1||e.arguments.length>3)fail(n,'DataView requires local const and fixed buffer slice');
+          const backing=isCtor(buf,'ArrayBuffer')?{id:id(n.name),len:bufferLen(buf),owns:true}:ts.isIdentifier(buf)?out.get(resolve(buf)):null;
+          if(!backing||backing.kind&&backing.kind!=='buffer')fail(n,'DataView requires fresh or local fixed ArrayBuffer');
+          const offset=e.arguments[1],length=e.arguments[2];if(offset&&!fixedIndex(offset)||length&&!fixedIndex(length))fail(n,'DataView slice must use fixed integer offset/length');
+          const base=offset?Number(offset.text):0,len=length?Number(length.text):backing.len-base;
+          if(base>backing.len||len<0||base+len>backing.len)fail(n,'DataView slice out of bounds');
+          out.set(resolve(n.name),{kind:'view',decl:n,id:backing.id,len,base,owns:!backing.kind,storageLen:backing.len});
         }
       }ts.forEachChild(n,scan);
     }scan(owner.body);
@@ -384,8 +402,10 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       if(ts.isIdentifier(n)&&out.has(resolve(n))){
         const v=out.get(resolve(n));if(n!==v.decl.name){
           const p=n.parent,q=p.parent;
-          if(!ts.isPropertyAccessExpression(p)||p.expression!==n||!ts.isCallExpression(q)||q.expression!==p||!viewCall(q,out))fail(n,'DataView alias, escape or property unsupported');
-          for(let k=n.parent;k&&k!==owner;k=k.parent)if(ts.isFunctionLike(k))fail(n,'DataView cannot escape into closure');
+          if(v.kind==='buffer'&&isCtor(p,'DataView')&&p.arguments?.[0]===n&&ts.isVariableDeclaration(q)&&out.get(resolve(q.name))?.kind==='view'){/* verified slice shares backing storage */}
+          else if(ts.isPropertyAccessExpression(p)&&p.expression===n&&(viewProperty(p,out)||ts.isCallExpression(q)&&q.expression===p&&viewCall(q,out))){/* fixed view access */}
+          else fail(n,'binary buffer/view alias, escape or property unsupported');
+          for(let k=n.parent;k&&k!==owner;k=k.parent)if(ts.isFunctionLike(k))fail(n,'binary buffer/view cannot escape into closure');
         }
       }ts.forEachChild(n,uses);
     }uses(owner.body);return out;
@@ -394,14 +414,14 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   function readView(v){
     let result=num(0);
     for(let k=0;k<v.width;k++){
-      const byte={op:'get_index',object:variable(v.id),index:v.offset+(v.little?k:v.width-1-k)};
+      const byte={op:'get_index',object:variable(v.id),index:v.base+v.offset+(v.little?k:v.width-1-k)};
       result=arith('+',result,arith('*',byte,num(256**k)));
     }
     return v.signed?convert('to_i'+(v.width*8),result):result;
   }
   function writeView(n,v){
     const value=next++,body=[node(n,{op:'let',id:value,mutable:false,value:convert('to_u32',expr(n.arguments[1]))})];
-    for(let k=0;k<v.width;k++)body.push(node(n,{op:'set_index',object:variable(v.id),index:v.offset+(v.little?k:v.width-1-k),value:convert('to_u8',arith('/',variable(value),num(256**k)))}));
+    for(let k=0;k<v.width;k++)body.push(node(n,{op:'set_index',object:variable(v.id),index:v.base+v.offset+(v.little?k:v.width-1-k),value:convert('to_u8',arith('/',variable(value),num(256**k)))}));
     return node(n,{op:'block',body});
   }
   // Dense numeric dynamic arrays: local identity is not exposed; only
@@ -500,6 +520,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       return {op:'object',fields};
     }
     if(ts.isPropertyAccessExpression(n)&&!n.questionDotToken){
+      const binaryProperty=viewProperty(n);if(binaryProperty)return binaryProperty;
       if(nativeClasses&&methodOf(n.name))fail(n,'native method value cannot escape');
       const vec=ts.isIdentifier(n.expression)?vectors.get(resolve(n.expression)):null;if(vec){if(n.name.text!=='length')fail(n,'unsupported vector property');return {op:'vec_size',id:vec.id};}
       const map=ts.isIdentifier(n.expression)?maps.get(resolve(n.expression)):null;
@@ -573,7 +594,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         if(!graphNumeric||!(n.flags&ts.NodeFlags.Let))fail(d,'initialized local identifier required');
         return node(d,{op:'declare',id:id(d.name)});
       }
-      const dataView=views.get(resolve(d.name));if(dataView)return node(d,{op:'let',id:dataView.id,mutable:false,value:{op:'typed_array',items:[],length:dataView.len}});
+      const dataView=views.get(resolve(d.name));if(dataView)return dataView.owns?node(d,{op:'let',id:dataView.id,mutable:false,value:{op:'typed_array',items:[],length:dataView.storageLen}}):[];
       const vec=vectors.get(resolve(d.name));if(vec)return node(d,{op:'vec_init',id:vec.id,items:d.initializer.elements.map(expr)});
       const a=narrow.get(resolve(d.name));if(a){const arg=d.initializer.arguments[0],value=ts.isArrayLiteralExpression(arg)?{op:'typed_array',items:arg.elements.map(e=>convert(a.op,expr(e))),length:null}:{op:'typed_array',items:[],length:a.len};return node(d,{op:'let',id:id(d.name),mutable:false,value});}
       const m=maps.get(resolve(d.name));
