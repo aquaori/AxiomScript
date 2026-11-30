@@ -9,7 +9,8 @@ const number=s=>s==='inf'?Infinity:s==='-inf'?-Infinity:Number(s);
 const cases=[
  ['two','interface R{x:number;y:number} export function run(n:number):number{let a:R|null=null;let b:R|null=null;let s=0;for(let i=0;i<n;i++){b=a;a={x:i,y:2};if(b!==null){s+=b.x;}s+=a.x;}return s;}',2],
  ['three','interface R{x:number} export function run(n:number):number{let a:R|null=null;let b:R|null=null;let c:R|null=null;let s=0;for(let i=0;i<n;i++){c=b;b=a;a={x:i};if(c!==null){s+=c.x;}if(b!==null){s+=b.x;}if(a!==b){s+=1;}}return s;}',3],
- ['retain','interface R{x:number} export function run(n:number):number{let a:R|null=null;let b:R|null=null;let s=0;for(let i=0;i<n;i++){a={x:i};if(b===null){b=a;}s+=a.x;}if(b!==null){s+=b.x;}return s;}',null],
+ ['retain','interface R{x:number} export function run(n:number):number{let a:R|null=null;let b:R|null=null;let s=0;for(let i=0;i<n;i++){a={x:i};if(b===null){b=a;}s+=a.x;}if(b!==null){s+=b.x;}return s;}',3],
+ ['retain-late','interface R{x:number} export function run(n:number):number{let a:R|null=null;let b:R|null=null;let s=0;for(let i=0;i<n;i++){a={x:i};if(i>3&&b===null){b=a;}s+=a.x;}if(b!==null){s+=b.x;}return s;}',null],
  ['linked','interface R{x:number;next:R|null} export function run(n:number):number{let a:R|null=null;for(let i=0;i<n;i++){a={x:i,next:a};}let s=0;while(a!==null){s+=a.x;a=a.next;}return s;}',null],
  ['conditional','interface R{x:number} export function run(n:number):number{let a:R|null=null;let b:R|null=null;let s=0;for(let i=0;i<n;i++){b=a;if(i>4){a={x:i};}if(b!==null){s+=b.x;}}return s;}',null],
  ['same','interface R{x:number} export function run(n:number):number{let a:R|null=null;let b:R|null=null;let s=0;for(let i=0;i<n;i++){b=a;a={x:i};if(a!==b){s+=1;}if(b!==null){b.x+=1;s+=b.x;}}return s;}',null],
@@ -21,11 +22,11 @@ try{
  for(const [name,source,cap] of cases){
   fs.writeFileSync(file,source);const oracle=await js(source);
   for(const opts of [{},{ringReuse:false},{extentChecks:true},{layout:'soa'}]){
-   const r=compileRegionGraph(file,{entries:['run'],...opts});const f=r.functions.find(f=>f.name==='run');assert.equal(f.ringCapacity,opts.ringReuse===false?null:cap,name);
+   const r=compileRegionGraph(file,{entries:['run'],...opts});const f=r.functions.find(f=>f.name==='run');assert.equal(f.ringCapacity,opts.ringReuse===false?null:cap,name);assert.equal(f.pinnedSlots,opts.ringReuse!==false&&name==='retain'?1:0);
    const bin=linkRegionGraph(r,path.join(dir,name+'-'+checks),{entry:'run'});
    for(const n of [0,1,2,3,17,33,101,10000]){assert.equal(number(exec(bin,[n])),oracle(n),name);checks++;}
   }
-  if(cap!==null||name==='retain'){
+  if(cap!==null||name==='retain-late'){
    for(const reuse of [false,true]){
     const r=compileRegionGraph(file,{entries:['run'],instrument:true,ringReuse:reuse});
     const src=path.join(dir,name+'-stats-'+reuse+'.c'),bin=src.slice(0,-2);
