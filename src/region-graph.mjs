@@ -1,0 +1,238 @@
+// G2 experimental region backend. Ordinary typed HIR, no source patterns
+// specific to a benchmark. Reference handles are typed, never raw addresses.
+// C is an intermediate portable lowering; clang emits standalone machine code.
+import fs from 'node:fs';
+import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {extractHIR} from './frontend.mjs';
+const fail=m=>{throw Error('AXS-G2: '+m)};
+const isRef=t=>typeof t==='string'&&(t==='null'||t.startsWith('r'));
+const ct=t=>t==='num'?'double':t==='bool'?'int':'size_t';
+const primitive=t=>t==='num'||t==='bool';
+function infer(f){
+ const vars=new Map(),types=new Map(),shapes=[],byKey=new Map(),pending=[],loops=[];
+ let next=0;
+ const tv=()=>({id:next++,p:null,k:null,ref:false});
+ const root=t=>{while(t.p)t=t.p;return t;};
+ function bind(a,k){a=root(a);if(a.k&&a.k!==k)fail('incompatible types '+a.k+' / '+k);if(a.ref&&!isRef(k))fail('reference required');a.k=k;return a;}
+ function ref(a){a=root(a);if(a.k&&!isRef(a.k))fail('reference required');a.ref=true;return a;}
+ function unify(a,b){a=root(a);b=root(b);if(a===b)return false;if(a.k&&b.k&&a.k!==b.k)fail('incompatible types '+a.k+' / '+b.k);if(a.ref||b.ref){a.ref=true;if((a.k&&!isRef(a.k))||(b.k&&!isRef(b.k)))fail('reference required');}a.k=a.k||b.k;b.p=a;return true;}
+ function shape(fields){
+   const keys=fields.map(x=>x.name).sort();
+   if(!keys.length||keys.length>32||keys.some(k=>typeof k!=='string'||k==='__proto__'||k.startsWith('$axs$'))||new Set(keys).size!==keys.length)fail('invalid fixed record shape');
+   const key=JSON.stringify(keys);
+   if(!byKey.has(key)){const s={id:shapes.length,keys,fields:new Map(keys.map(k=>[k,tv()])),reads:new Map(keys.map(k=>[k,0]))};shapes.push(s);byKey.set(key,s);}
+   return byKey.get(key);
+ }
+ function expr(e,env,depth=0){
+   if(!e||typeof e!=='object')fail('invalid expression');
+   const t=tv();types.set(e,t);
+   const sub=x=>expr(x,env,depth);
+   switch(e.op){
+    case 'num':if(!/^[a-f0-9]{16}$/.test(e.bits))fail('invalid numeric literal');bind(t,'num');break;
+    case 'bool':if(typeof e.value!=='boolean')fail('invalid bool');bind(t,'bool');break;
+    case 'null':ref(t);break;
+    case 'var':if(!env.has(e.id))fail('unknown or out-of-scope variable');unify(t,vars.get(e.id).t);break;
+    case 'object':{const s=shape(e.fields);bind(t,'r'+s.id);for(const fld of e.fields)unify(s.fields.get(fld.name),sub(fld.value));break;}
+    case 'get':{const a=ref(sub(e.object));pending.push({a,key:e.field,t,read:true,depth});break;}
+    case 'unary':{if(!['-','!'].includes(e.operator))fail('unsupported unary');const k=e.operator==='-'?'num':'bool';bind(sub(e.value),k);bind(t,k);break;}
+    case 'binary':{
+      const a=sub(e.left),b=sub(e.right),op=e.operator;
+      if(['+','-','*','/','**','min','max','<','>','<=','>='].includes(op)){bind(a,'num');bind(b,'num');bind(t,['<','>','<=','>='].includes(op)?'bool':'num');}
+      else if(['===','!=='].includes(op)){unify(a,b);bind(t,'bool');}
+      else if(['&&','||'].includes(op)){bind(a,'bool');bind(b,'bool');bind(t,'bool');}
+      else fail('unsupported binary '+op);break;
+    }
+    case 'conditional':bind(sub(e.cond),'bool');unify(t,sub(e.yes));unify(t,sub(e.no));break;
+    default:fail('unsupported expression '+e.op+' (external effects and reference escape are forbidden)');
+   }
+   return t;
+ }
+ function declare(id,t,mutable,env){if(!Number.isSafeInteger(id)||vars.has(id))fail('duplicate binding');vars.set(id,{t,mutable});env.add(id);}
+ function block(xs,parent,depth=0){
+   const env=new Set(parent);
+   for(const x of xs){
+     const sub=e=>expr(e,env,depth);
+     switch(x.op){
+      case 'let':declare(x.id,sub(x.value),!!x.mutable,env);break;
+      case 'assign':if(!env.has(x.id)||!vars.get(x.id).mutable)fail('invalid assignment');unify(vars.get(x.id).t,sub(x.value));break;
+      case 'set':case 'update_field':{
+       const a=ref(sub(x.object)),t=sub(x.value);
+       if(x.op==='update_field'){if(!['+','-','*','/'].includes(x.operator))fail('invalid update');bind(t,'num');}
+       pending.push({a,key:x.field,t,read:x.op==='update_field',depth});break;
+      }
+      case 'if':bind(sub(x.cond),'bool');block(x.yes,env,depth);block(x.no,env,depth);break;
+      case 'block':block(x.body,env,depth);break;
+      case 'while':bind(sub(x.cond),'bool');loops.push(x);block(x.body,env,depth+1);break;
+      case 'break':case 'continue':if(!depth)fail('loop exit outside loop');break;
+      case 'return':bind(sub(x.value),f.ret);break;
+      default:fail('unsupported statement '+x.op);
+     }
+   }
+ }
+ const env=new Set();
+ if(!primitive(f.ret)||!f.params.every(p=>primitive(p.kind)))fail('scalar ABI required');
+ for(const p of f.params)declare(p.id,bind(tv(),p.kind),false,env);
+ block(f.body,env);
+ // Shape constraints are solved after all assignments have been collected.
+ // Recursive fields need no special case: the handle kind is a shape ID.
+ let todo=pending.slice();
+ while(todo.length){
+  const rest=[];
+  for(const p of todo){const k=root(p.a).k;if(!k){rest.push(p);continue;}
+   if(!k.startsWith('r'))fail('field access without a concrete shape');
+   const s=shapes[Number(k.slice(1))],t=s?.fields.get(p.key);if(!t)fail('field absent from fixed shape: '+p.key);
+   unify(t,p.t);if(p.read)s.reads.set(p.key,s.reads.get(p.key)+Math.pow(4,Math.min(5,p.depth)));
+  }
+  if(rest.length===todo.length)fail('unresolved object shape');todo=rest;
+ }
+ function resolved(t){const a=root(t);if(a.k)return a.k;if(a.ref)return 'null';fail('unresolved value type');}
+ const kinds=new Map([...types].map(([e,t])=>[e,resolved(t)]));
+ const bindings=new Map([...vars].map(([id,v])=>[id,{kind:resolved(v.t),mutable:v.mutable}]));
+ const schema=shapes.map(s=>({id:s.id,fields:s.keys.map(k=>({name:k,kind:resolved(s.fields.get(k)),reads:s.reads.get(k)}))}));
+ // An iteration mark is legal only if no reference-valued external binding
+ // is mentioned by its body or condition. This is conservative escape
+ // analysis: storing a fresh handle into an older object needs such a root.
+ const marks=new Set();
+ for(const l of loops){
+   const local=new Set(),used=new Set();let alloc=false;
+   const walk=v=>{if(!v||typeof v!=='object')return;
+     if(v.op==='let')local.add(v.id);
+     if(v.op==='var'||v.op==='assign')used.add(v.id);
+     if(v.op==='object')alloc=true;
+     for(const x of Object.values(v))if(typeof x==='object')Array.isArray(x)?x.forEach(walk):walk(x);
+   };
+   walk(l.body);walk(l.cond);
+   // Condition allocations are excluded: their lifetime would cross the mark.
+   let condAlloc=false;const ca=v=>{if(!v||typeof v!=='object')return;if(v.op==='object')condAlloc=true;for(const x of Object.values(v))if(typeof x==='object')Array.isArray(x)?x.forEach(ca):ca(x);};ca(l.cond);
+   if(alloc&&!condAlloc&&[...used].every(id=>local.has(id)||!isRef(bindings.get(id)?.kind)))marks.add(l);
+ }
+ return {kinds,bindings,schema,marks};
+}
+function planFor(a,mode){
+ if(!['auto','aos','soa'].includes(mode))fail('invalid layout');
+ return a.schema.map(s=>{
+  const total=s.fields.reduce((n,f)=>n+f.reads,0),active=s.fields.filter(f=>f.reads>0).length;
+  // Read concentration is a static heuristic, not a measured cost model.
+  // Wide objects with a narrow working set use column storage; otherwise
+  // keep fields together for pointer chasing. Forced modes enable ablations.
+  const layout=mode==='auto'?(s.fields.length>=4&&active*2<=s.fields.length&&total>0?'soa':'aos'):mode;
+  return {id:s.id,layout,fields:s.fields.map(f=>({...f})),activeFields:active};
+ });
+}
+function verifyPlan(a,p){
+ if(!Array.isArray(p)||p.length!==a.schema.length)fail('layout schema count mismatch');
+ for(let i=0;i<p.length;i++){
+  const s=a.schema[i],q=p[i];if(q.id!==i||!['aos','soa'].includes(q.layout)||!Array.isArray(q.fields)||q.fields.length!==s.fields.length)fail('invalid layout');
+  for(let j=0;j<s.fields.length;j++)if(q.fields[j].name!==s.fields[j].name||q.fields[j].kind!==s.fields[j].kind)fail('layout field mapping mismatch');
+ }
+}
+// Separate checked emitter: all handles are one-based, zero is null,
+// accesses are guarded against the current region extent, all rows fully
+// initialized before publication. No raw addresses cross allocation calls.
+function emitFunction(f,a,p){
+ const lines=[],line=s=>lines.push(s);let seq=0;
+ const temp=(k,s)=>{const v='t'+seq++;line(ct(k)+' '+v+' = '+s+';');return v;};
+ const field=(e,k)=>{const t=a.kinds.get(e);if(!t?.startsWith('r'))fail('invalid field base');const i=Number(t.slice(1)),j=p[i].fields.findIndex(f=>f.name===k);if(j<0)fail('unknown field');return [i,j];};
+ const cell=(i,j,v)=>p[i].layout==='aos'?'r'+i+'.rows['+v+'-1].f'+j:'r'+i+'.f'+j+'['+v+'-1]';
+ const guard=(i,v)=>line('if(!'+v+' || '+v+'>r'+i+'.len){*status=3;goto done;}');
+ const expr=e=>{
+   const k=a.kinds.get(e);if(!k)fail('expression missing type');
+   switch(e.op){
+    case 'num':return temp(k,'axs_bits(UINT64_C(0x'+e.bits+'))');
+    case 'bool':return temp(k,e.value?'1':'0');
+    case 'null':return temp(k,'0');
+    case 'var':return temp(k,'v'+e.id);
+    case 'object':{
+      const i=Number(k.slice(1)),s=p[i],v=new Map();
+      for(const f of e.fields)v.set(f.name,expr(f.value));
+      line('if(!grow'+i+'(&r'+i+')){*status=2;goto done;}');
+      const h=temp(k,'++r'+i+'.len');
+      for(let j=0;j<s.fields.length;j++)line(cell(i,j,h)+' = '+v.get(s.fields[j].name)+';');
+      return h;
+    }
+    case 'get':{const v=expr(e.object),[i,j]=field(e.object,e.field);guard(i,v);return temp(k,cell(i,j,v));}
+    case 'unary':return temp(k,e.operator+'('+expr(e.value)+')');
+    case 'binary':{
+      const l=expr(e.left),op=e.operator;
+      if(op==='&&'||op==='||'){const v=temp(k,l);line('if('+ (op==='&&'?v:'!'+v)+'){');const r=expr(e.right);line(v+' = '+r+';');line('}');return v;}
+      const r=expr(e.right);
+      if(op==='min'||op==='max')return temp(k,'axs_'+op+'('+l+','+r+')');
+      if(op==='**'){if(e.right.op!=='num'||e.right.bits!=='4000000000000000')fail('only square');return temp(k,l+' * '+l);}
+      return temp(k,l+' '+({'===':'==','!==':'!='}[op]||op)+' '+r);
+    }
+    case 'conditional':{const c=expr(e.cond),v=temp(k,'0');line('if('+c+'){');const y=expr(e.yes);line(v+' = '+y+';');line('}else{');const n=expr(e.no);line(v+' = '+n+';');line('}');return v;}
+    default:fail('unsupported codegen expression');
+   }
+ };
+ const restore=mark=>{if(mark!==null)for(const s of p)line('r'+s.id+'.len = m'+mark+'_'+s.id+';');};
+ const block=(xs,mark=null)=>{
+  for(const x of xs)switch(x.op){
+   case 'let':{const v=expr(x.value);line(ct(a.bindings.get(x.id).kind)+' v'+x.id+' = '+v+';');break;}
+   case 'assign':{const v=expr(x.value);line('v'+x.id+' = '+v+';');break;}
+   case 'set':case 'update_field':{const v=expr(x.object),[i,j]=field(x.object,x.field);guard(i,v);
+     const old=x.op==='update_field'?temp('num',cell(i,j,v)):null;
+     const rhs=expr(x.value);line(cell(i,j,v)+' = '+(old!==null?old+' '+x.operator+' '+rhs:rhs)+';');break;}
+   case 'if':{const c=expr(x.cond);line('if('+c+'){');block(x.yes,mark);line('}else{');block(x.no,mark);line('}');break;}
+   case 'block':line('{');block(x.body,mark);line('}');break;
+   case 'while':{line('for(;;){');const c=expr(x.cond);line('if(!'+c+')break;');const m=a.marks.has(x)?seq++:null;
+     if(m!==null)for(const s of p)line('size_t m'+m+'_'+s.id+' = r'+s.id+'.len;');
+     block(x.body,m);restore(m);line('}');break;}
+   case 'continue':restore(mark);line('continue;');break;
+   case 'break':restore(mark);line('break;');break;
+   case 'return':{const v=expr(x.value);line('result = '+v+';goto done;');break;}
+   default:fail('unsupported codegen statement');
+  }
+ };
+ const name=f.name;if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)||name.startsWith('axs_'))fail('invalid function name');
+ const ret=ct(f.ret),params=f.params.map(x=>ct(x.kind)+' v'+x.id);
+ line(ret+' axs_graph_checked_'+name+'(int *status'+(params.length?', '+params.join(', '):'')+'){');
+ line('*status=0; '+ret+' result=0;');
+ for(const s of p)line('Region'+s.id+' r'+s.id+'={0};');
+ block(f.body);line('*status=4;');line('done:');
+ for(const s of p){if(s.layout==='aos')line('free(r'+s.id+'.rows);');else for(let j=0;j<s.fields.length;j++)line('free(r'+s.id+'.f'+j+');');}
+ line('return result; }');
+ line(ret+' axs_graph_'+name+'('+ (params.join(', ')||'void') +'){int status=0; '+ret+' v=axs_graph_checked_'+name+'(&status'+(params.length?', '+f.params.map(x=>'v'+x.id).join(', '):'')+');if(status)abort();return v;}');
+ return lines.join('\n');
+}
+function declarations(p){
+ const l=[];
+ for(const s of p){const i=s.id;
+  if(s.layout==='aos')l.push('typedef struct {'+s.fields.map((f,j)=>ct(f.kind)+' f'+j+';').join('')+'} Row'+i+';');
+  l.push('typedef struct {size_t len,cap;'+(s.layout==='aos'?'Row'+i+' *rows;':s.fields.map((f,j)=>ct(f.kind)+' *f'+j+';').join(''))+'} Region'+i+';');
+  l.push('static int grow'+i+'(Region'+i+' *r){if(r->len<r->cap)return 1;if(r->cap>SIZE_MAX/2)return 0;size_t n=r->cap?r->cap*2:32;');
+  const cols=s.layout==='aos'?[['rows','Row'+i]]:s.fields.map((f,j)=>['f'+j,ct(f.kind)]);
+  for(const [name,t] of cols)l.push('if(n>SIZE_MAX/sizeof('+t+'))return 0;'+t+' *p_'+name+'=realloc(r->'+name+',n*sizeof('+t+'));if(!p_'+name+')return 0;r->'+name+'=p_'+name+';');
+  l.push('r->cap=n;return 1;}');
+ }
+ return l.join('\n');
+}
+export function compileGraphHIR(hir,{layout='auto',plan}={}){
+ if(hir.version!==1||hir.inline_functions?.length||!Array.isArray(hir.functions)||!hir.functions.length)fail('unsupported HIR module or reference-valued call');
+ if(hir.value_abi?.length)fail('value ABI is not supported by graph backend');
+ const functions=[],chunks=[];
+ for(const f of hir.functions){
+  const a=infer(f),p=plan?plan.find(x=>x.name===f.name)?.schemas:planFor(a,layout);
+  verifyPlan(a,p);
+  functions.push({name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size});
+  // Different functions may use different schemas; scope generated helpers
+  // via deterministic function prefix, not user-controlled identifiers.
+  const prefix='g'+functions.length+'_';
+  const text=declarations(p)+'\n'+emitFunction(f,a,p);
+  chunks.push(text.replace(/\b(Region\d+|Row\d+|grow\d+)\b/g,prefix+'$1'));
+ }
+ if(new Set(functions.map(f=>f.name)).size!==functions.length||!functions.some(f=>f.exported))fail('invalid exports');
+ const pre='#include <stdint.h>\n#include <stddef.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\nstatic double axs_bits(uint64_t u){double d;memcpy(&d,&u,8);return d;}\nstatic double axs_min(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)||signbit(b)?-0.0:0.0;return a<b?a:b;}\nstatic double axs_max(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)&&signbit(b)?-0.0:0.0;return a>b?a:b;}\n';
+ return {version:1,backend:'region-graph-c',hir,functions,c:pre+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; no calls or external references; checked handles; function/iteration region lifetime; not end-to-end formally verified'};
+}
+export function compileRegionGraph(file,{entries,...opts}={}){return compileGraphHIR(extractHIR(file,{entries}),opts);}
+export function linkRegionGraph(result,out,{entry,opt='3'}={}){
+ if(!/^[0-3]$/.test(String(opt)))fail('invalid optimization level');
+ const f=result.functions.find(f=>f.exported&&(!entry||f.name===entry));if(!f)fail('unknown entry');
+ out=path.resolve(out);fs.mkdirSync(path.dirname(out),{recursive:true});
+ const args=f.params.map((k,i)=>k==='bool'?'(strtod(argv['+(i+1)+'],0)!=0)':'strtod(argv['+(i+1)+'],0)');
+ const wrapper='\n#include <stdio.h>\nint main(int argc,char **argv){if(argc!='+(args.length+1)+')return 2;int status=0;double v=axs_graph_checked_'+f.name+'(&status'+(args.length?', '+args.join(', '):'')+');if(status){fprintf(stderr,"AXS graph error %d\\n",status);return 3;}printf("%.17g\\n",v);return 0;}\n';
+ fs.writeFileSync(out+'.c',result.c+wrapper);fs.writeFileSync(out+'.graph.json',JSON.stringify({functions:result.functions,proofBoundary:result.proofBoundary},null,2));
+ const r=spawnSync(process.env.CLANG||'clang',['-O'+opt,'-fno-fast-math','-ffp-contract=off',out+'.c','-o',out],{encoding:'utf8',timeout:120000});if(r.error||r.status!==0)fail(r.error?.message||r.stderr);
+ return out;
+}
