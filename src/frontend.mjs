@@ -101,7 +101,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         if(!ts.isIdentifier(m.name)||!m.body||m.typeParameters||m.asteriskToken||!allowedMods(m,visibility.slice(0,3))||!m.parameters.every(p=>parameter(p)&&!p.modifiers?.length)||names.has(m.name.text)||['constructor','__proto__','prototype'].includes(m.name.text))fail(m,'unsupported closed class method');
         names.add(m.name.text);
         const ms=resolve(m.name),row={n:m,c,source,name:c.name+'_method_'+next++,receiver:next++};if(!ms||methods.has(ms))fail(m,'duplicate method');
-        methods.set(ms,row);c.methods.push(row);
+        methods.set(ms,row);methods.set(m,row);c.methods.push(row);
       }else fail(m,'unsupported native class member');
     }
     if(c.ctor)for(const p of c.ctor.parameters)if(p.modifiers?.length)addField(p,p.name.text,{op:'var',id:id(p.name)});
@@ -122,6 +122,8 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     }
     return null;
   }
+  const methodOf=n=>{const sym=resolve(n);return methods.get(sym)||methods.get(sym?.valueDeclaration)||sym?.declarations?.map(d=>methods.get(d)).find(Boolean);};
+  const callMethod=n=>methods.get(checker.getResolvedSignature(n)?.declaration)||methodOf(n.expression.name);
   let activeClass=null;
   for(const [moduleId,source] of modules.entries()){
    sf=source;
@@ -352,7 +354,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       return {op:'object',fields};
     }
     if(ts.isPropertyAccessExpression(n)&&!n.questionDotToken){
-      if(nativeClasses&&methods.has(resolve(n.name)))fail(n,'native method value cannot escape');
+      if(nativeClasses&&methodOf(n.name))fail(n,'native method value cannot escape');
       const map=ts.isIdentifier(n.expression)?maps.get(resolve(n.expression)):null;
       if(map){if(n.name.text!=='size')fail(n,'unsupported Map property');return map.dynamic?{op:'map_size',id:map.head}:variable(map.size);}
       const array=ts.isIdentifier(n.expression)?recordArrays.get(resolve(n.expression)):null;
@@ -391,7 +393,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       if(!['+','-','*','/','%','<','>','<=','>=','===','!==','&&','||','**'].includes(op)&&!(graphNumeric&&['&','|','^','<<','>>','>>>'].includes(op)))fail(n,'unsupported expression operator '+op);
       return {op:'binary',operator:op,left:expr(n.left),right:expr(n.right)};
     }
-    if(nativeClasses&&ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&methods.has(resolve(n.expression.name))){const m=methods.get(resolve(n.expression.name));const sig=checker.getSignatureFromDeclaration(m.n);if(checker.getReturnTypeOfSignature(sig).flags&ts.TypeFlags.Void&&!ts.isExpressionStatement(n.parent))fail(n,'void method cannot be used as a value');if(classOrigin(n.expression.expression)!==m.c||n.questionDotToken||n.expression.questionDotToken||n.typeArguments||n.arguments.length!==m.n.parameters.length||n.arguments.some(ts.isSpreadElement))fail(n,'method requires exact closed class receiver and ordinary call');return {op:'call',function:m.name,args:[expr(n.expression.expression),...n.arguments.map(expr)]};}
+    if(nativeClasses&&ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&callMethod(n)){const m=callMethod(n);const sig=checker.getSignatureFromDeclaration(m.n);if(checker.getReturnTypeOfSignature(sig).flags&ts.TypeFlags.Void&&!ts.isExpressionStatement(n.parent))fail(n,'void method cannot be used as a value');if(classOrigin(n.expression.expression)!==m.c||n.questionDotToken||n.expression.questionDotToken||n.typeArguments||n.arguments.length!==m.n.parameters.length||n.arguments.some(ts.isSpreadElement))fail(n,'method requires exact closed class receiver and ordinary call');return {op:'call',function:m.name,args:[expr(n.expression.expression),...n.arguments.map(expr)]};}
     if(ts.isCallExpression(n)){const m=mapCall(n);if(m?.dynamic&&['has','delete'].includes(n.expression.name.text))return {op:n.expression.name.text==='has'?'map_has':'map_remove',id:m.head,key:mapKey(n.arguments[0],m)};}
     if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)&&n.expression.expression.text==='Math'&&['min','max'].includes(n.expression.name.text)&&n.arguments.length===2&&!n.questionDotToken&&!n.expression.questionDotToken&&!n.typeArguments){
       const sym=checker.getSymbolAtLocation(n.expression.expression);
@@ -471,7 +473,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     if((ts.isPrefixUnaryExpression(n)||ts.isPostfixUnaryExpression(n))&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(n.operator)&&ts.isIdentifier(n.operand)){
       return node(n,{op:'assign',id:id(n.operand),value:{op:'binary',operator:n.operator===ts.SyntaxKind.PlusPlusToken?'+':'-',left:expr(n.operand),right:num(1)}});
     }
-    if(ts.isCallExpression(n)){if(nativeClasses&&ts.isPropertyAccessExpression(n.expression)&&methods.has(resolve(n.expression.name)))return node(n,{op:'let',id:next++,mutable:false,value:expr(n)});return node(n,{op:'eval',value:expr(n)});}
+    if(ts.isCallExpression(n)){if(nativeClasses&&ts.isPropertyAccessExpression(n.expression)&&callMethod(n))return node(n,{op:'let',id:next++,mutable:false,value:expr(n)});return node(n,{op:'eval',value:expr(n)});}
     fail(n,'unsupported statement expression');
   }
   // Lower scalar early returns to an ordinary verified loop exit and
