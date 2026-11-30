@@ -431,3 +431,12 @@ theorem overwrite_excludes_survivor (cap newest age : Nat)
   have bad := slot_injective cap (advance cap newest) (age + 1) 0 (advance_bound cap newest hn) ha (by omega) eq
   omega
 end BoundedAge
+
+
+namespace BoundedAge
+theorem pinned_prefix_disjoint (cap newest age : Nat)
+    (hn : newest < cap) (ha : age < cap) :
+    0 < 1 + slot cap newest age ∧ 1 + slot cap newest age < cap + 1 := by
+  have hb := slot_bound cap newest age hn ha
+  omega
+end BoundedAge
