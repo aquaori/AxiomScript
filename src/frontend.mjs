@@ -344,6 +344,57 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     }
     check(n.body);return {symbol:candidate,decl,length:next++};
   }
+  // Snapshot aggregates may be materialized for a statically resolved
+  // helper only if its parameter has no identity/mutation/escape use.
+  // Each materialization is local; no host object is reconstructed as a
+  // live reference. The independently checked HIR still validates fields.
+  function snapshotArg(e,target,i){
+    if(!ts.isIdentifier(e))return null;
+    const sym=resolve(e),tuple=tupleBindings.get(sym),record=recordBindings.get(sym);
+    if(!tuple&&!record)return null;
+    const row=rows.find(r=>r.functionName===target),p=row?.n.parameters[i];
+    if(!p||!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken)fail(e,'snapshot helper requires a fixed plain parameter');
+    const ps=resolve(p.name);
+    const writeTarget=x=>{const par=x.parent;return ts.isBinaryExpression(par)&&par.left===x&&par.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&par.operatorToken.kind<=ts.SyntaxKind.LastAssignment||ts.isDeleteExpression(par)||ts.isPrefixUnaryExpression(par)&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(par.operator)||ts.isPostfixUnaryExpression(par);};
+    function check(x){
+      if(ts.isIdentifier(x)&&resolve(x)===ps){
+        const par=x.parent;
+        if(tuple&&ts.isElementAccessExpression(par)&&par.expression===x&&!par.questionDotToken&&fixedIndex(par.argumentExpression)&&Number(par.argumentExpression.text)<tuple.length&&!writeTarget(par))return;
+        if(ts.isPropertyAccessExpression(par)&&par.expression===x&&!par.questionDotToken&&!writeTarget(par)&&(tuple?par.name.text==='length':record.has(par.name.text)))return;
+        if(tuple&&ts.isVariableDeclaration(par)&&par.initializer===x&&ts.isArrayBindingPattern(par.name)&&par.name.elements.length<=tuple.length&&par.name.elements.every(a=>ts.isOmittedExpression(a)||ts.isIdentifier(a.name)&&!a.initializer&&!a.dotDotDotToken))return;
+        fail(x,'snapshot helper parameter identity, mutation or escape is unsupported');
+      }
+      if(ts.isFunctionLike(x))fail(x,'snapshot helper nested function not supported');
+      ts.forEachChild(x,check);
+    }
+    check(row.n.body);
+    return tuple?{op:'array',items:tuple.map(f=>variable(f.id))}:{op:'object',fields:[...record].map(([name,f])=>({name,value:variable(f.id)}))};
+  }
+  // A map followed by a Math.min/max spread over an immutable literal
+  // array is a fixed, statically enumerable read. Prove all array uses,
+  // reject arbitrary callbacks/aliases and preserve element order.
+  function mappedSpread(n){
+    if(!ts.isSpreadElement(n)||!ts.isCallExpression(n.expression))return null;
+    const call=n.expression,prop=call.expression;
+    if(!ts.isPropertyAccessExpression(prop)||prop.name.text!=='map'||!ts.isIdentifier(prop.expression)||call.arguments.length!==1||call.questionDotToken||prop.questionDotToken||call.typeArguments)return null;
+    const sym=resolve(prop.expression),d=sym?.valueDeclaration;
+    if(!d||!ts.isVariableDeclaration(d)||!(d.parent.flags&ts.NodeFlags.Const)||!d.initializer||!ts.isArrayLiteralExpression(d.initializer)||!d.initializer.elements.length||d.initializer.elements.length>32||d.initializer.elements.some(x=>ts.isOmittedExpression(x)||ts.isSpreadElement(x)))return null;
+    const callback=call.arguments[0];
+    if(!ts.isArrowFunction(callback)||callback.parameters.length!==1||!ts.isIdentifier(callback.parameters[0].name)||callback.parameters[0].initializer||callback.parameters[0].dotDotDotToken||callback.modifiers?.length||callback.typeParameters||!ts.isPropertyAccessExpression(callback.body)||callback.body.questionDotToken||!ts.isIdentifier(callback.body.expression)||resolve(callback.body.expression)!==resolve(callback.parameters[0].name)||!(checker.getTypeAtLocation(callback.body).flags&ts.TypeFlags.NumberLike))return null;
+    let owner=d;while(owner&&!ts.isFunctionLike(owner))owner=owner.parent;
+    if(!owner)return null;
+    function check(x){
+      if(ts.isIdentifier(x)&&resolve(x)===sym){
+        if(x===d.name)return;
+        const a=x.parent,c=a.parent,spread=c.parent,outer=spread.parent;
+        if(ts.isPropertyAccessExpression(a)&&a.expression===x&&a.name.text==='map'&&!a.questionDotToken&&ts.isCallExpression(c)&&c.expression===a&&!c.questionDotToken&&ts.isSpreadElement(spread)&&spread.expression===c&&ts.isCallExpression(outer)&&outer.arguments.includes(spread)&&ts.isPropertyAccessExpression(outer.expression)&&ts.isIdentifier(outer.expression.expression)&&outer.expression.expression.text==='Math'&&builtin(outer.expression.expression)&&['min','max'].includes(outer.expression.name.text))return;
+        fail(x,'mapped spread array must remain immutable and unaliased');
+      }
+      ts.forEachChild(x,check);
+    }
+    check(owner.body);
+    return d.initializer.elements.map((_,i)=>({op:'get',object:{op:'get_index',object:variable(id(prop.expression)),index:i},field:name(callback.body.name)}));
+  }
   // Lambda lifting for nonescaping local const arrows. Explicit arguments
   // are evaluated first, then scalar captures are read at the call site,
   // preserving capture-by-binding semantics for synchronous direct calls.
@@ -838,7 +889,12 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       if(!builtin(n.expression.expression)||n.arguments.some(ts.isSpreadElement))fail(n,'Math must resolve to the standard library with scalar argument');
       return {op:'unary',operator:n.expression.name.text,value:expr(n.arguments[0])};
     }
-    if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)&&n.expression.expression.text==='Math'&&(['min','max'].includes(n.expression.name.text)||graphNumeric&&n.expression.name.text==='hypot')&&n.arguments.length===2&&!n.questionDotToken&&!n.expression.questionDotToken&&!n.typeArguments){
+    if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)&&n.expression.expression.text==='Math'&&['min','max'].includes(n.expression.name.text)&&n.arguments.length>0&&!n.questionDotToken&&!n.expression.questionDotToken&&!n.typeArguments){
+      if(!builtin(n.expression.expression))fail(n,'Math must resolve to the standard library');
+      const args=n.arguments.flatMap(a=>{if(!ts.isSpreadElement(a))return [expr(a)];const items=mappedSpread(a);if(!items)fail(a,'Math spread requires a proven fixed numeric map');return items;});
+      return args.reduce((l,r)=>arith(n.expression.name.text,l,r));
+    }
+    if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)&&n.expression.expression.text==='Math'&&graphNumeric&&n.expression.name.text==='hypot'&&n.arguments.length===2&&!n.questionDotToken&&!n.expression.questionDotToken&&!n.typeArguments){
       const sym=checker.getSymbolAtLocation(n.expression.expression);
       if(!sym?.declarations?.every(d=>program.isSourceFileDefaultLibrary(d.getSourceFile())))fail(n,'Math must resolve to the standard library');
       return {op:'binary',operator:n.expression.name.text,left:expr(n.arguments[0]),right:expr(n.arguments[1])};
@@ -852,7 +908,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       const f=funcs.get(resolve(n.expression));
       if(!f)fail(n,'only statically resolved local scalar function calls are supported');
       if(valueFns.has(f))fail(n,'value ABI exports are host entry points, not internal callees');
-      return {op:'call',function:f,args:n.arguments.map(expr)};
+      return {op:'call',function:f,args:n.arguments.map((a,i)=>snapshotArg(a,f,i)??expr(a))};
     }
     fail(n,'unsupported expression '+ts.SyntaxKind[n.kind]);
   }
@@ -887,6 +943,12 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         if(tuple){
           if(d.name.elements.length>tuple.length||d.name.elements.some(e=>!ts.isOmittedExpression(e)&&(!ts.isIdentifier(e.name)||e.dotDotDotToken||e.initializer)))fail(d,'tuple destructuring requires fixed scalar elements');
           return d.name.elements.flatMap((e,i)=>ts.isOmittedExpression(e)?[]:[node(e,{op:'let',id:id(e.name),mutable:!!(n.flags&ts.NodeFlags.Let),value:variable(tuple[i].id)})]);
+        }
+        const shape=tupleLayout(checker.getTypeAtLocation(d.initializer));
+        if(shape){
+          if(d.name.elements.length>shape.length||d.name.elements.some(e=>!ts.isOmittedExpression(e)&&(!ts.isIdentifier(e.name)||e.dotDotDotToken||e.initializer)))fail(d,'fixed tuple destructuring requires scalar elements');
+          const tmp=next++;
+          return [node(d,{op:'let',id:tmp,mutable:false,value:expr(d.initializer)}),...d.name.elements.flatMap((e,i)=>ts.isOmittedExpression(e)?[]:[node(e,{op:'let',id:id(e.name),mutable:!!(n.flags&ts.NodeFlags.Let),value:{op:'get_index',object:variable(tmp),index:i}})])];
         }
       }
       if(!ts.isIdentifier(d.name))fail(d,'local identifier required');
@@ -990,7 +1052,9 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     const spec=aggregateOutput;
     if(spec.kind==='numeric_array'){if(!ts.isIdentifier(value)||resolve(value)!==spec.vector.symbol)fail(n,'dynamic result vector identity');return [node(n,{op:'return',value:variable(spec.vector.length)})];}
     while(ts.isParenthesizedExpression(value)||ts.isAsExpression(value)||ts.isSatisfiesExpression(value))value=value.expression;
-    if(value.kind===ts.SyntaxKind.NullKeyword&&spec.nullable)return [node(n,{op:'return',value:{op:'bool',value:false}})];
+    const status=v=>spec.aliases?.length?num(v):{op:'bool',value:v!==0};
+    if(value.kind===ts.SyntaxKind.NullKeyword&&spec.nullable)return [node(n,{op:'return',value:status(0)})];
+    if(ts.isIdentifier(value)&&spec.aliasSymbols?.has(resolve(value)))return [node(n,{op:'return',value:status(2+spec.aliasSymbols.get(resolve(value)))})];
     if(ts.isConditionalExpression(value))return [node(n,{op:'if',cond:expr(value.condition),yes:aggregateReturn(n,value.whenTrue),no:aggregateReturn(n,value.whenFalse)})];
     let items=[];
     if(spec.kind==='tuple'&&ts.isArrayLiteralExpression(value)){
@@ -1018,7 +1082,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     if(items.length!==spec.fields.length||items.some((x,i)=>x.kind!==spec.fields[i].kind||spec.kind==='record'&&x.name!==spec.fields[i].name))fail(value,'aggregate return layout/order differs from declared boundary');
     // Evaluate every field once, in original source order, before storing.
     const temps=items.map(x=>({id:next++,value:x.value,kind:x.kind}));
-    return [...temps.map(x=>node(n,{op:'let',id:x.id,mutable:false,value:x.value})),...temps.map((x,i)=>node(n,{op:'set_index',object:variable(spec.id),index:i,value:x.kind==='bool'?{op:'conditional',cond:variable(x.id),yes:num(1),no:num(0)}:variable(x.id)})),node(n,{op:'return',value:{op:'bool',value:true}})];
+    return [...temps.map(x=>node(n,{op:'let',id:x.id,mutable:false,value:x.value})),...temps.map((x,i)=>node(n,{op:'set_index',object:variable(spec.id),index:i,value:x.kind==='bool'?{op:'conditional',cond:variable(x.id),yes:num(1),no:num(0)}:variable(x.id)})),node(n,{op:'return',value:status(1)})];
   }
   function stmts(n,loop=null){
     if(ts.isBlock(n))return n.statements.flatMap(x=>stmts(x,loop));
@@ -1110,14 +1174,33 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     });
     if(output){
       if(output.kind==='numeric_array'&&params.some(p=>p.kind==='buffer'))fail(n,'dynamic result retry requires scalar or flat snapshot inputs only');
-      aggregateOutput={...output,id:next++,...(output.kind==='numeric_array'?{vector:resultVector(n)}:{})};params.push({id:aggregateOutput.id,kind:'buffer'});
+      const aliasSymbols=new Map();
+      if(output.kind!=='numeric_array'){
+        function aliases(x){
+          if(ts.isReturnStatement(x)&&x.expression)inspect(x.expression);
+          else ts.forEachChild(x,aliases);
+        }
+        function inspect(x){
+          while(ts.isParenthesizedExpression(x)||ts.isAsExpression(x)||ts.isSatisfiesExpression(x))x=x.expression;
+          if(ts.isConditionalExpression(x)){inspect(x.whenTrue);inspect(x.whenFalse);return;}
+          if(!ts.isIdentifier(x))return;
+          const sym=resolve(x),i=n.parameters.findIndex(p=>ts.isIdentifier(p.name)&&resolve(p.name)===sym),l=logical[i];
+          if(l&&(l.kind==='record'||l.kind==='tuple')){
+            if(l.kind!==output.kind||JSON.stringify(l.fields)!==JSON.stringify(output.fields))fail(x,'aliased aggregate return requires matching snapshot layout');
+            aliasSymbols.set(sym,i);
+          }
+        }
+        if(ts.isBlock(n.body))aliases(n.body);else inspect(n.body);
+        if(aliasSymbols.size){output.aliases=[...aliasSymbols.values()];ret='num';}
+      }
+      aggregateOutput={...output,id:next++,aliasSymbols,...(output.kind==='numeric_array'?{vector:resultVector(n)}:{})};params.push({id:aggregateOutput.id,kind:'buffer'});
     }
     if(valueABI)valueAbi.push({name:functionName,params:logical,ret,...(output?{output}:{})});
     if(!ret)fail(n,'exported functions require number or boolean return');
     if(output?.kind==='numeric_array'){
       functions.push({name:functionName,exported,params,ret,body:body(n)});aggregateOutput=null;
     }else if(output){
-      const guard=node(n,{op:'if',cond:arith('!==',{op:'get',object:variable(aggregateOutput.id),field:'length'},num(output.fields.length)),yes:[node(n,{op:'return',value:{op:'bool',value:false}})],no:[]});
+      const guard=node(n,{op:'if',cond:arith('!==',{op:'get',object:variable(aggregateOutput.id),field:'length'},num(output.fields.length)),yes:[node(n,{op:'return',value:output.aliases?.length?num(0):{op:'bool',value:false}})],no:[]});
       functions.push({name:functionName,exported,params,ret,body:[guard,...body(n)]});aggregateOutput=null;
     }else if(loopReturn(n.body)&&(ret==='num'||ret==='bool')){
       early={flag:next++,result:next++};

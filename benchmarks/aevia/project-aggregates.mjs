@@ -19,6 +19,7 @@ const fixtures=[
  {file:'matrix.ts',name:'invertMatrix',cases:()=>matrices.map(x=>[x])},
  {file:'matrix.ts',name:'isIdentityMatrix',cases:()=>matrices.map(x=>[x])},
  {file:'matrix.ts',name:'matrixScale',cases:()=>matrices.map(x=>[x])},
+ {file:'matrix.ts',name:'transformBounds',cases:()=>matrices.map(x=>[x,box()]),alias:true},
  {file:'eraseGeometry.ts',name:'quantizeInterval',cases:()=>[...edges.flatMap(x=>[[x,x],[x,0],[0,x]]),...Array.from({length:2048},()=>[rand()*2-0.5,rand()*2-0.5])]},
  {file:'dirtyRegionSet.ts',name:'merge',private:true,cases:()=>Array.from({length:2048},()=>[box(),box()])},
  {file:'spatialGridIndex.ts',name:'cellsForBounds',private:true,cases:()=>[[{minX:0,minY:0,maxX:1,maxY:1,width:1,height:1}],...Array.from({length:1024},()=>{const x=rand(),y=rand(),w=rand()*.2,h=rand()*.2;return [{minX:x,minY:y,maxX:x+w,maxY:y+h,width:w,height:h}];}),...edges.map(x=>[{minX:x,minY:x,maxX:x,maxY:x,width:0,height:0}])]}
@@ -39,7 +40,7 @@ for(const fixture of fixtures){
   const c=compileIR(file,{...opts,entries:[fixture.name],valueEntries:[fixture.name]});row.compiled=true;
   const binary=linkAddon(c,path.join(out,fixture.name+'.node'),{opt:'3'});row.linked=true;
   const ax=(await import(pathToFileURL(binary+'.mjs').href))[fixture.name];
-  const expected=cases.map(a=>js(...a));for(let i=0;i<cases.length;i++){assert.deepEqual(ax(...cases[i]),expected[i],'case '+i);row.correct++;}
+  const expected=cases.map(a=>js(...a));for(let i=0;i<cases.length;i++){const got=ax(...cases[i]);assert.deepEqual(got,expected[i],'case '+i);if(fixture.alias)assert.equal(got===cases[i][1],expected[i]===cases[i][1],'alias '+i);row.correct++;}
   row.validated=true;
   // Include all facade marshaling and result materialization costs.
   const run=fn=>{let checksum=0;for(const a of cases){const v=fn(...a);checksum+=v===null?0:typeof v==='object'?Object.values(v).reduce((n,x)=>n+Number(x),0):Number(v);}return checksum;};
@@ -51,5 +52,5 @@ for(const fixture of fixtures){
  rows.push(row);console.log('SCENE_AGGREGATE '+JSON.stringify({...row,timing:row.timing&&{ratio:row.timing.ratio}}));
 }
 assert.equal(git(['status','--porcelain','--untracked-files=no']),'');
-const summary={source:manifest.commit,total:rows.length,compiled:rows.filter(x=>x.compiled).length,linked:rows.filter(x=>x.linked).length,validated:rows.filter(x=>x.validated).length,cases:rows.reduce((n,x)=>n+x.cases,0),correct:rows.reduce((n,x)=>n+x.correct,0),scope:'unchanged source, eight original functions; facade cost included; not whole-engine restoration'};
+const summary={source:manifest.commit,total:rows.length,compiled:rows.filter(x=>x.compiled).length,linked:rows.filter(x=>x.linked).length,validated:rows.filter(x=>x.validated).length,cases:rows.reduce((n,x)=>n+x.cases,0),correct:rows.reduce((n,x)=>n+x.correct,0),scope:'unchanged source, nine original functions; facade cost included; not whole-engine restoration'};
 fs.writeFileSync(path.join(out,'report.json'),JSON.stringify({summary,rows},null,2));console.log('SCENE_AGGREGATE_SUMMARY '+JSON.stringify(summary));
