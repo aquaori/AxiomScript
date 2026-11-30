@@ -7,7 +7,7 @@ permissions:
 jobs:
   generalization:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,6 +32,8 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/g3-comparators" --no-audit --no-fund scriptc@0.4.17
           rm "$RUNNER_TEMP/g3-comparators/node_modules/.bin/node"
           echo "$RUNNER_TEMP/g3-comparators/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Prospective G3-E/F corpus and memory stress
+        run: node benchmarks/generalization/holdout.mjs
       - name: G3 independent process performance
         run: node benchmarks/generalization/perf.mjs
       - uses: actions/upload-artifact@v4
@@ -41,3 +43,5 @@ jobs:
           path: |
             build/generalization/report.json
             build/generalization/perf/report.json
+            build/generalization/holdout/report.json
+            build/generalization/holdout/generated/

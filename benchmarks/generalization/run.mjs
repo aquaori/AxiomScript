@@ -13,6 +13,7 @@ function check(file){const p=ts.createProgram([file],{strict:true,noEmit:true,ta
 const transpile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
 const importJS=s=>import('data:text/javascript;base64,'+Buffer.from(transpile(s)).toString('base64'));
 function same(a,b){return Object.is(a,b)||typeof a==='boolean'&&Number(a)===b;}
+function parseScalar(s){if(/^[+-]?nan$/i.test(s))return NaN;if(/^[+]?inf(inity)?$/i.test(s))return Infinity;if(/^-inf(inity)?$/i.test(s))return -Infinity;if(!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(s))throw Error('invalid scalar output: '+s);return Number(s);}
 function attempt(file,entry,backend,oracle,inputs){
  const row={backend,status:'compile-failed'};let phase='compile';
  try{
@@ -23,7 +24,7 @@ function attempt(file,entry,backend,oracle,inputs){
   phase='link';const out=path.join(dir,'bin',path.basename(file,'.ts')+'-'+(entry||'run')+'-'+backend);fs.mkdirSync(path.dirname(out),{recursive:true});
   const bin=backend==='cir'?linkIR(r,out,{entry,opt:'3'}):linkRegionGraph(r,out,{entry,opt:'3'});
   phase='differential';let matched=0;
-  for(const args of inputs){const expected=oracle(...args),output=cmd(bin,args),actual=output==='inf'?Infinity:output==='-inf'?-Infinity:Number(output);if(!same(expected,actual))throw Error('oracle mismatch '+JSON.stringify(args)+' expected '+String(expected)+' got '+String(actual));matched++;}
+  for(const args of inputs){const expected=oracle(...args),output=cmd(bin,args),actual=parseScalar(output);if(!same(expected,actual))throw Error('oracle mismatch '+JSON.stringify(args)+' expected '+String(expected)+' got '+String(actual));matched++;}
   row.status='validated';row.checks=matched;
  }catch(e){row.status=phase+'-failed';row.reason=msg(e);}
  return row;
@@ -54,7 +55,9 @@ for(const s of manifest.sources){
   let mod=null;
   if(s.entries.some(e=>numericInputs[e])){try{mod=await importJS(data.toString('utf8'));}catch(e){row.oracleSetup=msg(e);}}
   for(const e of s.entries)row.attempts.push({entry:e,results:['cir','graph'].map(b=>attempt(file,e,b,mod?.[e],numericInputs[e]))});
- }catch(e){row.setupFailure=msg(e);}
+  }catch(e){row.setupFailure=msg(e);}
+ // Setup failures are still planned module/entry attempts, not missing denominator.
+ for(const entry of ['whole-module',...s.entries])if(!row.attempts.some(a=>a.entry===entry))row.attempts.push({entry,results:['cir','graph'].map(backend=>({backend,status:'setup-failed',reason:row.setupFailure||'entry not attempted'}))});
  console.log('G3_SOURCE '+JSON.stringify({id:row.id,group:row.group,sourceVerified:row.sourceVerified||false,diagnostics:row.diagnostics?.map(d=>d.code),setupFailure:row.setupFailure,attempts:row.attempts}));
 }
 let seed=manifest.seed>>>0;function rnd(n){seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)%n;}
