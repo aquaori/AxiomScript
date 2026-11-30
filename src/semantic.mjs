@@ -3,6 +3,7 @@
 // alias elimination or code motion. Existing CIR/Graph verifiers remain mandatory.
 import {createHash} from 'node:crypto';
 import {extractHIR} from './frontend.mjs';
+import {summarizeHeapEffects} from './heap-effects.mjs';
 const fail=(at,why)=>{throw Error('semantic '+at+': '+why);};
 const id=x=>Number.isSafeInteger(x)&&x>=0&&x<=0xffffffff;
 const name=x=>typeof x==='string'&&x.length>0&&x.length<=4096;
@@ -135,7 +136,8 @@ export function analyzeSemanticHIR(hir){
  for(const r of results)for(const [loc,e] of r.nodeEffects){
   if(e.mayFail||[...e.calls].some(n=>byName.get(n).transitive.mayFail))r.edges.push({from:loc,to:'failure',kind:'may-fail'});
  }
- return {version:1,hirDigest:hash(hir),scope:'structured HIR v1; lexical categories and statement CFG; conservative may-effects, not an HTE transition proof or type/definite-init verifier',fixedPointRounds:rounds,
+ const report={version:1,hirDigest:hash(hir),scope:'structured HIR v1; lexical categories and statement CFG; conservative may-effects, not an HTE transition proof or type/definite-init verifier',fixedPointRounds:rounds,
   functions:results.map(({f,direct,transitive,nodes,edges,callSites})=>({name:f.name,exported:f.exported,inline:f.inline,params:f.params,ret:f.ret,direct:serial(direct),effects:serial(transitive),callSites,cfg:{nodes:[{id:'entry',op:'entry'},{id:'return',op:'exit'},{id:'fallthrough',op:'exit'},{id:'failure',op:'exit'},...nodes],edges}}))};
+ report.heapEffects=summarizeHeapEffects(hir,report);return report;
 }
 export function analyzeSemanticFile(file,opts={}){return analyzeSemanticHIR(extractHIR(file,opts));}
