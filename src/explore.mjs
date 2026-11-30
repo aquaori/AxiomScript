@@ -51,10 +51,10 @@ export async function requestJSON(context,system,env=process.env){
   return envelope.proposal??JSON.parse(envelope.choices[0].message.content);
 }
 export const requestCandidate=(context,env=process.env)=>requestJSON(context,"Suggest only a JSON object with version:1 and functions:[{name,scalar:[integer object IDs],heap:[integer object IDs],regions:[[integer object IDs]]}]. For each proposed function partition all nonempty object sites exactly once. Never group overlapping lifetimes. Omit functions to retain baseline. No code, commands or markdown. Objective: fewer heap sites, then fewer logical frame bytes.",env);
-export async function explore(file,{target='native',budget=256,frameBudget=65536,cache,agent=false,provider=requestCandidate,attempts=3,lock,replay=false}={}){
+export async function explore(file,{target='native',budget=256,frameBudget=65536,cache,agent=false,provider=requestCandidate,attempts=3,lock,replay=false,entries,valueEntries}={}){
   const opts={target,budget,frameBudget,cache};
   if(replay&&(!lock||agent))throw Error('replay requires lock and offline mode');
-  const base=compileIR(file,{...opts,memory:'auto'});
+  const base=compileIR(file,{...opts,entries,valueEntries,memory:'auto'});
   const identity={version:1,target,budget,frameBudget,hir:jsonHash(base.hir),cir:jsonHash(base.cir),compiler:digest(fs.readFileSync(compiler())),harness:digest(fs.readFileSync(new URL(import.meta.url)))};
   const trace=[];
   const snapshot=structuredClone(base.hir);
