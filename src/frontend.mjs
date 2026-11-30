@@ -15,7 +15,9 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   // executable source. All selected JS bodies remain subject to checkJs.
   const cache=ts.createModuleResolutionCache(process.cwd(),host.getCanonicalFileName,options);
   host.resolveModuleNames=(names,containingFile)=>names.map(spec=>{
-    if(/^\.\.?\//.test(spec)&&/\.(?:js|mjs|cjs)$/.test(spec)){
+    // Declaration modules must retain TypeScript's declaration-to-declaration
+    // resolution. Their .js specifiers describe types, not executable imports.
+    if(!/\.d\.(?:ts|mts|cts)$/.test(containingFile)&&/^\.\.?\//.test(spec)&&/\.(?:js|mjs|cjs)$/.test(spec)){
       const actual=path.resolve(path.dirname(containingFile),spec);
       if(host.fileExists(actual))return {resolvedFileName:actual,extension:actual.endsWith('.mjs')?ts.Extension.Mjs:actual.endsWith('.cjs')?ts.Extension.Cjs:ts.Extension.Js,isExternalLibraryImport:false};
     }
