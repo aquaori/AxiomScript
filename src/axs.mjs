@@ -5,6 +5,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import {extractHIR} from './frontend.mjs';
 import {writeMetadata} from './metadata.mjs';
+import {linkNative} from './pgo.mjs';
 export const compiler=()=>process.env.AXS_COMPILER||fileURLToPath(new URL('../target/release/axs-compile'+(process.platform==='win32'?'.exe':''),import.meta.url));
 export function invoke(args,input){
   const r=spawnSync(compiler(),args,{input,encoding:'utf8',maxBuffer:64*1024*1024,timeout:120000});
@@ -42,8 +43,9 @@ export function nativeDispatch(exports,entry,checked=false){
   });
   return '#include <stdio.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n'+prototypes.join('\n')+'\nint main(int argc,char **argv){if(argc<'+(entry?1:2)+')return 2;\n'+cases.join('\n')+'\nreturn 2;}\n';
 }
-export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false}={}){
+export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false,pgoTrain}={}){
   if(!/^[0-3]$/.test(String(opt)))throw Error('invalid optimization level');
+  if(pgoTrain&&target!=='native')throw Error('PGO currently requires native standalone');
   if(target==='native'&&!['x64','arm64'].includes(process.arch))throw Error('native backend requires a 64-bit host');
   out=path.resolve(out);fs.mkdirSync(path.dirname(out),{recursive:true});
   fs.writeFileSync(out+'.plan.json',JSON.stringify(result.memory_plan,null,2));
@@ -56,24 +58,27 @@ export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false}
     fs.writeFileSync(wrapper,nativeDispatch(result.exports,dispatch?null:entry||result.exports[0].name,result.checked_native));
     flags.push(out+'.ll',wrapper);
   }
-  const r=spawnSync(process.env.CLANG||'clang',[...flags,'-o',out],{encoding:'utf8',timeout:120000});
-  if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'LLVM linking failed');
+  linkNative(flags,out,{pgoTrain});
   writeMetadata(result,out,target);
   return out;
 }
 async function main(){
   const [command,file,...args]=process.argv.slice(2);
-  if(!file||!['build','dev','check','emit','analyze','hir','verify','explore','repair','graph'].includes(command))throw Error('usage: axs build|dev|check|emit|analyze|hir|verify|explore|repair|graph FILE [--target native|wasm|addon] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3] [--cache PATH] [--memory auto|stack|scalar|heap] [--frame-budget N] [--plan PATH] [--agent on|off] [--batch on|off] [--joint on|off] [--agent-lock PATH] [--replay on|off] [--select NAME[,NAME]] [--value-entries NAME[,NAME]] [--induction on|off] [--zero-elision on|off] [--layout auto|aos|soa]');
+  if(!file||!['build','dev','check','emit','analyze','hir','verify','explore','repair','graph'].includes(command))throw Error('usage: axs build|dev|check|emit|analyze|hir|verify|explore|repair|graph FILE [--target native|wasm|addon] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3] [--optimization conservative|balanced|aggressive] [--pgo-train JSON] [--cache PATH] [--memory auto|stack|scalar|heap] [--frame-budget N] [--plan PATH] [--agent on|off] [--batch on|off] [--joint on|off] [--agent-lock PATH] [--replay on|off] [--select NAME[,NAME]] [--value-entries NAME[,NAME]] [--induction on|off] [--zero-elision on|off] [--layout auto|aos|soa]');
   const opts={};
-  for(let i=0;i<args.length;i+=2){if(!['--target','--out','--entry','--budget','--opt','--cache','--memory','--frame-budget','--plan','--agent','--batch','--joint','--agent-lock','--replay','--select','--value-entries','--induction','--zero-elision','--layout'].includes(args[i])||!args[i+1])throw Error('invalid option '+args[i]);opts[args[i].slice(2)]=args[i+1];}
+  for(let i=0;i<args.length;i+=2){if(!['--target','--out','--entry','--budget','--opt','--cache','--memory','--frame-budget','--plan','--agent','--batch','--joint','--agent-lock','--replay','--select','--value-entries','--induction','--zero-elision','--layout','--optimization','--pgo-train'].includes(args[i])||!args[i+1])throw Error('invalid option '+args[i]);opts[args[i].slice(2)]=args[i+1];}
   if(command==='verify'){process.stdout.write(invoke(['--verify-cir'],fs.readFileSync(file,'utf8')));return;}
   const entries=opts.select?.split(','),valueEntries=opts['value-entries']?.split(',');
+  if(opts.optimization&&!['conservative','balanced','aggressive'].includes(opts.optimization))throw Error('invalid optimization profile');
+  const profile=opts.optimization||'balanced',aggressive=profile==='aggressive';
+  const opt=opts.opt||(opts.optimization?({conservative:'1',balanced:'2',aggressive:'3'}[profile]):command==='graph'?'3':command==='dev'?'0':'2');
+  if(opts['pgo-train']&&(!['build','dev','graph'].includes(command)||opts.target&&opts.target!=='native'))throw Error('PGO requires native build/dev/graph');
   if(command==='graph'){
     if(opts.target&&opts.target!=='native')throw Error('graph currently supports native standalone only');
-    if(Object.keys(opts).some(k=>!['target','out','entry','opt','select','layout'].includes(k)))throw Error('unsupported graph option');
+    if(Object.keys(opts).some(k=>!['target','out','entry','opt','select','layout','optimization','pgo-train'].includes(k)))throw Error('unsupported graph option');
     const {compileRegionGraph,linkRegionGraph}=await import('./region-graph.mjs');
-    const r=compileRegionGraph(file,{entries,layout:opts.layout||'auto'});
-    const out=linkRegionGraph(r,opts.out||(process.platform==='win32'?'out.exe':'out'),{entry:opts.entry,opt:opts.opt||'3'});
+    const r=compileRegionGraph(file,{entries,layout:opts.layout||'auto',integerStorage:aggressive,guardedIntegers:aggressive});
+    const out=linkRegionGraph(r,opts.out||(process.platform==='win32'?'out.exe':'out'),{entry:opts.entry,opt,pgoTrain:opts['pgo-train']});
     console.log('AXS graph native: '+out);return;
   }
   if(opts.layout)throw Error('layout option requires graph command');
@@ -81,7 +86,7 @@ async function main(){
   const addon=opts.target==='addon';
   if(addon&&!['build','dev','explore'].includes(command))throw Error('addon is a build target');
   const target=addon?'native':opts.target||'native';
-  const buildTarget=async result=>addon?(await import('./addon.mjs')).linkAddon(result,opts.out||'out.node',{opt:opts.opt||(command==='dev'?'0':'2')}):linkIR(result,opts.out||(target==='wasm'?'out.wasm':process.platform==='win32'?'out.exe':'out'),{target,entry:opts.entry,opt:opts.opt||(command==='dev'?'0':'2')});
+  const buildTarget=async result=>addon?(await import('./addon.mjs')).linkAddon(result,opts.out||'out.node',{opt}):linkIR(result,opts.out||(target==='wasm'?'out.wasm':process.platform==='win32'?'out.exe':'out'),{target,entry:opts.entry,opt,pgoTrain:opts['pgo-train']});
   if(opts.induction&&!['on','off'].includes(opts.induction))throw Error('invalid induction option');
   if(opts['zero-elision']&&!['on','off'].includes(opts['zero-elision']))throw Error('invalid zero-elision option');
   if((opts.induction||opts['zero-elision'])&&command==='explore')throw Error('induction ablation must be run separately');

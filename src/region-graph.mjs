@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {linkNative} from './pgo.mjs';
 import {extractHIR} from './frontend.mjs';
 const fail=m=>{throw Error('AXS-G2: '+m)};
 const isRef=t=>typeof t==='string'&&(t==='null'||t.startsWith('r'));
@@ -723,7 +724,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  return {version:1,backend:'region-graph-c',instrument,hir,functions,c:pre+numeric+(instrument?'typedef struct {size_t objects,resets,peakLive,peakBytes;} AXSGraphStats;\nstatic void axs_graph_peak(AXSGraphStats *s,size_t live,size_t bytes){if(live>s->peakLive)s->peakLive=live;if(bytes>s->peakBytes)s->peakBytes=bytes;}\n':'')+prototypes+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; acyclic scalar calls and bounded internal reference helper specialization; no external references; checked handles; function/iteration region lifetime and bounded-age ring; not end-to-end formally verified'};
 }
 export function compileRegionGraph(file,{entries,...opts}={}){return compileGraphHIR(extractHIR(file,{entries,graphNumeric:true}),opts);}
-export function linkRegionGraph(result,out,{entry,opt='3'}={}){
+export function linkRegionGraph(result,out,{entry,opt='3',pgoTrain}={}){
  if(result.instrument)fail('instrumented graph requires explicit stats driver');
  if(!/^[0-3]$/.test(String(opt)))fail('invalid optimization level');
  const f=result.functions.find(f=>f.exported&&(!entry||f.name===entry));if(!f)fail('unknown entry');
@@ -731,6 +732,6 @@ export function linkRegionGraph(result,out,{entry,opt='3'}={}){
  const args=f.params.map((k,i)=>k==='bool'?'(strtod(argv['+(i+1)+'],0)!=0)':'strtod(argv['+(i+1)+'],0)');
  const wrapper='\n#include <stdio.h>\nint main(int argc,char **argv){if(argc!='+(args.length+1)+')return 2;int status=0;double v=axs_graph_checked_'+f.name+'(&status'+(args.length?', '+args.join(', '):'')+');if(status){fprintf(stderr,"AXS graph error %d\\n",status);return 3;}printf("%.17g\\n",v);return 0;}\n';
  fs.writeFileSync(out+'.c',result.c+wrapper);fs.writeFileSync(out+'.graph.json',JSON.stringify({functions:result.functions,proofBoundary:result.proofBoundary},null,2));
- const r=spawnSync(process.env.CLANG||'clang',['-O'+opt,'-fno-fast-math','-ffp-contract=off',out+'.c',...(process.platform==='win32'?[]:['-lm']),'-o',out],{encoding:'utf8',timeout:120000});if(r.error||r.status!==0)fail(r.error?.message||r.stderr);
+ linkNative(['-O'+opt,'-fno-fast-math','-ffp-contract=off',out+'.c',...(process.platform==='win32'?[]:['-lm'])],out,{pgoTrain});
  return out;
 }
