@@ -476,7 +476,7 @@ function closedGenerationRing(f,a){
 // Conservative integer certificates, derived only from definitions in HIR.
 // The induction rule uses JS binary64 round-to-nearest: 0,+1,...,2^53
 // are nonnegative exact integers; adding one at 2^53 leaves it unchanged.
-function deriveIntegerFacts(f){
+function deriveIntegerFacts(f,parameterFacts=new Map()){
  const defs=new Map(),inits=new Map(),assigns=new Map(),memo=new Map(),visiting=new Set();
  const M=2**53,unknownParams=new Set(f.params.map(p=>p.id));
  const add=(id,e)=>{if(!defs.has(id))defs.set(id,[]);defs.get(id).push(e);};
@@ -495,7 +495,7 @@ function deriveIntegerFacts(f){
   if(literal(init)===0&&!Object.is(literal(init),-0)&&d.length===2&&assigns.get(id)===1&&x?.op==='binary'&&x.operator==='+'&&x.left.op==='var'&&x.left.id===id&&literal(x.right)===1)counters.add(id);
  }
  function binding(id){
-  if(unknownParams.has(id))return null;
+  if(unknownParams.has(id))return assigns.has(id)?null:parameterFacts.get(id)??null;
   if(counters.has(id))return positive(0,M);
   if(visiting.has(id))return null;
   if(memo.has(id))return memo.get(id);
@@ -669,10 +669,12 @@ function declarations(p,ring,group){
  }
  return l.join('\n');
 }
-export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=true,ringReuse=true,extentChecks=false,integerFacts=true,inlineScalar=true,ringStack=true,bitwiseBits=true,readOnlyMarks=true,generationRing=true,provenanceMarks=true,integerStorage=false}={}){
+export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=true,ringReuse=true,extentChecks=false,integerFacts=true,inlineScalar=true,ringStack=true,bitwiseBits=true,readOnlyMarks=true,generationRing=true,provenanceMarks=true,integerStorage=false,guardedIntegers=false}={}){
  if(hir.version!==1||!Array.isArray(hir.functions)||!hir.functions.length)fail('unsupported HIR module or reference-valued call');
  if(hir.value_abi?.length)fail('value ABI is not supported by graph backend');
  const functions=[],chunks=[],signatures=new Map(),edges=new Map(),expanded=expandReferenceHelpers(hir,inlineScalar);
+ if(guardedIntegers&&(!integerStorage||!integerFacts||instrument))fail('guarded integers require integerStorage, integerFacts and no instrumentation');
+ if(expanded.some(f=>f.name.startsWith('__axs_guard_fast_')||f.name.startsWith('__axs_guard_generic_')))fail('reserved guard symbol');
  for(const f of expanded){
   if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name)||f.name.startsWith('axs_')||signatures.has(f.name)||!primitive(f.ret)||!f.params.every(p=>primitive(p.kind)))fail('invalid scalar ABI or function name');
   signatures.set(f.name,{params:f.params.map(p=>p.kind),ret:f.ret});
@@ -690,11 +692,23 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
   // Larger rings retain the original checked heap-backed implementation.
   const rings=group?.regions??(ring?[{...ring,id:0}]:[]);
    const stackRing=!!(rings.length&&ringStack&&rings.reduce((n,r)=>n+r.capacity*Math.max(1,p[r.id].fields.filter(x=>x.stored).length)*8,0)<=4096);
-  functions.push({generationRing:group?{capacities:group.regions.map(r=>({shape:r.id,capacity:r.capacity})),roots:group.roots}:null,ringStorage:rings.length?(stackRing?'stack':'heap'):null,integerCounters:integers?.counters??0,integerStorage:!!(integerStorage&&integers),ringCapacity:ring?.capacity??null,pinnedSlots:ring?.pinnedSlots??0,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size,provenanceMarks:a.provenance.size});
+  const guarded=guardedIntegers&&f.params.some(x=>x.kind==='num');
+  functions.push({guardedIntegers:!!guarded,generationRing:group?{capacities:group.regions.map(r=>({shape:r.id,capacity:r.capacity})),roots:group.roots}:null,ringStorage:rings.length?(stackRing?'stack':'heap'):null,integerCounters:integers?.counters??0,integerStorage:!!(integerStorage&&integers),ringCapacity:ring?.capacity??null,pinnedSlots:ring?.pinnedSlots??0,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size,provenanceMarks:a.provenance.size});
   // Different functions may use different schemas; scope generated helpers
   // via deterministic function prefix, not user-controlled identifiers.
   const prefix='g'+functions.length+'_';
-  const text=declarations(p,ring,group)+'\n'+emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,group,integerStorage);
+  let text=declarations(p,ring,group)+'\n';
+  if(!guarded)text+=emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,group,integerStorage);
+  else{
+   const generic='__axs_guard_generic_'+f.name,fast='__axs_guard_fast_'+f.name;
+   const facts=new Map(f.params.filter(x=>x.kind==='num').map(x=>[x.id,{lo:-2147483648,hi:2147483647,positiveZero:true}]));
+   const fastFacts=deriveIntegerFacts(f,facts);
+   text+=emitFunction({...f,name:generic},a,p,false,ring,extentChecks,integers,stackRing,group,integerStorage)+'\n';
+   text+=emitFunction({...f,name:fast},a,p,false,ring,extentChecks,fastFacts,stackRing,group,true)+'\n';
+   const params=f.params.map(x=>ct(x.kind)+' v'+x.id),args=f.params.map(x=>'v'+x.id),guard=f.params.filter(x=>x.kind==='num').map(x=>'axs_i32_guard(v'+x.id+')').join(' && ');
+   text+=ct(f.ret)+' axs_graph_checked_'+f.name+'(int *status'+(params.length?', '+params.join(', '):'')+'){return ('+guard+')?axs_graph_checked_'+fast+'(status'+(args.length?', '+args.join(', '):'')+'):axs_graph_checked_'+generic+'(status'+(args.length?', '+args.join(', '):'')+');}\n';
+   text+=ct(f.ret)+' axs_graph_'+f.name+'('+ (params.join(', ')||'void') +'){int status=0; '+ct(f.ret)+' v=axs_graph_checked_'+f.name+'(&status'+(args.length?', '+args.join(', '):'')+');if(status)abort();return v;}\n';
+  }
   chunks.push(text.replace(/\b(Region\d+|Row\d+|grow\d+)\b/g,prefix+'$1'));
  }
  if(new Set(functions.map(f=>f.name)).size!==functions.length||!functions.some(f=>f.exported))fail('invalid exports');
@@ -704,7 +718,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  // e<0 truncates to zero; e>=84 has no low 32 bits (also covers NaN/Inf).
  // All shifts below are in [0,52] or [0,31]; unsigned negation is modulo 2^32.
  const bitU32='uint64_t u;memcpy(&u,&x,8);unsigned e=(unsigned)((u>>52)&2047);if(e<1023||e>=1107)return 0;unsigned k=e-1023;uint64_t m=(u&UINT64_C(0xfffffffffffff))|UINT64_C(0x10000000000000);uint32_t r=k<52?(uint32_t)(m>>(52-k)):(uint32_t)m<<(k-52);return u>>63?UINT32_C(0)-r:r;';
- const numeric='static uint32_t axs_u32(double x){if(x>=-4294967296.0&&x<4294967296.0)return (uint32_t)(int64_t)x;'+(bitwiseBits?bitU32:legacyU32)+'}\nstatic int64_t axs_signed_i(uint32_t x){return x>=UINT32_C(2147483648)?(int64_t)x-INT64_C(4294967296):(int64_t)x;}\nstatic double axs_signed(uint32_t x){return (double)axs_signed_i(x);}\nstatic double axs_and(double a,double b){return axs_signed(axs_u32(a)&axs_u32(b));}\nstatic double axs_or(double a,double b){return axs_signed(axs_u32(a)|axs_u32(b));}\nstatic double axs_xor(double a,double b){return axs_signed(axs_u32(a)^axs_u32(b));}\nstatic double axs_shl(double a,double b){return axs_signed(axs_u32(a)<<(axs_u32(b)&31));}\nstatic double axs_ushr(double a,double b){return (double)(axs_u32(a)>>(axs_u32(b)&31));}\nstatic double axs_shr_bits(uint32_t x,uint32_t b){uint32_t n=b&31;uint32_t y=x>>n;if(n&&(x&UINT32_C(2147483648)))y|=UINT32_MAX<<(32-n);return axs_signed(y);}\n';
+ const numeric='static int axs_i32_guard(double x){return x>=-2147483648.0&&x<=2147483647.0&&trunc(x)==x&&(x!=0.0||!signbit(x));}\nstatic uint32_t axs_u32(double x){if(x>=-4294967296.0&&x<4294967296.0)return (uint32_t)(int64_t)x;'+(bitwiseBits?bitU32:legacyU32)+'}\nstatic int64_t axs_signed_i(uint32_t x){return x>=UINT32_C(2147483648)?(int64_t)x-INT64_C(4294967296):(int64_t)x;}\nstatic double axs_signed(uint32_t x){return (double)axs_signed_i(x);}\nstatic double axs_and(double a,double b){return axs_signed(axs_u32(a)&axs_u32(b));}\nstatic double axs_or(double a,double b){return axs_signed(axs_u32(a)|axs_u32(b));}\nstatic double axs_xor(double a,double b){return axs_signed(axs_u32(a)^axs_u32(b));}\nstatic double axs_shl(double a,double b){return axs_signed(axs_u32(a)<<(axs_u32(b)&31));}\nstatic double axs_ushr(double a,double b){return (double)(axs_u32(a)>>(axs_u32(b)&31));}\nstatic double axs_shr_bits(uint32_t x,uint32_t b){uint32_t n=b&31;uint32_t y=x>>n;if(n&&(x&UINT32_C(2147483648)))y|=UINT32_MAX<<(32-n);return axs_signed(y);}\n';
  const pre='#include <stdint.h>\n#include <float.h>\n_Static_assert(sizeof(double)==8 && DBL_MANT_DIG==53 && DBL_MAX_EXP==1024, "binary64 required");\n#include <stddef.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\nstatic double axs_bits(uint64_t u){double d;memcpy(&d,&u,8);return d;}\nstatic double axs_min(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)||signbit(b)?-0.0:0.0;return a<b?a:b;}\nstatic double axs_max(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)&&signbit(b)?-0.0:0.0;return a>b?a:b;}\n';
  return {version:1,backend:'region-graph-c',instrument,hir,functions,c:pre+numeric+(instrument?'typedef struct {size_t objects,resets,peakLive,peakBytes;} AXSGraphStats;\nstatic void axs_graph_peak(AXSGraphStats *s,size_t live,size_t bytes){if(live>s->peakLive)s->peakLive=live;if(bytes>s->peakBytes)s->peakBytes=bytes;}\n':'')+prototypes+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; acyclic scalar calls and bounded internal reference helper specialization; no external references; checked handles; function/iteration region lifetime and bounded-age ring; not end-to-end formally verified'};
 }
