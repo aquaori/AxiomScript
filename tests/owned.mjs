@@ -39,5 +39,22 @@ try{
    assert.equal(checked.status,3,checked.stderr);assert.match(checked.stderr,/AXS native error 1/);assert.doesNotMatch(checked.stderr,/AddressSanitizer|LeakSanitizer/);
  }
  console.log('checked native allocation failure: RangeError, nested cleanup, repeat calls, batch partial output and ASan/LSan exit test');
+ // Capacity inference covers all reaching definitions, including both sides
+ // of a join. Heap mode is the independently compiled reference.
+ const bounded='export function bounded(n:number,flag:boolean):number{let sum=0;for(let i=0;i<n;i++){let len=3;if(flag){len=7;}const a=new Float64Array(len);a[0]=i;sum+=(a[0]??-1)+(a[len-1]??-1)+a.length;}return sum;}';
+ fs.writeFileSync(p,bounded);
+ const sc=compileIR(p),hc=compileIR(p,{memory:'heap'}),tiny=compileIR(p,{frameBudget:0});
+ const plan=sc.memory_plan.functions[0];assert.deepEqual(Object.values(plan.owned_stack),[7]);assert.equal(plan.owned_frame_bytes,56);assert.equal(plan.heap_sites,0);
+ assert.equal(hc.memory_plan.functions[0].heap_sites,1);assert.equal(tiny.memory_plan.functions[0].heap_sites,1);
+ const sa=createRequire(import.meta.url)(linkAddon(sc,path.join(dir,'bounded-stack.node'))),ha=createRequire(import.meta.url)(linkAddon(hc,path.join(dir,'bounded-heap.node')));
+ for(const n of [0,1,2,7,100,1.5,NaN])for(const flag of [false,true]){
+   let exp=0;for(let i=0;i<n;i++){let len=flag?7:3;const a=new Float64Array(len);a[0]=i;exp+=a[0]+a[len-1]+a.length;}
+   assert.equal(sa.bounded(n,flag),exp);assert.equal(ha.bounded(n,flag),exp);
+ }
+ const forgedPlan=structuredClone(sc.memory_plan),fp=forgedPlan.functions[0],id=Object.keys(fp.owned_stack)[0];
+ fp.owned_stack[id]=1;fp.owned_frame_bytes=8;fp.frame_bytes-=48;
+ const pp=path.join(dir,'undersized.json');fs.writeFileSync(pp,JSON.stringify(forgedPlan));assert.throws(()=>compileIR(p,{plan:pp}),/owned stack/);
+ console.log('owned stack capacity inference: 14 differential cases, undersized certificate rejected and heap fallback verified');
+
 
 }finally{fs.rmSync(dir,{recursive:true,force:true});}
