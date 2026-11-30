@@ -9,11 +9,13 @@ import {extractHIR} from './frontend.mjs';
 import {analyzeSemanticHIR} from './semantic.mjs';
 import {nativeMapC} from './native-map.mjs';
 import {nativeVectorC} from './native-vector.mjs';
+import {nativePowC} from './native-pow.mjs';
+import {linkWasmGraph} from './wasm-graph.mjs';
 import {createHash} from 'node:crypto';
 const hirDigest=hir=>createHash('sha256').update(JSON.stringify(hir)).digest('hex');
 const fail=m=>{throw Error('AXS-G2: '+m)};
 const isRef=t=>typeof t==='string'&&(t==='null'||t.startsWith('r'));
-const ct=t=>t==='num'?'double':t==='bool'?'int':'size_t';
+const ct=t=>t==='num'?'double':t==='bool'?'int':t==='opt_num'?'AXSOptionalNum':'size_t';
 const primitive=t=>t==='num'||t==='bool';
 const optionalPrefix='__axs_optional_';
 const arrayPrefix='$axs$array:',arrayLength=arrayPrefix+'length',arrayKey=i=>arrayPrefix+i;
@@ -53,6 +55,7 @@ function expandReferenceHelpers(hir,inlineScalar,hotCalls=null,referenceLoops=fa
  walk(hir,x=>{if(x.op==='inline')fail('internal inline op is not accepted in input HIR');if(Number.isSafeInteger(x.id))next=Math.max(next,x.id+1);});
  for(const h of hir.inline_functions||[]){
   if(ordinary.has(h.name)||helpers.has(h.name)||!Array.isArray(h.params)||new Set(h.params).size!==h.params.length||!h.params.every(Number.isSafeInteger)||!Array.isArray(h.body)||h.body.at(-1)?.op!=='return')fail('invalid reference helper');
+  if(h.paramKinds!==undefined&&(!Array.isArray(h.paramKinds)||h.paramKinds.length!==h.params.length||h.paramKinds.some(k=>k!==null&&!['num','bool','opt_num'].includes(k))))fail('invalid reference helper parameter kinds');
   for(const id of h.params)next=Math.max(next,id+1);
   helpers.set(h.name,h);
  }
@@ -85,7 +88,7 @@ function expandReferenceHelpers(hir,inlineScalar,hotCalls=null,referenceLoops=fa
    return {op:'inline',callee:h.name,params:h.params.map(id=>locals.get(id)),args,body:expanded,result,paramKinds:h.paramKinds,retKind:h.retKind};
   }
   const y=Object.fromEntries(Object.entries(x).map(([k,v])=>[k,clone(v,map,stack)]));
-  if(map&&(x.op?.startsWith('grid_')||['let','declare','assign','var','map_init','map_set','map_delete','map_get','map_size','map_has','map_remove','map_clear','vec_init','vec_push','vec_sort','vec_size','vec_get','vec_pop','vec_reduce','vec_search','vec_splice'].includes(x.op))){
+  if(map&&(x.op?.startsWith('grid_')||['let','declare','assign','var','update','assign_expr','map_init','map_set','map_delete','map_get','map_size','map_has','map_remove','map_clear','map_set_optional','map_delete_optional','map_get_optional','map_has_optional','map_remove_optional','vec_init','vec_push','vec_sort','vec_size','vec_get','vec_pop','vec_reduce','vec_search','vec_splice'].includes(x.op))){
    if(!map.has(x.id))fail('reference helper uses external local');
    y.id=map.get(x.id);
   }
@@ -175,6 +178,14 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks){
     case 'num':if(!/^[a-f0-9]{16}$/.test(e.bits))fail('invalid numeric literal');bind(t,'num');break;
     case 'bool':if(typeof e.value!=='boolean')fail('invalid bool');bind(t,'bool');break;
     case 'null':ref(t);break;
+    case 'opt_none':bind(t,'opt_num');break;
+    case 'opt_some':bind(sub(e.value),'num');bind(t,'opt_num');break;
+    case 'opt_present':case 'opt_truth':bind(sub(e.value),'opt_num');bind(t,'bool');break;
+    case 'opt_value':if(!['require','coerce'].includes(e.mode))fail('invalid optional numeric projection');bind(sub(e.value),'opt_num');bind(t,'num');break;
+    case 'opt_or':bind(sub(e.value),'opt_num');bind(sub(e.fallback),'num');bind(t,'num');break;
+    case 'opt_eq':case 'opt_same':bind(sub(e.left),'opt_num');bind(sub(e.right),'opt_num');bind(t,'bool');break;
+    case 'assign_expr':if(!env.has(e.id)||!vars.get(e.id).mutable)fail('invalid assignment expression');unify(vars.get(e.id).t,sub(e.value));unify(t,vars.get(e.id).t);break;
+    case 'update':if(!env.has(e.id)||!vars.get(e.id).mutable||!['+','-'].includes(e.operator)||typeof e.prefix!=='boolean')fail('invalid update expression');bind(vars.get(e.id).t,'num');bind(t,'num');break;
     case 'var':if(!env.has(e.id)||['map','vector','grid'].includes(root(vars.get(e.id).t).k))fail('unknown or out-of-scope variable');unify(t,vars.get(e.id).t);break;
     case 'grid_size':case 'grid_row_index':case 'grid_row_size':case 'grid_row_get':case 'grid_row_pop':case 'grid_row_search':{
      if(!env.has(e.id)||root(vars.get(e.id).t).k!=='grid')fail('nested vector not in scope');
@@ -185,6 +196,8 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks){
     }
     case 'vec_search':{if(!env.has(e.id)||root(vars.get(e.id).t).k!=='vector'||!['indexOf','includes'].includes(e.mode))fail('invalid vector search');bind(t,e.mode==='includes'?'bool':'num');bind(sub(e.value),'num');bind(sub(e.start),'num');break;}
     case 'vec_size':case 'vec_get':case 'vec_pop':case 'vec_reduce':{if(!env.has(e.id)||root(vars.get(e.id).t).k!=='vector')fail('vector not in scope');bind(t,'num');if(e.op==='vec_get')bind(sub(e.index),'num');if(e.op==='vec_get'||e.op==='vec_pop')bind(sub(e.fallback),'num');if(e.op==='vec_reduce'){bind(sub(e.initial),'num');const sig=signatures.get(e.function);if(!sig||sig.ret!=='num'||sig.params.length!==2||sig.params.some(k=>k!=='num'))fail('invalid vector reducer');}break;}
+    case 'map_get_optional':case 'map_has_optional':case 'map_remove_optional':
+     if(!env.has(e.id)||root(vars.get(e.id).t).k!=='map')fail('map not in scope');bind(sub(e.key),'opt_num');bind(t,e.op==='map_get_optional'?'num':'bool');if(e.op==='map_get_optional')bind(sub(e.fallback),'num');break;
     case 'map_size':case 'map_get':case 'map_has':case 'map_remove':if(!env.has(e.id)||root(vars.get(e.id).t).k!=='map')fail('map not in scope');bind(t,['map_has','map_remove'].includes(e.op)?'bool':'num');if(e.op!=='map_size')bind(sub(e.key),'num');if(e.op==='map_get')bind(sub(e.fallback),'num');break;
     case 'object':{
       if(e.fields.some(f=>f.name===arrayLength)){
@@ -202,7 +215,7 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks){
       else fail('unsupported binary '+op);break;
     }
     case 'conditional':bind(sub(e.cond),'bool');unify(t,sub(e.yes));unify(t,sub(e.no));break;
-    case 'inline':{if(!Array.isArray(e.params)||e.params.length!==e.args.length)fail('invalid inline helper');const values=e.args.map(sub),scope=new Set();for(let i=0;i<values.length;i++){if(e.paramKinds)bind(values[i],e.paramKinds[i]);declare(e.params[i],values[i],true,scope);}const final=block(e.body,scope,depth);unify(t,expr(e.result,final,depth));if(e.retKind)bind(t,e.retKind);break;}
+    case 'inline':{if(!Array.isArray(e.params)||e.params.length!==e.args.length)fail('invalid inline helper');const values=e.args.map(sub),scope=new Set();for(let i=0;i<values.length;i++){if(e.paramKinds?.[i])bind(values[i],e.paramKinds[i]);declare(e.params[i],values[i],true,scope);}const final=block(e.body,scope,depth);unify(t,expr(e.result,final,depth));if(e.retKind)bind(t,e.retKind);break;}
     case 'call':{const sig=signatures.get(e.function);if(!sig||!Array.isArray(e.args)||e.args.length!==sig.params.length)fail('invalid scalar call');for(let i=0;i<e.args.length;i++)bind(sub(e.args[i]),sig.params[i]);bind(t,sig.ret);break;}
     default:fail('unsupported expression '+e.op+' (external effects and reference escape are forbidden)');
    }
@@ -226,6 +239,7 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks){
       case 'vec_sort':if(!env.has(x.id)||root(vars.get(x.id).t).k!=='vector'||typeof x.descending!=='boolean')fail('invalid vector sort');break;
       case 'vec_push':if(!env.has(x.id)||root(vars.get(x.id).t).k!=='vector')fail('vector not in scope');bind(sub(x.value),'num');break;
       case 'map_init':declare(x.id,bind(tv(),'map'),false,env);break;
+      case 'map_set_optional':case 'map_delete_optional':if(!env.has(x.id)||root(vars.get(x.id).t).k!=='map')fail('map not in scope');bind(sub(x.key),'opt_num');if(x.op==='map_set_optional')bind(sub(x.value),'num');break;
       case 'map_set':case 'map_delete':case 'map_clear':if(!env.has(x.id)||root(vars.get(x.id).t).k!=='map')fail('map not in scope');if(x.op!=='map_clear')bind(sub(x.key),'num');if(x.op==='map_set')bind(sub(x.value),'num');break;
       case 'declare':declare(x.id,tv(),true,env);break;
       case 'assign':if(!env.has(x.id)||!vars.get(x.id).mutable)fail('invalid assignment');unify(vars.get(x.id).t,sub(x.value));break;
@@ -239,6 +253,7 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks){
       case 'block':block(x.body,env,depth);break;
       case 'while':bind(sub(x.cond),'bool');loops.push(x);block(x.body,env,depth+1);break;
       case 'break':case 'continue':if(!depth)fail('loop exit outside loop');break;
+      case 'eval':sub(x.value);break;
       case 'return':bind(sub(x.value),f.ret);break;
       default:fail('unsupported statement '+x.op);
      }
@@ -257,7 +272,7 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks){
   for(const p of todo){const k=root(p.a).k;if(!k){rest.push(p);continue;}
    if(!k.startsWith('r'))fail('field access without a concrete shape');
    const s=shapes[Number(k.slice(1))];
-   if(p.dense){const fields=arrayFields(s.keys);if(!fields?.length)fail('dynamic array index requires nonempty fixed dense shape');for(const key of fields){unify(s.fields.get(key),p.t);s.reads.set(key,s.reads.get(key)+Math.pow(4,Math.min(5,p.depth)));}continue;}
+   if(p.dense){const fields=arrayFields(s.keys);if(!fields)fail('dynamic array index requires fixed dense shape');for(const key of fields){unify(s.fields.get(key),p.t);s.reads.set(key,s.reads.get(key)+Math.pow(4,Math.min(5,p.depth)));}continue;}
    const t=s?.fields.get(p.key);if(!t)fail('field absent from fixed shape: '+p.key);
    unify(t,p.t);if(p.read)s.reads.set(p.key,s.reads.get(p.key)+Math.pow(4,Math.min(5,p.depth)));
   }
@@ -267,6 +282,7 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks){
  const kinds=new Map([...types].map(([e,t])=>[e,resolved(t)]));
  const bindings=new Map([...vars].map(([id,v])=>[id,{kind:resolved(v.t),mutable:v.mutable}]));
  const schema=shapes.map(s=>({id:s.id,fields:s.keys.map(k=>({name:k,kind:resolved(s.fields.get(k)),reads:s.reads.get(k)+(k.startsWith(optionalPrefix)?1:0)}))}));
+ if(schema.some(s=>s.fields.some(f=>f.kind==='opt_num')))fail('optional numeric value cannot enter region record storage');
  // A region rollback can preserve preexisting objects even when their
  // scalar fields are read or mutated. With external handles in scope,
  // conservatively forbid all reference-valued field writes and assignments
@@ -297,7 +313,7 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks){
 // and independently audits region marks using lexical entry bindings.
 function audit(f,a,signatures){
  const defs=new Set();
- const kind=t=>primitive(t)||t==='null'||(/^r\d+$/.test(t)&&a.schema[Number(t.slice(1))]?.id===Number(t.slice(1)));
+ const kind=t=>primitive(t)||t==='opt_num'||t==='null'||(/^r\d+$/.test(t)&&a.schema[Number(t.slice(1))]?.id===Number(t.slice(1)));
  const same=(x,y)=>{if(x!==y)fail('resolved kind mismatch '+x+' / '+y);};
  const field=(t,k)=>{if(!/^r\d+$/.test(t))fail('audit: field base is not a concrete shape');const d=a.schema[Number(t.slice(1))]?.fields.find(f=>f.name===k);if(!d)fail('audit: absent field');return d.kind;};
  function e(x,env,forbidden){
@@ -307,6 +323,14 @@ function audit(f,a,signatures){
    case 'num':same(t,'num');break;
    case 'bool':same(t,'bool');break;
    case 'null':if(!isRef(t))fail('audit: null kind');break;
+   case 'opt_none':same(t,'opt_num');break;
+   case 'opt_some':same(sub(x.value),'num');same(t,'opt_num');break;
+   case 'opt_present':case 'opt_truth':same(sub(x.value),'opt_num');same(t,'bool');break;
+   case 'opt_value':if(!['require','coerce'].includes(x.mode))fail('audit: invalid optional projection');same(sub(x.value),'opt_num');same(t,'num');break;
+   case 'opt_or':same(sub(x.value),'opt_num');same(sub(x.fallback),'num');same(t,'num');break;
+   case 'opt_eq':case 'opt_same':same(sub(x.left),'opt_num');same(sub(x.right),'opt_num');same(t,'bool');break;
+   case 'assign_expr':if(!env.has(x.id)||forbidden.has(x.id)||!a.bindings.get(x.id).mutable||!primitive(t))fail('audit: invalid scalar assignment expression');same(t,env.get(x.id));same(t,sub(x.value));break;
+   case 'update':if(!env.has(x.id)||forbidden.has(x.id)||!a.bindings.get(x.id).mutable||!['+','-'].includes(x.operator)||typeof x.prefix!=='boolean')fail('audit: invalid update expression');same(env.get(x.id),'num');same(t,'num');break;
    case 'var':if(!env.has(x.id)||forbidden.has(x.id)||['map','vector','grid'].includes(env.get(x.id)))fail('audit: invalid reference scope');same(t,env.get(x.id));break;
    case 'grid_size':case 'grid_row_index':case 'grid_row_size':case 'grid_row_get':case 'grid_row_pop':case 'grid_row_search':
     same(env.get(x.id),'grid');if(x.op!=='grid_size')same(sub(x.row),'num');if(x.op==='grid_row_get')same(sub(x.index),'num');
@@ -315,25 +339,26 @@ function audit(f,a,signatures){
     same(t,x.op==='grid_row_search'&&x.mode==='includes'?'bool':'num');break;
    case 'vec_search':same(env.get(x.id),'vector');if(!['indexOf','includes'].includes(x.mode))fail('audit: invalid vector search mode');same(t,x.mode==='includes'?'bool':'num');same(sub(x.value),'num');same(sub(x.start),'num');break;
    case 'vec_size':case 'vec_get':case 'vec_pop':case 'vec_reduce':{same(env.get(x.id),'vector');same(t,'num');if(x.op==='vec_get')same(sub(x.index),'num');if(x.op==='vec_get'||x.op==='vec_pop')same(sub(x.fallback),'num');if(x.op==='vec_reduce'){same(sub(x.initial),'num');const sig=signatures.get(x.function);if(!sig||sig.ret!=='num'||sig.params.length!==2||sig.params.some(k=>k!=='num'))fail('audit: invalid vector reducer');}break;}
+   case 'map_get_optional':case 'map_has_optional':case 'map_remove_optional':same(env.get(x.id),'map');same(sub(x.key),'opt_num');same(t,x.op==='map_get_optional'?'num':'bool');if(x.op==='map_get_optional')same(sub(x.fallback),'num');break;
    case 'map_size':case 'map_get':case 'map_has':case 'map_remove':same(env.get(x.id),'map');same(t,['map_has','map_remove'].includes(x.op)?'bool':'num');if(x.op!=='map_size')same(sub(x.key),'num');if(x.op==='map_get')same(sub(x.fallback),'num');break;
    case 'object':{
     if(!/^r\d+$/.test(t))fail('audit: invalid object kind');
     const fields=a.schema[Number(t.slice(1))].fields;
     if(x.fields.length!==fields.length||new Set(x.fields.map(f=>f.name)).size!==fields.length)fail('audit: incomplete initializer');
     for(const f of x.fields)same(sub(f.value),field(t,f.name));break;}
-   case 'array_get':{const k=sub(x.object);if(!/^r\d+$/.test(k))fail('audit: array base');const fields=arrayFields(a.schema[Number(k.slice(1))].fields.map(f=>f.name));if(!fields?.length)fail('audit: invalid dense shape');same(sub(x.index),'num');for(const key of fields)same(t,field(k,key));break;}
+   case 'array_get':{const k=sub(x.object);if(!/^r\d+$/.test(k))fail('audit: array base');const fields=arrayFields(a.schema[Number(k.slice(1))].fields.map(f=>f.name));if(!fields)fail('audit: invalid dense shape');same(sub(x.index),'num');for(const key of fields)same(t,field(k,key));break;}
    case 'get':same(t,field(sub(x.object),x.field));break;
    case 'get_optional':case 'has_optional':{const k=sub(x.object);same(field(k,optionalPrefix+x.field),'bool');same(t,x.op==='get_optional'?'num':'bool');if(x.op==='get_optional'){same(field(k,x.field),'num');same(sub(x.fallback),'num');}break;}
    case 'unary':{const k=sub(x.value);if(x.operator==='!'){same(t,'bool');if(!primitive(k)&&!isRef(k))fail('audit: invalid truthiness');}else if(['-','~','abs','sqrt','floor','ceil','trunc','round'].includes(x.operator)){same(t,'num');same(k,'num');}else fail('audit: invalid unary');break;}
    case 'binary':{
     const l=sub(x.left),r=sub(x.right);same(l,r);
-    if(['===','!=='].includes(x.operator))same(t,'bool');
+    if(['===','!=='].includes(x.operator)){if(l==='opt_num')fail('audit: optional equality requires explicit tag comparison');same(t,'bool');}
     else if(['&&','||'].includes(x.operator)){same(l,'bool');same(t,'bool');}
     else if(['<','>','<=','>='].includes(x.operator)){same(l,'num');same(t,'bool');}
     else{if(!['+','-','*','/','%','**','min','max','hypot'].includes(x.operator)&&!Object.hasOwn(bitOps,x.operator))fail('audit: unknown binary');same(l,'num');same(t,'num');}
     break;}
    case 'conditional':same(sub(x.cond),'bool');same(sub(x.yes),t);same(sub(x.no),t);break;
-   case 'inline':{if(x.params.length!==x.args.length)fail('audit: inline arity');const values=x.args.map(sub),scope=new Map();for(let i=0;i<values.length;i++){if(x.paramKinds)same(values[i],x.paramKinds[i]);decl(x.params[i],values[i],scope);}const final=block(x.body,scope,forbidden,0);same(t,e(x.result,final,forbidden));if(x.retKind)same(t,x.retKind);break;}
+   case 'inline':{if(x.params.length!==x.args.length)fail('audit: inline arity');const values=x.args.map(sub),scope=new Map();for(let i=0;i<values.length;i++){if(x.paramKinds?.[i])same(values[i],x.paramKinds[i]);decl(x.params[i],values[i],scope);}const final=block(x.body,scope,forbidden,0);same(t,e(x.result,final,forbidden));if(x.retKind)same(t,x.retKind);break;}
    case 'call':{const sig=signatures.get(x.function);if(!sig||x.args.length!==sig.params.length)fail('audit: call signature');same(t,sig.ret);for(let i=0;i<x.args.length;i++)same(sub(x.args[i]),sig.params[i]);break;}
    default:fail('audit: unsupported expression');
   }return t;
@@ -358,6 +383,7 @@ function audit(f,a,signatures){
     case 'vec_sort':same(env.get(x.id),'vector');if(typeof x.descending!=='boolean')fail('audit: invalid sort direction');break;
     case 'vec_push':same(env.get(x.id),'vector');same(sub(x.value),'num');break;
     case 'map_init':decl(x.id,'map',env);break;
+    case 'map_set_optional':case 'map_delete_optional':same(env.get(x.id),'map');same(sub(x.key),'opt_num');if(x.op==='map_set_optional')same(sub(x.value),'num');break;
     case 'map_set':case 'map_delete':case 'map_clear':same(env.get(x.id),'map');if(x.op!=='map_clear')same(sub(x.key),'num');if(x.op==='map_set')same(sub(x.value),'num');break;
     case 'declare':decl(x.id,a.bindings.get(x.id)?.kind,env);break;
     case 'assign':if(!env.has(x.id)||forbidden.has(x.id)||!a.bindings.get(x.id).mutable)fail('audit: invalid assignment');same(env.get(x.id),sub(x.value));break;
@@ -391,6 +417,7 @@ function audit(f,a,signatures){
      }
      same(e(x.cond,env,ban),'bool');block(x.body,env,ban,depth+1);break;}
     case 'break':case 'continue':if(!depth)fail('audit: invalid loop exit');break;
+    case 'eval':sub(x.value);break;
     case 'return':same(sub(x.value),f.ret);if(!primitive(f.ret))fail('audit: escaping reference');break;
     default:fail('audit: unsupported statement');
    }
@@ -409,7 +436,7 @@ function audit(f,a,signatures){
 function auditDefinite(f){
  function read(x,unset){
   if(!x||typeof x!=='object')return;
-  if(x.op==='var'&&unset.has(x.id))fail('possibly uninitialized local read');
+  if((x.op==='var'||x.op==='update'||x.op==='assign_expr')&&unset.has(x.id))fail('possibly uninitialized local read');
   if(x.op==='inline'){for(const arg of x.args)read(arg,unset);const final=block(x.body,new Set());read(x.result,final);return;}
   for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(z=>read(z,unset)):read(v,unset);
  }
@@ -707,6 +734,7 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
  const exact=e=>integerStorage&&integers?.fact(e)?.positiveZero;
  const intBinding=id=>integerStorage&&integers?.binding(id)?.positiveZero;
  const temp=(k,s,int=false)=>{const v='t'+seq++;line((k==='num'&&int?'int64_t':ct(k))+' '+v+' = '+s+';');return v;};
+ const zero=k=>k==='opt_num'?'(AXSOptionalNum){0}':'0';
  const nv=(e,v)=>a.kinds.get(e)==='num'?'((double)'+v+')':v;
  const field=(e,k)=>{const t=a.kinds.get(e);if(!t?.startsWith('r'))fail('invalid field base');const i=Number(t.slice(1)),j=p[i].fields.findIndex(f=>f.name===k);if(j<0)fail('unknown field');return [i,j];};
  const marker=(i,j)=>p[i].fields.findIndex(f=>f.name===optionalPrefix+p[i].fields[j].name);
@@ -720,7 +748,16 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
     case 'num':return exact(e)?temp(k,String(Buffer.from(e.bits,'hex').readDoubleBE(0))+'LL',true):temp(k,'axs_bits(UINT64_C(0x'+e.bits+'))');
     case 'bool':return temp(k,e.value?'1':'0');
     case 'null':return temp(k,'0');
+    case 'opt_none':return temp(k,'(AXSOptionalNum){0,0}');
+    case 'opt_some':{const v=expr(e.value);return temp(k,'(AXSOptionalNum){'+v+',1}');}
+    case 'opt_present':{const v=expr(e.value);return temp(k,v+'.present');}
+    case 'opt_truth':{const v=expr(e.value);return temp(k,'('+v+'.present && '+v+'.value!=0 && !isnan('+v+'.value))');}
+    case 'opt_value':{const v=expr(e.value);if(e.mode==='require')line('if(!'+v+'.present){*status=3;goto done;}');return temp(k,e.mode==='require'?v+'.value':'('+v+'.present?'+v+'.value:NAN)');}
+    case 'opt_or':{const v=expr(e.value),out=temp(k,'0');line('if('+v+'.present){'+out+'='+v+'.value;}else{');line(out+'='+expr(e.fallback)+';');line('}');return out;}
+    case 'opt_eq':case 'opt_same':{const l=expr(e.left),r=expr(e.right);const eq=e.op==='opt_eq'?l+'.value=='+r+'.value':'axs_same_value('+l+'.value,'+r+'.value)';return temp(k,'('+l+'.present=='+r+'.present && (!'+l+'.present || '+eq+'))');}
     case 'var':return temp(k,'v'+e.id,exact(e));
+    case 'assign_expr':{const v=expr(e.value);line('v'+e.id+' = '+v+';');return v;}
+    case 'update':{const v=temp(k,'v'+e.id);line('v'+e.id+' = '+v+' '+e.operator+' 1.0;');return e.prefix?temp(k,'v'+e.id):v;}
     case 'grid_size':return temp(k,'(double)grid'+e.id+'.len');
     case 'grid_row_index':{const x=expr(e.row),i='gi'+seq++;line('size_t '+i+'=0;');return temp(k,'axs_grid_index(&grid'+e.id+','+nv(e.row,x)+',&'+i+')?(double)'+i+':-1.0');}
     case 'grid_row_size':{const i=gridIndex(e,expr);return temp(k,'(double)grid'+e.id+'.rows['+i+'].len');}
@@ -737,6 +774,8 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
     case 'vec_get':case 'vec_pop':{const index=e.op==='vec_get'?expr(e.index):null,v=temp(k,'0');line('if(!axs_vec_'+(e.op==='vec_get'?'get':'pop')+'(&vec'+e.id+','+(index!==null?nv(e.index,index)+',':'')+'&'+v+')){');line(v+' = '+expr(e.fallback)+';');line('}');return v;}
     case 'vec_reduce':{if(instrument)fail('instrumented vector reducer unsupported');const init=expr(e.initial),v=temp(k,init),i='vi'+seq++;line('for(size_t '+i+'=0;'+i+'<vec'+e.id+'.len;'+i+'++){');line(v+'=axs_graph_checked_'+e.function+'(status,'+v+',vec'+e.id+'.data['+i+']);if(*status)goto done;');line('}');return v;}
     case 'map_size':return temp(k,'(double)map'+e.id+'.live');
+    case 'map_has_optional':case 'map_remove_optional':{const key=expr(e.key);return temp(k,'axs_map_'+(e.op==='map_has_optional'?'has':'delete')+'_key(&map'+e.id+',axs_map_opt_key('+key+'))');}
+    case 'map_get_optional':{const key=expr(e.key),v=temp(k,'0');line('if(!axs_map_get_key(&map'+e.id+',axs_map_opt_key('+key+'),&'+v+')){');line(v+' = '+expr(e.fallback)+';');line('}');return v;}
     case 'map_has':case 'map_remove':{const key=expr(e.key);return temp(k,'axs_map_'+(e.op==='map_has'?'has':'delete')+'(&map'+e.id+','+nv(e.key,key)+')');}
     case 'map_get':{const key=expr(e.key),v=temp(k,'0');line('if(!axs_map_get(&map'+e.id+','+nv(e.key,key)+',&'+v+')){');line(v+' = '+expr(e.fallback)+';');line('}');return v;}
     case 'object':{
@@ -784,13 +823,13 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
        if(op==='<<')return temp(k,(integerStorage?'axs_signed_i':'axs_signed')+'(('+a+') << (('+b+')&31))',exact(e));
        return temp(k,'('+(exact(e)?'int64_t':'double')+')(('+a+') >> (('+b+')&31))',exact(e));
       }
-      if(op==='**'){if(e.right.op!=='num'||e.right.bits!=='4000000000000000')fail('only square');return temp(k,nv(e.left,l)+' * '+nv(e.left,l));}
+      if(op==='**'){if(e.right.op==='num'&&e.right.bits==='4000000000000000')return temp(k,nv(e.left,l)+' * '+nv(e.left,l));return temp(k,'axs_pow('+nv(e.left,l)+','+nv(e.right,r)+')');}
       if(exact(e)&&['+','-','*'].includes(op)&&exact(e.left)&&exact(e.right))return temp(k,l+' '+op+' '+r,true);
       return temp(k,nv(e.left,l)+' '+({'===':'==','!==':'!='}[op]||op)+' '+nv(e.right,r));
     }
-    case 'inline':{const args=e.args.map(expr),v=temp(k,'0',exact(e));event('inlineCall',null,e.callee);line('{');for(let i=0;i<args.length;i++)line((a.bindings.get(e.params[i]).kind==='num'&&intBinding(e.params[i])?'int64_t':ct(a.bindings.get(e.params[i]).kind))+' v'+e.params[i]+' = '+args[i]+';');block(e.body,null);line(v+' = '+expr(e.result)+';');line('}');return v;}
+    case 'inline':{const args=e.args.map(expr),v=temp(k,zero(k),exact(e));event('inlineCall',null,e.callee);line('{');for(let i=0;i<args.length;i++)line((a.bindings.get(e.params[i]).kind==='num'&&intBinding(e.params[i])?'int64_t':ct(a.bindings.get(e.params[i]).kind))+' v'+e.params[i]+' = '+args[i]+';');block(e.body,null);line(v+' = '+expr(e.result)+';');line('}');return v;}
     case 'call':{if(instrument)fail('instrumented scalar calls require a separate accounting protocol');const args=e.args.map(expr);event('call',null,e.function);const v=temp(k,'axs_graph_checked_'+e.function+'(status'+(args.length?', '+args.join(', '):'')+')');line('if(*status)goto done;');return v;}
-    case 'conditional':{const c=expr(e.cond),v=temp(k,'0',exact(e));line('if('+c+'){');const y=expr(e.yes);line(v+' = '+y+';');line('}else{');const n=expr(e.no);line(v+' = '+n+';');line('}');return v;}
+    case 'conditional':{const c=expr(e.cond),v=temp(k,zero(k),exact(e));line('if('+c+'){');const y=expr(e.yes);line(v+' = '+y+';');line('}else{');const n=expr(e.no);line(v+' = '+n+';');line('}');return v;}
     default:fail('unsupported codegen expression');
    }
  };
@@ -813,6 +852,8 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
    case 'vec_sort':line('if(!axs_vec_sort(&vec'+x.id+','+(x.descending?1:0)+',status))goto done;');break;
    case 'vec_push':{const v=expr(x.value);line('if(!axs_vec_push(&vec'+x.id+','+nv(x.value,v)+')){*status=2;goto done;}');break;}
    case 'map_init':case 'map_clear':line('axs_map_reset(&map'+x.id+');');if(x.op==='map_init')scope.add(x.id);break;
+   case 'map_set_optional':{const key=expr(x.key),v=expr(x.value);line('if(!axs_map_set_key(&map'+x.id+',axs_map_opt_key('+key+'),'+nv(x.value,v)+')){*status=2;goto done;}');break;}
+   case 'map_delete_optional':{const key=expr(x.key);line('axs_map_delete_key(&map'+x.id+',axs_map_opt_key('+key+'));');break;}
    case 'map_set':{const key=expr(x.key),v=expr(x.value);line('if(!axs_map_set(&map'+x.id+','+nv(x.key,key)+','+nv(x.value,v)+')){*status=2;goto done;}');break;}
    case 'map_delete':{const key=expr(x.key);line('axs_map_delete(&map'+x.id+','+nv(x.key,key)+');');break;}
    case 'let':{const v=expr(x.value);line((a.bindings.get(x.id).kind==='num'&&intBinding(x.id)?'int64_t':ct(a.bindings.get(x.id).kind))+' v'+x.id+' = '+v+';');scope.add(x.id);break;}
@@ -829,6 +870,7 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
      block(x.body,m,scope,scope);restore(m);collect(scope);line('}');break;}
    case 'continue':restore(mark);if(gc&&loopScope)collect(loopScope);line('continue;');break;
    case 'break':restore(mark);line('break;');break;
+   case 'eval':expr(x.value);break;
    case 'return':{const v=expr(x.value);line('result = '+v+';goto done;');break;}
    default:fail('unsupported codegen statement');
   }
@@ -910,7 +952,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  function visit(n){if(done.has(n))return;if(visiting.has(n)||!edges.has(n))fail('recursive or unresolved graph scalar call');visiting.add(n);for(const v of edges.get(n))visit(v);visiting.delete(n);done.add(n);}
  for(const n of edges.keys())visit(n);
  for(const f of expanded){
-  const a=infer(f,signatures,readOnlyMarks,provenanceMarks);let extended=false;function inspect(x,inInline=false){if(!x||typeof x!=='object')return;const inside=inInline||x.op==='inline';if(inside&&x.op==='while'||typeof x.op==='string'&&(x.op.startsWith('vec_')||x.op.startsWith('grid_')||x.op==='array_get'))extended=true;for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(z=>inspect(z,inside)):inspect(v,inside);}inspect(f.body);if(extended){if(localGC)fail('reference helper loops require whole-call region lifetime, not local GC');a.marks.clear();a.provenance.clear();}audit(f,a,signatures);auditDefinite(f);const p=plan?structuredClone(plan.find(x=>x.name===f.name)?.schemas):planFor(a,layout,prune);
+  const a=infer(f,signatures,readOnlyMarks,provenanceMarks);let extended=false;function inspect(x,inInline=false){if(!x||typeof x!=='object')return;const inside=inInline||x.op==='inline';if(inside&&x.op==='while'||typeof x.op==='string'&&(x.op.startsWith('vec_')||x.op.startsWith('grid_')||x.op==='array_get'||x.op==='update'||x.op==='assign_expr'||x.op.startsWith('opt_')||x.op.startsWith('map_')&&x.op.endsWith('_optional')))extended=true;for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(z=>inspect(z,inside)):inspect(v,inside);}inspect(f.body);if(extended){if(localGC)fail('reference helper loops require whole-call region lifetime, not local GC');a.marks.clear();a.provenance.clear();}audit(f,a,signatures);auditDefinite(f);const p=plan?structuredClone(plan.find(x=>x.name===f.name)?.schemas):planFor(a,layout,prune);
   const prof=semanticProfile?.functions.find(x=>x.name===f.name),initialCapacity=new Map();
   if(semanticProfile&&!plan&&layout==='auto')for(const schema of p){
    const events=semanticProfile.events.filter(e=>e.function===f.name&&e.shape===schema.id),counts=schema.fields.map((_,j)=>events.filter(e=>e.kind==='read'&&e.field===j).reduce((sum,e)=>sum+(Number.isSafeInteger(e.count)&&e.count>=0?e.count:0),0));
@@ -962,12 +1004,14 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  // All shifts below are in [0,52] or [0,31]; unsigned negation is modulo 2^32.
  const bitU32='uint64_t u;memcpy(&u,&x,8);unsigned e=(unsigned)((u>>52)&2047);if(e<1023||e>=1107)return 0;unsigned k=e-1023;uint64_t m=(u&UINT64_C(0xfffffffffffff))|UINT64_C(0x10000000000000);uint32_t r=k<52?(uint32_t)(m>>(52-k)):(uint32_t)m<<(k-52);return u>>63?UINT32_C(0)-r:r;';
  const numeric='static int axs_i32_guard(double x){return x>=-2147483648.0&&x<=2147483647.0&&trunc(x)==x&&(x!=0.0||!signbit(x));}\nstatic uint32_t axs_u32(double x){if(x>=-4294967296.0&&x<4294967296.0)return (uint32_t)(int64_t)x;'+(bitwiseBits?bitU32:legacyU32)+'}\nstatic int64_t axs_signed_i(uint32_t x){return x>=UINT32_C(2147483648)?(int64_t)x-INT64_C(4294967296):(int64_t)x;}\nstatic double axs_signed(uint32_t x){return (double)axs_signed_i(x);}\nstatic double axs_and(double a,double b){return axs_signed(axs_u32(a)&axs_u32(b));}\nstatic double axs_or(double a,double b){return axs_signed(axs_u32(a)|axs_u32(b));}\nstatic double axs_xor(double a,double b){return axs_signed(axs_u32(a)^axs_u32(b));}\nstatic double axs_shl(double a,double b){return axs_signed(axs_u32(a)<<(axs_u32(b)&31));}\nstatic double axs_ushr(double a,double b){return (double)(axs_u32(a)>>(axs_u32(b)&31));}\nstatic double axs_shr_bits(uint32_t x,uint32_t b){uint32_t n=b&31;uint32_t y=x>>n;if(n&&(x&UINT32_C(2147483648)))y|=UINT32_MAX<<(32-n);return axs_signed(y);}\n';
- const pre='#include <stdint.h>\n#include <float.h>\n_Static_assert(sizeof(double)==8 && DBL_MANT_DIG==53 && DBL_MAX_EXP==1024, "binary64 required");\n#include <stddef.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\nstatic double axs_round(double x){double f=floor(x);return copysign(x-f>=0.5?f+1.0:f,x);}\nstatic double axs_bits(uint64_t u){double d;memcpy(&d,&u,8);return d;}\nstatic double axs_min(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)||signbit(b)?-0.0:0.0;return a<b?a:b;}\nstatic double axs_max(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)&&signbit(b)?-0.0:0.0;return a>b?a:b;}\n';
+ const pre='typedef struct {double value; int present;} AXSOptionalNum;\n#include <stdint.h>\n#include <float.h>\n_Static_assert(sizeof(double)==8 && DBL_MANT_DIG==53 && DBL_MAX_EXP==1024, "binary64 required");\n#include <stddef.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\nstatic double axs_round(double x){double f=floor(x);return copysign(x-f>=0.5?f+1.0:f,x);}\nstatic int axs_same_value(double a,double b){return (a==b&&(a!=0.0||!!signbit(a)==!!signbit(b)))||(isnan(a)&&isnan(b));}\nstatic double axs_bits(uint64_t u){double d;memcpy(&d,&u,8);return d;}\nstatic double axs_min(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)||signbit(b)?-0.0:0.0;return a<b?a:b;}\nstatic double axs_max(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)&&signbit(b)?-0.0:0.0;return a>b?a:b;}\n';
  const feedbackCode=feedback?'static uint64_t axs_feedback_counts['+Math.max(1,trace.length)+'];\nstatic void axs_feedback_hit(size_t i){if(axs_feedback_counts[i]<UINT64_MAX)axs_feedback_counts[i]++;}\nstatic void axs_feedback_max(size_t i,size_t n){if(n>axs_feedback_counts[i])axs_feedback_counts[i]=n;}\nuint64_t axs_feedback_value(size_t i){return i<'+trace.length+'?axs_feedback_counts[i]:0;}\n':'';
- return {version:1,backend:'region-graph-c',...(semantic?{semantic}:{}),instrument,feedback,feedbackEvents:trace,hir,functions,c:pre+numeric+(functions.some(f=>f.nativeMaps)?nativeMapC:'')+(functions.some(f=>f.nativeVectors||f.nativeGrids)?nativeVectorC:'')+feedbackCode+(instrument?'typedef struct {size_t objects,resets,peakLive,peakBytes;} AXSGraphStats;\nstatic void axs_graph_peak(AXSGraphStats *s,size_t live,size_t bytes){if(live>s->peakLive)s->peakLive=live;if(bytes>s->peakBytes)s->peakBytes=bytes;}\n':'')+prototypes+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; acyclic scalar calls and bounded internal reference helper specialization; no external references; checked handles; function/iteration region lifetime and bounded-age ring; not end-to-end formally verified'};
+ return {version:1,backend:'region-graph-c',...(semantic?{semantic}:{}),instrument,feedback,feedbackEvents:trace,hir,functions,c:pre+(chunks.some(c=>c.includes('axs_pow('))?nativePowC:'')+numeric+(functions.some(f=>f.nativeMaps)?nativeMapC:'')+(functions.some(f=>f.nativeVectors||f.nativeGrids)?nativeVectorC:'')+feedbackCode+(instrument?'typedef struct {size_t objects,resets,peakLive,peakBytes;} AXSGraphStats;\nstatic void axs_graph_peak(AXSGraphStats *s,size_t live,size_t bytes){if(live>s->peakLive)s->peakLive=live;if(bytes>s->peakBytes)s->peakBytes=bytes;}\n':'')+prototypes+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; acyclic scalar calls and bounded internal reference helper specialization; no external references; checked handles; function/iteration region lifetime and bounded-age ring; not end-to-end formally verified'};
 }
 export function compileRegionGraph(file,{entries,dynamicMaps=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false,nativeVectors=false,inferJS=false,denseArrays=false,projectRoot,projectConfig,...opts}={}){return compileGraphHIR(extractHIR(file,{entries,graphNumeric:true,dynamicMaps,optionalRecords,nativeClasses,finiteStringKeys,nativeVectors,inferJS,denseArrays,projectRoot,projectConfig}),{...opts,referenceLoops:opts.referenceLoops||dynamicMaps});}
-export function linkRegionGraph(result,out,{entry,opt='3',pgoTrain}={}){
+export function linkRegionGraph(result,out,{entry,opt='3',pgoTrain,target='native'}={}){
+ if(target==='wasm'){if(pgoTrain)fail('WASM graph does not support native PGO');return linkWasmGraph(result,out,{entry,opt});}
+ if(target!=='native')fail('unsupported Graph target');
  if(result.instrument||result.feedback)fail('instrumented graph requires explicit stats driver');
  if(!/^[0-3]$/.test(String(opt)))fail('invalid optimization level');
  const f=result.functions.find(f=>f.exported&&(!entry||f.name===entry));if(!f)fail('unknown entry');

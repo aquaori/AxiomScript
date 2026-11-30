@@ -226,6 +226,9 @@ impl<'a> Emitter<'a>{
                     self.line(format!("%r{} = select i1 %t{unordered}, double 0x7FF8000000000000, double %t{merged}",dst.reg));
                     continue;
                 }
+                if operator=="**"{
+                    self.line(format!("%r{} = call double @axs_number_pow(double %r{}, double %r{})",dst.reg,left.reg,right.reg));continue;
+                }
                 if operator=="%"{
                     // Same-block dominating literal divisor only. Specialize
                     // the exact int32 subset; dynamic, fractional, large and
@@ -461,7 +464,13 @@ impl<'a> Emitter<'a>{
                 if self.induction.slots.contains(slot){
                     self.line(format!("%i{} = load i32, ptr %s{slot}, align 4",dst.reg));
                     self.line(format!("%r{} = sitofp i32 %i{} to double",dst.reg,dst.reg));self.word_from_int(dst.reg,32,&format!("%i{}",dst.reg),true);
-                }else if self.induction.word_slots.contains(slot){self.line(format!("%w{} = load i64, ptr %s{slot}, align 8",dst.reg));self.line(format!("%r{} = sitofp i64 %w{} to double",dst.reg,dst.reg));}else{self.line(format!("%r{} = load {}, ptr %s{slot}, align {}",dst.reg,ty(dst.kind),alignment(dst.kind)));
+                }else if self.induction.word_slots.contains(slot){
+                    self.line(format!("%w{} = load i64, ptr %s{slot}, align 8",dst.reg));
+                    self.line(format!("%r{} = sitofp i64 %w{} to double",dst.reg,dst.reg));
+                    // An independent owned-length alias proof bounds this
+                    // word to the array capacity. Preserve its i32 projection.
+                    if self.induction.bound_loads.contains(&dst.reg){self.line(format!("%i{} = trunc i64 %w{} to i32",dst.reg,dst.reg));}
+                }else{self.line(format!("%r{} = load {}, ptr %s{slot}, align {}",dst.reg,ty(dst.kind),alignment(dst.kind)));
                     if self.induction.bound_loads.contains(&dst.reg){self.line(format!("%i{} = fptosi double %r{} to i32",dst.reg,dst.reg));}
                 }
             }
@@ -651,6 +660,7 @@ slow:
 }}
 "#);
     }
+    if e.out.contains("call double @axs_number_pow("){e.out.push_str(include_str!("number_pow.ll"));}
     for op in ["fabs","sqrt","floor","ceil","trunc"]{
         if e.out.contains(&format!("@llvm.{op}.f64(")){let _=writeln!(e.out,"declare double @llvm.{op}.f64(double)");}
     }

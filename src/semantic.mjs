@@ -16,11 +16,11 @@ const schema=(x,at,required,optional=[])=>{
  for(const k of Object.keys(x))if(!required.includes(k)&&!optional.includes(k))fail(at,'unknown field '+k);
 };
 const exprSpec={
- num:['bits'],bool:['value'],null:[],var:['id'],object:['fields'],array:['items'],typed_array:['items','length'],owned_array:['length'],
+ num:['bits'],bool:['value'],null:[],var:['id'],update:['id','operator','prefix'],assign_expr:['id','value'],opt_none:[],opt_some:['value'],opt_present:['value'],opt_truth:['value'],opt_value:['value','mode'],opt_or:['value','fallback'],opt_eq:['left','right'],opt_same:['left','right'],object:['fields'],array:['items'],typed_array:['items','length'],owned_array:['length'],
  index_or:['object','index','fallback'],get:['object','field'],get_index:['object','index'],array_get:['object','index'],array_length:['object'],record_load:['buffer','index','stride','field'],
  conditional:['cond','yes','no'],unary:['operator','value'],binary:['operator','left','right'],call:['function','args'],
  grid_size:['id'],grid_row_index:['id','row'],grid_row_size:['id','row'],grid_row_get:['id','row','index','fallback'],grid_row_pop:['id','row','fallback'],grid_row_search:['id','row','mode','value','start'],
- vec_search:['id','mode','value','start'],vec_size:['id'],vec_get:['id','index','fallback'],vec_pop:['id','fallback'],vec_reduce:['id','function','initial'],map_size:['id'],map_get:['id','key','fallback'],map_has:['id','key'],map_remove:['id','key'],
+ vec_search:['id','mode','value','start'],vec_size:['id'],vec_get:['id','index','fallback'],vec_pop:['id','fallback'],vec_reduce:['id','function','initial'],map_size:['id'],map_get:['id','key','fallback'],map_has:['id','key'],map_remove:['id','key'],map_get_optional:['id','key','fallback'],map_has_optional:['id','key'],map_remove_optional:['id','key'],
  get_optional:['object','field','fallback'],has_optional:['object','field']
 };
 const stmtSpec={
@@ -28,7 +28,7 @@ const stmtSpec={
  set_index:['object','index','value'],set_dynamic_index:['object','index','value'],update_field:['object','field','operator','value'],
  if:['cond','yes','no'],while:['cond','body'],block:['body'],return:['value'],eval:['value'],break:[],continue:[],
  grid_init:['id','rows'],grid_append:['id','items'],grid_clear:['id'],grid_row_clear:['id','row'],grid_row_push:['id','row','items'],grid_row_splice:['id','row','start','count','items'],
- vec_splice:['id','start','count'],vec_init:['id','items'],vec_push:['id','value'],vec_sort:['id','descending'],map_init:['id'],map_set:['id','key','value'],map_delete:['id','key'],map_clear:['id'],delete_optional:['object','field']
+ vec_splice:['id','start','count'],vec_init:['id','items'],vec_push:['id','value'],vec_sort:['id','descending'],map_init:['id'],map_set:['id','key','value'],map_delete:['id','key'],map_clear:['id'],map_set_optional:['id','key','value'],map_delete_optional:['id','key'],delete_optional:['object','field']
 };
 const unary=new Set(['-','!','~','to_u8','to_u16','to_u32','to_i8','to_i16','to_i32','to_f32','abs','sqrt','floor','ceil','trunc','round']),binary=new Set(['+','-','*','/','%','<','<=','>','>=','===','!==','&&','||','&','|','^','<<','>>','>>>','**','min','max','hypot','imul','==','!=']);
 const flags=['mayAllocate','mayFail','mayLoop','mayReturnReference','mayMutateReference'];
@@ -85,8 +85,14 @@ export function analyzeSemanticHIR(hir){
    switch(x.op){
     case 'num':if(typeof x.bits!=='string'||!/^[0-9a-f]{16}$/i.test(x.bits))fail(at,'invalid binary64 bits');break;
     case 'bool':if(typeof x.value!=='boolean')fail(at,'invalid boolean');break;
-    case 'null':break;
+    case 'null':case 'opt_none':break;
+    case 'opt_some':case 'opt_present':case 'opt_truth':sub(x.value,'value');break;
+    case 'opt_value':if(!['require','coerce'].includes(x.mode))fail(at,'invalid optional numeric mode');sub(x.value,'value');if(x.mode==='require')e.mayFail=true;break;
+    case 'opt_or':sub(x.value,'value');sub(x.fallback,'fallback');break;
+    case 'opt_eq':case 'opt_same':sub(x.left,'left');sub(x.right,'right');break;
     case 'var':lookup(env,x.id,'value',at);e.localReads.add(x.id);break;
+    case 'assign_expr':lookup(env,x.id,'value',at);if(!mutable.get(x.id))fail(at,'invalid scalar assignment expression');e.localReads.add(x.id);sub(x.value,'value');break;
+    case 'update':lookup(env,x.id,'value',at);if(!mutable.get(x.id)||!['+','-'].includes(x.operator)||typeof x.prefix!=='boolean')fail(at,'invalid scalar update');e.localReads.add(x.id);break;
     case 'object':{const seen=new Set();for(const [i,v] of array(x.fields,at).entries()){schema(v,at,['name','value']);if(!name(v.name)||seen.has(v.name))fail(at,'invalid or duplicate object field');seen.add(v.name);sub(v.value,'fields.'+i);}e.mayAllocate=e.mayFail=true;break;}
     case 'array':case 'typed_array':array(x.items,at).forEach((v,i)=>sub(v,'items.'+i));if(x.op==='typed_array'&&x.length!==null&&!id(x.length))fail(at,'invalid typed array length');e.mayAllocate=e.mayFail=true;break;
     case 'owned_array':sub(x.length,'length');e.mayAllocate=e.mayFail=true;break;
@@ -111,6 +117,7 @@ export function analyzeSemanticHIR(hir){
     }
     case 'vec_search':lookup(env,x.id,'vector',at);if(!['indexOf','includes'].includes(x.mode))fail(at,'invalid vector search mode');e.localReads.add(x.id);sub(x.value,'value');sub(x.start,'start');e.reads.add('vector');e.mayLoop=true;break;
     case 'vec_size':case 'vec_get':case 'vec_pop':case 'vec_reduce':lookup(env,x.id,'vector',at);e.localReads.add(x.id);e.reads.add('vector');if(x.op==='vec_get')sub(x.index,'index');if(x.op==='vec_get'||x.op==='vec_pop')sub(x.fallback,'fallback');if(x.op==='vec_pop'){e.writes.add('vector');e.mayMutateReference=true;}if(x.op==='vec_reduce'){sub(x.initial,'initial');const f=signatures.get(x.function);if(!f||f.params.length!==2||f.params.some(p=>p.kind!=='num')||f.ret!=='num')fail(at,'invalid reducer');e.calls.add(x.function);callSites.push({at,callee:x.function,argumentBindings:[null,null],implicit:'vector-reducer'});e.mayLoop=true;}break;
+    case 'map_get_optional':case 'map_has_optional':case 'map_remove_optional':lookup(env,x.id,'map',at);e.localReads.add(x.id);e.reads.add('collection');sub(x.key,'key');if(x.op==='map_get_optional')sub(x.fallback,'fallback');if(x.op==='map_remove_optional'){e.writes.add('collection');e.mayMutateReference=true;}break;
     case 'map_size':case 'map_get':case 'map_has':case 'map_remove':lookup(env,x.id,'map',at);e.localReads.add(x.id);e.reads.add('collection');if(x.op!=='map_size')sub(x.key,'key');if(x.op==='map_get')sub(x.fallback,'fallback');if(x.op==='map_remove'){e.writes.add('collection');e.mayMutateReference=true;}break;
    }
   }
@@ -139,6 +146,7 @@ export function analyzeSemanticHIR(hir){
      case 'vec_sort':lookup(env,x.id,'vector',loc);if(typeof x.descending!=='boolean')fail(loc,'invalid vector sort direction');e.localReads.add(x.id);e.reads.add('vector');e.writes.add('vector');e.mayAllocate=e.mayFail=e.mayLoop=e.mayMutateReference=true;break;
      case 'vec_push':lookup(env,x.id,'vector',loc);e.localReads.add(x.id);sub(x.value,'value');e.writes.add('vector');e.mayAllocate=e.mayFail=e.mayMutateReference=true;break;
      case 'map_init':declare(env,x.id,'map',loc);t.gen=x.id;e.mayAllocate=e.mayFail=true;break;
+     case 'map_set_optional':case 'map_delete_optional':lookup(env,x.id,'map',loc);e.localReads.add(x.id);sub(x.key,'key');if(x.op==='map_set_optional'){sub(x.value,'value');e.mayAllocate=e.mayFail=true;}e.writes.add('collection');e.mayMutateReference=true;break;
      case 'map_set':case 'map_delete':case 'map_clear':lookup(env,x.id,'map',loc);e.localReads.add(x.id);if(x.op!=='map_clear')sub(x.key,'key');if(x.op==='map_set'){sub(x.value,'value');e.mayAllocate=e.mayFail=true;}e.writes.add('collection');e.mayMutateReference=true;break;
      case 'set':case 'update_field':case 'delete_optional':sub(x.object,'object');e.writes.add('field:'+field());e.mayMutateReference=e.mayFail=true;if(x.op==='update_field'){if(!binary.has(x.operator))fail(loc,'unsupported field update');e.reads.add('field:'+x.field);}if(x.op!=='delete_optional')sub(x.value,'value');break;
      case 'set_index':case 'set_dynamic_index':sub(x.object,'object');if(x.op==='set_index'){if(!id(x.index))fail(loc,'invalid fixed index');}else sub(x.index,'index');sub(x.value,'value');e.writes.add('index');e.mayMutateReference=e.mayFail=true;break;

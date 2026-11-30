@@ -42,6 +42,11 @@ export function summarizeHeapEffects(hir,report){
     case 'num':case 'bool':return new Set([scalar]);
     case 'null':return new Set([nil]);
     case 'var':return env.get(x.id)??new Set([unknown]);
+    case 'update':case 'opt_none':return new Set([scalar]);
+    case 'assign_expr':sub(x.value,'value');return new Set([scalar]);
+    case 'opt_some':case 'opt_present':case 'opt_truth':case 'opt_value':sub(x.value,'value');return new Set([scalar]);
+    case 'opt_or':sub(x.value,'value');sub(x.fallback,'fallback');return new Set([scalar]);
+    case 'opt_eq':case 'opt_same':sub(x.left,'left');sub(x.right,'right');return new Set([scalar]);
     case 'object':case 'array':case 'typed_array':case 'owned_array':{
      const site='a:'+f.name+':'+at,t=new Set([site]);out.allocations.add(site);
      if(x.op==='object')for(const [i,p] of x.fields.entries())store(t,p.name,sub(p.value,'fields.'+i));
@@ -71,6 +76,9 @@ export function summarizeHeapEffects(hir,report){
     }
     case 'vec_search':{sub(x.value,'value');sub(x.start,'start');emit(out.reads,env.get(x.id)??new Set([unknown]),'vector');return new Set([scalar]);}
     case 'vec_size':case 'vec_get':case 'vec_pop':case 'vec_reduce':{const t=env.get(x.id)??new Set([unknown]);emit(out.reads,t,'vector');if(x.op==='vec_get')sub(x.index,'index');if(x.op==='vec_pop')emit(out.writes,t,'vector');if(x.op==='vec_get'||x.op==='vec_pop')return union(new Set([scalar]),sub(x.fallback,'fallback'));if(x.op==='vec_reduce'){sub(x.initial,'initial');invoke(x.function,[new Set([scalar]),new Set([scalar])]);}return new Set([scalar]);}
+    case 'map_has_optional':case 'map_remove_optional':case 'map_get_optional':{
+     const t=env.get(x.id)??new Set([unknown]);emit(out.reads,t,'collection');sub(x.key,'key');if(x.op==='map_remove_optional')emit(out.writes,t,'collection');if(x.op==='map_get_optional')sub(x.fallback,'fallback');return new Set([scalar]);
+    }
     case 'map_size':case 'map_has':case 'map_remove':case 'map_get':{
      const t=env.get(x.id)??new Set([unknown]);emit(out.reads,t,'collection');
      if(x.op!=='map_size')sub(x.key,'key');if(x.op==='map_remove')emit(out.writes,t,'collection');
@@ -94,7 +102,7 @@ export function summarizeHeapEffects(hir,report){
     case 'vec_sort':{const t=env.get(s.id)??new Set([unknown]);emit(out.reads,t,'vector');emit(out.writes,t,'vector');break;}
     case 'vec_push':{const t=env.get(s.id)??new Set([unknown]);store(t,'vector',sub(s.value,'value'));emit(out.writes,t,'vector');break;}
     case 'map_init':{const site='a:'+f.name+':'+at;out.allocations.add(site);env.set(s.id,new Set([site]));break;}
-    case 'map_set':case 'map_delete':case 'map_clear':{const t=env.get(s.id)??new Set([unknown]);if(s.key)sub(s.key,'key');if(s.value)store(t,'collection',sub(s.value,'value'));emit(out.writes,t,'collection');break;}
+    case 'map_set_optional':case 'map_delete_optional':case 'map_set':case 'map_delete':case 'map_clear':{const t=env.get(s.id)??new Set([unknown]);if(s.key)sub(s.key,'key');if(s.value)store(t,'collection',sub(s.value,'value'));emit(out.writes,t,'collection');break;}
     case 'set':case 'update_field':case 'delete_optional':case 'set_index':case 'set_dynamic_index':{
      const t=sub(s.object,'object'),field=s.field??'[]';if(typeof s.index==='object')sub(s.index,'index');
      if(s.op==='update_field')emit(out.reads,t,field);

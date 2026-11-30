@@ -10,6 +10,7 @@ on:
       - 'tests/g20-string-keys.mjs'
       - 'tests/g20-narrow-array.mjs'
       - 'tests/g20-vectors.mjs'
+      - 'tests/g25-*.mjs'
       - 'benchmarks/native-kernel/**'
       - '.github/workflows/g18.yml'
   workflow_dispatch:
@@ -50,6 +51,12 @@ jobs:
           node tests/g24-byte-buffers.mjs
           node tests/g24-word-domain.mjs
           node tests/g24-aggregate-helpers.mjs
+          node tests/g25-reference-iteration.mjs
+          node tests/g25-pow-reduce.mjs
+          node tests/g25-borrowed-induction.mjs
+          node tests/g25-graph-wasm.mjs
+          node tests/g25-persistent-calls.mjs
+          AXS_G25_SANITIZE=1 node tests/g25-optional-callback-iterator.mjs
           npm run test:ir
   corpus:
     runs-on: ubuntu-latest

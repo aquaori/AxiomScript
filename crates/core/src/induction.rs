@@ -187,25 +187,61 @@ fn inspect(prefix:&[Inst],header:&[Inst],cond:usize,body:&[Inst],all:&[Inst],def
         }
     }
 }
-// A forward loop bounded by a physical u32 buffer length. This proof
-// does not remove any buffer bounds checks or assume a stable descriptor:
-// even if the length varies, each taken iteration implies i < u32::MAX.
+// A forward index bounded by a physical u32 length, possibly divided
+// by a constant stride >=1. The bound need not be integral or invariant:
+// each taken iteration alone implies i < u32::MAX. All native record
+// alignment, extent and index checks remain in place.
+fn buffer_upper(header:&[Inst],r:usize)->bool{
+    if header.iter().any(|x|matches!(x,Inst::BufferLength{dst,..} if dst.reg==r)){return true;}
+    if let Some((a,b))=header.iter().find_map(|x|match x{
+        Inst::Binary{dst,operator,left,right} if dst.reg==r&&operator=="/"=>Some((left.reg,right.reg)),_=>None
+    }){
+        return header.iter().any(|x|matches!(x,Inst::BufferLength{dst,..} if dst.reg==a))
+            &&header.iter().any(|x|matches!(x,Inst::Number{dst,bits} if *dst==b&&f64::from_bits(*bits).is_finite()&&f64::from_bits(*bits)>=1.0));
+    }
+    false
+}
+// Find the single store on a structured branch path. No nested loops:
+// a store there could execute twice without rechecking the outer bound.
+// Verified SSA definitions and slot dominance make the ancestor prefix
+// sufficient to check the actual increment, without trusting source ASTs.
+fn word_step(xs:&[Inst],prefix:&[&Inst],dominating:&[&Inst],slot:usize,idx:usize)->Option<(usize,usize)>{
+    let mut path=prefix.to_vec();
+    for x in xs{
+        match x{
+            Inst::SlotStore{slot:s,value} if *s==slot=>{
+                let (left,right)=path.iter().find_map(|x|match x{
+                    Inst::Binary{dst,operator,left,right} if dst.reg==value.reg&&operator=="+"=>Some((left.reg,right.reg)),_=>None
+                })?;
+                if left!=idx&&!path.iter().any(|x|matches!(x,Inst::SlotLoad{slot:s,dst} if *s==slot&&dst.reg==left)){return None;}
+                if !path.iter().chain(dominating).any(|x|matches!(x,Inst::Number{dst,bits} if *dst==right&&*bits==1.0f64.to_bits())){return None;}
+                return Some((value.reg,left));
+            }
+            Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{
+                if let Some(step)=word_step(yes,&path,dominating,slot,idx).or_else(||word_step(no,&path,dominating,slot,idx)){return Some(step);}
+            }
+            _=>{}
+        }
+        path.push(x);
+    }
+    None
+}
 fn inspect_buffer(prefix:&[Inst],header:&[Inst],cond:usize,body:&[Inst],all:&[Inst],p:&mut Proofs){
-    if !header.iter().all(|x|matches!(x,Inst::Number{..}|Inst::SlotLoad{..}|Inst::BufferLength{..}|Inst::Binary{..}))
-        ||!matches!(body.last(),Some(Inst::Continue))
-        ||body.iter().any(|x|matches!(x,Inst::If{..}|Inst::Join{..}|Inst::Loop{..}|Inst::Break|Inst::Return{..})){return;}
+    if !header.iter().all(|x|matches!(x,Inst::Number{..}|Inst::SlotLoad{..}|Inst::BufferLength{..}|Inst::Binary{..})){return;}
     let Some((idx,len))=header.iter().find_map(|x|match x{
         Inst::Binary{dst,operator,left,right} if dst.reg==cond&&operator=="<"=>Some((left.reg,right.reg)),_=>None
     })else{return;};
-    if !header.iter().any(|x|matches!(x,Inst::BufferLength{dst,..} if dst.reg==len)){return;}
+    if !buffer_upper(header,len){return;}
     let Some(slot)=header.iter().find_map(|x|match x{Inst::SlotLoad{slot,dst} if dst.reg==idx&&dst.kind==Kind::Num=>Some(*slot),_=>None})else{return;};
-    if stores(all,slot)!=1{return;}
+    if p.slots.contains(&slot)||stores(all,slot)!=1{return;}
     let Some((pos,init))=prefix.iter().enumerate().find_map(|(i,x)|match x{Inst::SlotInit{slot:s,value} if *s==slot=>Some((i,value.reg)),_=>None})else{return;};
-    if !number(&prefix[..pos],init,0.0){return;}
-    let Some((at,step))=body.iter().enumerate().find_map(|(i,x)|match x{Inst::SlotStore{slot:s,value} if *s==slot=>Some((i,value.reg)),_=>None})else{return;};
-    let Some((left,right))=body[..at].iter().find_map(|x|match x{Inst::Binary{dst,operator,left,right} if dst.reg==step&&operator=="+"=>Some((left.reg,right.reg)),_=>None})else{return;};
-    if left!=idx||!(number(&body[..at],right,1.0)||number(header,right,1.0)||number(prefix,right,1.0)){return;}
-    p.word_steps.insert(step,idx);
+    if !prefix[..pos].iter().any(|x|matches!(x,Inst::Number{dst,bits} if *dst==init&&{
+        let v=f64::from_bits(*bits);v>=0.0&&v<=u32::MAX as f64&&v.fract()==0.0&&*bits!=(-0.0f64).to_bits()
+    })){return;}
+    let defs:Vec<_>=prefix.iter().chain(header).collect();
+    let Some((step,left))=word_step(body,&[],&defs,slot,idx)else{return;};
+    if p.steps.contains_key(&step){return;}
+    p.word_steps.insert(step,left);
 }
 fn walk(xs:&[Inst],all:&[Inst],defs:&LengthDefs,p:&mut Proofs){for(i,x)in xs.iter().enumerate(){match x{
     Inst::Loop{header,cond,body}=>{inspect(&xs[..i],header,cond.reg,body,all,defs,p);inspect_buffer(&xs[..i],header,cond.reg,body,all,p);walk(header,all,defs,p);walk(body,all,defs,p);}

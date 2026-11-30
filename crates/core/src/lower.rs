@@ -351,8 +351,7 @@ impl Lower<'_>{
                     if scalar(value)?.kind!=Kind::Bool{return err("logical expression requires boolean operands");}
                     return Ok(value);
                 }
-                if op=="**"{
-                    if !matches!(right.as_ref(),Expr::Num{bits} if bits=="4000000000000000"){return err("only exponent 2 supported");}
+                if op=="**"&&matches!(right.as_ref(),Expr::Num{bits} if bits=="4000000000000000"){
                     let a=scalar(self.expr(left,s,out)?)?;
                     if a.kind!=Kind::Num{return err("square requires number");}
                     let dst=self.new_reg(Kind::Num);
@@ -380,7 +379,7 @@ impl Lower<'_>{
                 let a=scalar(a)?;let b=scalar(b)?;
                 if a.kind!=b.kind{return err("binary type mismatch");}
                 let k=match (op,a.kind){
-                    ("+"|"-"|"*"|"/"|"%"|"min"|"max"|"&"|"|"|"^"|"<<"|">>"|">>>"|"imul",Kind::Num)=>Kind::Num,
+                    ("+"|"-"|"*"|"/"|"%"|"**"|"min"|"max"|"&"|"|"|"^"|"<<"|">>"|">>>"|"imul",Kind::Num)=>Kind::Num,
                     ("&&"|"||",Kind::Bool)=>Kind::Bool,
                     ("<"|">"|"<="|">=",Kind::Num)=>Kind::Bool,
                     ("==="|"!==",_)=>Kind::Bool,

@@ -12,6 +12,13 @@ const c=compileIR(file,opts),w=compileIR(file,{...opts,target:'wasm'});assert.de
 const variants={baseline:{},priorStatic:{specializedFacade:true,reuseResultBuffer:true,lto:true},specialized:{specializedFacade:true,recordArray:true},lookup:{specializedFacade:true,recordArray:true,lookup:true}};
 const funcs={v8:js};for(const [k,o] of Object.entries(variants)){const p=linkAddon(c,path.join(out,k+'.node'),{opt:'3',...o});funcs[k]=(await import(pathToFileURL(p+'.mjs').href)).touchesEraser;}
 const wp=linkIR(w,path.join(out,'eraser.wasm'),{target:'wasm',opt:'3',wasmLookup:true});funcs.wasm=(await import(pathToFileURL(wp+'.mjs').href)).touchesEraser;funcs.wasmLookup=(await import(pathToFileURL(wp+'.lookup.mjs').href)).touchesEraser;
+const archived={};if(process.env.AXS_RECORD_BASELINE){
+ const dir=fs.realpathSync(process.env.AXS_RECORD_BASELINE),report=JSON.parse(fs.readFileSync(path.join(dir,'report.json'),'utf8'));assert.equal(report.summary.source,manifest.commit);assert.deepEqual(report.rows.map(r=>[r.scope,r.inputs]),[['frozen',2099],['long paths',256]]);
+ for(const [k,f] of Object.entries({generic:'baseline.node.mjs',static:'priorStatic.node.mjs',special:'specialized.node.mjs',lookup:'lookup.node.mjs',wasm:'eraser.wasm.mjs',wasmLookup:'eraser.wasm.lookup.mjs'})){
+  const file=path.join(dir,f),native=file.replace(/(?:[.]lookup)?[.]mjs$/,'');
+  archived['prior_'+k]={facade:f,facadeHash:createHash('sha256').update(fs.readFileSync(file)).digest('hex'),binaryHash:createHash('sha256').update(fs.readFileSync(native)).digest('hex')};funcs['prior_'+k]=(await import(pathToFileURL(file).href)).touchesEraser;
+ }
+}
 let seed=0x67124a90;const rand=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)/4294967296;};
 const point=()=>({x:rand(),y:rand(),p:rand(),lamport:Math.floor(rand()*1000)}),nums=[-Infinity,-Number.MAX_VALUE,-1,-0,0,.5,1,0xfe00,0xfe0f,0xe0100,0xe01ef,0x1f3fb,0x1f3ff,0x1f1e6,0x1f1ff,Infinity,NaN];
 // Same random draws as preceding private-kernel suite (distance fixture).
@@ -26,7 +33,8 @@ for(const [scope,inputs] of workloads){
  for(const k of names)for(let i=0;i<5;i++)assert.equal(run(funcs[k]),want);
  for(let i=0;i<15;i++)for(let j=0;j<names.length;j++){const k=names[(i+j)%names.length],start=performance.now();assert.equal(run(funcs[k]),want);samples[k].push(performance.now()-start);}
  const ratios=Object.fromEntries(names.filter(k=>k!=='v8').map(k=>[k,med(samples.v8)/med(samples[k])])),previous=['baseline','priorStatic'].sort((a,b)=>med(samples[a])-med(samples[b]))[0],speedup=Object.fromEntries(names.filter(k=>!['v8','baseline','priorStatic'].includes(k)).map(k=>[k,{ratio:med(samples[previous])/med(samples[k]),wins:samples[k].filter((v,i)=>v<samples[previous][i]).length}]));
- const row={scope,inputs:inputs.length,previous,ratios,speedup,samples};rows.push(row);console.log('RECORD_ARRAY_PERF '+JSON.stringify({...row,samples:undefined}));
+ const priorNames=Object.keys(archived),strongestPrior=priorNames.sort((a,b)=>med(samples[a])-med(samples[b]))[0],archivedComparison=strongestPrior?Object.fromEntries(names.filter(k=>k!=='v8'&&!priorNames.includes(k)).map(k=>[k,{previous:strongestPrior,ratio:med(samples[strongestPrior])/med(samples[k]),wins:samples[k].filter((v,i)=>v<samples[strongestPrior][i]).length}])):null;
+ const row={scope,inputs:inputs.length,previous,ratios,speedup,archivedComparison,samples};rows.push(row);console.log('RECORD_ARRAY_PERF '+JSON.stringify({...row,samples:undefined}));
 }
-const summary={checks,source:manifest.commit,cpu:os.cpus()[0]?.model,scope:'complete checked ordinary record-array input interface; original function and prior ABI, no prepacked input'};
+const summary={checks,source:manifest.commit,archived,cpu:os.cpus()[0]?.model,scope:'complete checked ordinary record-array input interface; original function and prior ABI, no prepacked input'};
 fs.writeFileSync(path.join(out,'report.json'),JSON.stringify({summary,rows},null,2));console.log('RECORD_ARRAY_SUMMARY '+JSON.stringify(summary));

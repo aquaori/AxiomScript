@@ -15,8 +15,15 @@ try{
    assert(Object.is(interpret(r.cir,name,args).value,exp),name+' interpreter');
    assert(Object.is(instance.exports[name](...args),typeof exp==='boolean'?Number(exp):exp),name+' wasm');count++;
  }
- for(const code of ['export function f(x:number):number{return x**3;}']){
-   const p=path.join(dir,'bad.ts');fs.writeFileSync(p,code);assert.throws(()=>compileIR(p));
+ // General powers are now supported in verified CIR; the former rejection
+ // test must exercise the newly accepted behavior rather than reject it.
+ const powSource=path.join(dir,'pow.ts');
+ fs.writeFileSync(powSource,'export function f(x:number):number{return x**3;}');
+ const powIR=compileIR(powSource,{target:'wasm'}),powWasm=linkIR(powIR,path.join(dir,'pow.wasm'),{target:'wasm'});
+ const powInstance=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(powWasm)));
+ for(const x of vs){
+   assert(Object.is(interpret(powIR.cir,'f',[x]).value,x**3));
+   assert(Object.is(powInstance.exports.f(x),x**3));count++;
  }
  const native=linkIR(compileIR('examples/math.ts',{entries:['remainder','remainderAssign']}),path.join(dir,'rem-native'),{dispatch:true,opt:'3'});
  for(const a of vs)for(const b of vs){

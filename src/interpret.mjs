@@ -25,7 +25,7 @@ export function interpret(module,name,args,{fuel=1000000,depthLimit=128}={}){
         }
         case 'binary':{
           const a=scalar(x.left),b=scalar(x.right);
-          const ops={'+':()=>a+b,'-':()=>a-b,'*':()=>a*b,'/':()=>a/b,'%':()=>a%b,'<':()=>a<b,'>':()=>a>b,'<=':()=>a<=b,'>=':()=>a>=b,'min':()=>Math.min(a,b),'max':()=>Math.max(a,b),'&&':()=>a&&b,'||':()=>a||b,'===':()=>a===b,'!==':()=>a!==b,'&':()=>a&b,'|':()=>a|b,'^':()=>a^b,'<<':()=>a<<b,'>>':()=>a>>b,'>>>':()=>a>>>b,'imul':()=>Math.imul(a,b)};
+          const ops={'+':()=>a+b,'-':()=>a-b,'*':()=>a*b,'/':()=>a/b,'%':()=>a%b,'**':()=>a**b,'<':()=>a<b,'>':()=>a>b,'<=':()=>a<=b,'>=':()=>a>=b,'min':()=>Math.min(a,b),'max':()=>Math.max(a,b),'&&':()=>a&&b,'||':()=>a||b,'===':()=>a===b,'!==':()=>a!==b,'&':()=>a&b,'|':()=>a|b,'^':()=>a^b,'<<':()=>a<<b,'>>':()=>a>>b,'>>>':()=>a>>>b,'imul':()=>Math.imul(a,b)};
           if(!Object.hasOwn(ops,x.operator))throw Error('invalid binary operation');
           regs.set(x.dst.reg,ops[x.operator]());break;
         }
