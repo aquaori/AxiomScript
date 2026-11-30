@@ -27,5 +27,12 @@ try{
  const bits={op:'num',bits:'0000000000000000'};
  const forged={version:1,functions:[{name:'f',exported:true,params:[{id:0,kind:'num'},{id:1,kind:'num'}],ret:'num',body:[{op:'vec_init',id:2,items:[bits]},{op:'return',value:{op:'vec_reduce',id:2,function:'f',initial:bits}}]}]};
  assert.throws(()=>compileGraphHIR(forged),/recursive/);checks++;
+ // CLI semantic and native build must route the same feature flag.
+ fs.writeFileSync(file,'export function run(n:number):number{const a=[n,1,2];let s=0;for(const x of a)s+=x;return s;}');
+ const cli=path.resolve('src/axs.mjs'),cliBin=path.join(dir,'cli-vec');
+ run(process.execPath,[cli,'graph',file,'--native-vectors','on','--entry','run','--out',cliBin]);assert.equal(run(cliBin,[5]),'8');checks++;
+ const report=JSON.parse(run(process.execPath,[cli,'semantic',file,'--backend','graph','--native-vectors','on']));
+ assert(report.functions.some(f=>f.direct.reads.includes('vector')));checks++;
+ const no=spawnSync(process.execPath,[cli,'semantic',file,'--native-vectors','on'],{encoding:'utf8'});assert.notEqual(no.status,0);checks++;
  console.log('G20_VECTOR '+JSON.stringify({checks,negative:4,asanUbsan:true,scope:'dense nonescaping numeric vectors with live-length iteration, ordered variadic push, pure scalar reducer and function-scope release'}));
 }finally{fs.rmSync(dir,{recursive:true,force:true});}
