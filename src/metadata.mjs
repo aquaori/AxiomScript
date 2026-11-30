@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
+const batchDecl=f=>'export function '+f.name+'_batch(input: Float64Array, output: Float64Array'+Array.from({length:f.buffers||0},(_,i)=>', shared'+i+': Float64Array').join('')+'): void;';
 const type=k=>k==='num'?'number':k==='bool'?'boolean':'Float64Array';
 const paramType=p=>p.kind==='record_array'?'ReadonlyArray<'+paramType({...p,kind:'record'})+'>':p.kind==='record'?'{ '+p.fields.map(f=>'readonly '+JSON.stringify(f.name)+': '+type(f.kind)).join('; ')+' }':type(p.kind);
 function writeValueFacade(result,out,valueABI){
@@ -51,7 +52,7 @@ function writeValueFacade(result,out,valueABI){
     source.push("const bulk"+i+"=raw["+JSON.stringify(f.name+'_batch')+"];","export {bulk"+i+" as "+f.name+"_batch};");
   }
   fs.writeFileSync(out+'.mjs',source.join('\n')+'\n');
-  fs.writeFileSync(out+'.d.mts',specs.map(f=>'export function '+f.name+'('+f.params.map((p,i)=>'arg'+i+': '+paramType(p)).join(', ')+'): '+type(f.ret)+';').concat((result.batch_exports||[]).filter(f=>!logical.has(f.name)).map(f=>'export function '+f.name+'_batch(input: Float64Array, output: Float64Array): void;')).join('\n')+'\n');
+  fs.writeFileSync(out+'.d.mts',specs.map(f=>'export function '+f.name+'('+f.params.map((p,i)=>'arg'+i+': '+paramType(p)).join(', ')+'): '+type(f.ret)+';').concat((result.batch_exports||[]).filter(f=>!logical.has(f.name)).map(batchDecl)).join('\n')+'\n');
 }
 export function writeMetadata(result,out,target){
   const hash=s=>createHash('sha256').update(s).digest('hex');
@@ -60,7 +61,7 @@ export function writeMetadata(result,out,target){
   fs.writeFileSync(out+'.manifest.json',JSON.stringify(meta,null,2)+'\n');
   if(target==='addon'){
     const declarations=result.exports.map(f=>'export function '+f.name+'('+f.params.map((k,i)=>'arg'+i+': '+type(k)).join(', ')+'): '+type(f.ret)+';');
-    for(const f of result.batch_exports||[])declarations.push('export function '+f.name+'_batch(input: Float64Array, output: Float64Array): void;');
+    for(const f of result.batch_exports||[])declarations.push(batchDecl(f));
     fs.writeFileSync(out+'.d.ts',declarations.join('\n')+'\n');
     writeValueFacade(result,out,valueABI);
   }
