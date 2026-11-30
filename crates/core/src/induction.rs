@@ -8,6 +8,7 @@ pub struct Proofs{
     pub slots:BTreeSet<usize>,
     pub integral:BTreeSet<usize>, // every finite reaching value is an integer
     pub magnitude:BTreeMap<usize,f64>, // finite bounded or NaN, never infinity
+    pub nonnegative:BTreeSet<usize>, // nonnegative or NaN; excludes negative zero
     pub safe:BTreeSet<(usize,usize)>, // (owned object, guarded header register)
     pub steps:BTreeMap<usize,(usize,bool)>, // result -> (header register, decrement)
     pub bound_loads:BTreeSet<usize>, // exact length loaded from an unchanged scalar slot
@@ -276,4 +277,36 @@ fn magnitude_regs(f:&cir::Function)->BTreeMap<usize,f64>{
     }
     known.into_iter().filter_map(|(k,b)|match k{Reg(r)=>Some((r,b)),_=>None}).collect()
 }
-pub fn derive(f:&cir::Function)->Proofs{let mut p=Proofs::default();let mut defs=LengthDefs::default();defs.scan(&f.body);walk(&f.body,&f.body,&defs,&mut p);p.integral=integral_regs(f);p.magnitude=magnitude_regs(f);p}
+// Greatest fixed point of sign facts over all verified slot definitions.
+// Positive zero is included, negative zero is excluded. NaN is allowed.
+// No assumptions on function arguments or loop trip counts.
+fn nonnegative_regs(f:&cir::Function)->BTreeSet<usize>{
+    #[derive(Clone,Copy,Ord,PartialOrd,Eq,PartialEq)]
+    enum Key{Reg(usize),Slot(usize)}
+    use Key::{Reg,Slot};
+    type Rules=BTreeMap<Key,Vec<Option<Vec<Key>>>>;
+    fn add(r:&mut Rules,k:Key,d:Option<Vec<Key>>){r.entry(k).or_default().push(d);}
+    fn scan(xs:&[Inst],r:&mut Rules,init:&mut BTreeSet<usize>){
+        for x in xs{match x{
+            Inst::Number{dst,bits}=>{let v=f64::from_bits(*bits);add(r,Reg(*dst),if v.is_nan()||!v.is_sign_negative(){Some(vec![])}else{None});},
+            Inst::SlotInit{slot,value}=>{init.insert(*slot);add(r,Slot(*slot),if value.kind==Kind::Num{Some(vec![Reg(value.reg)])}else{None});},
+            Inst::SlotStore{slot,value}=>add(r,Slot(*slot),if value.kind==Kind::Num{Some(vec![Reg(value.reg)])}else{None}),
+            Inst::SlotLoad{slot,dst}=>add(r,Reg(dst.reg),if dst.kind==Kind::Num{Some(vec![Slot(*slot)])}else{None}),
+            Inst::Binary{dst,operator,left,right}=>add(r,Reg(dst.reg),if dst.kind==Kind::Num{match operator.as_str(){
+                "+"|"*"|"min"|"max"=>Some(vec![Reg(left.reg),Reg(right.reg)]),
+                "%"=>Some(vec![Reg(left.reg)]),_=>None
+            }}else{None}),
+            Inst::Select{dst,yes,no,..}=>add(r,Reg(dst.reg),if dst.kind==Kind::Num{Some(vec![Reg(yes.reg),Reg(no.reg)])}else{None}),
+            Inst::OwnedLength{dst,..}|Inst::BufferLength{dst,..}=>add(r,Reg(dst.reg),Some(vec![])),
+            Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{scan(yes,r,init);scan(no,r,init);},
+            Inst::Loop{header,body,..}=>{scan(header,r,init);scan(body,r,init);},
+            _=>{}
+        }}
+    }
+    let mut rules=Rules::new();let mut init=BTreeSet::new();scan(&f.body,&mut rules,&mut init);
+    for p in &f.params{add(&mut rules,Reg(p.reg),None);}
+    let mut valid:BTreeSet<_>=rules.iter().filter_map(|(k,rs)|if rs.iter().all(Option::is_some)&&match k{Reg(_)=>true,Slot(s)=>init.contains(s)}{Some(*k)}else{None}).collect();
+    loop{let next:BTreeSet<_>=valid.iter().filter(|k|rules[*k].iter().all(|r|r.as_ref().is_some_and(|deps|deps.iter().all(|d|valid.contains(d))))).copied().collect();if next==valid{break;}valid=next;}
+    valid.into_iter().filter_map(|k|match k{Reg(r)=>Some(r),_=>None}).collect()
+}
+pub fn derive(f:&cir::Function)->Proofs{let mut p=Proofs::default();let mut defs=LengthDefs::default();defs.scan(&f.body);walk(&f.body,&f.body,&defs,&mut p);p.integral=integral_regs(f);p.magnitude=magnitude_regs(f);p.nonnegative=nonnegative_regs(f);p}

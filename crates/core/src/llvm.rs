@@ -18,7 +18,7 @@ fn scan(xs:&[Inst],fields:&mut BTreeSet<(String,Kind)>,objects:&mut BTreeSet<usi
         _=>{}
     }}
 }
-struct Emitter<'a>{out:String,target:Target,plan:Option<&'a FunctionPlan>,seq:usize,checked:bool,fallible:BTreeSet<String>,induction:crate::induction::Proofs,use_induction:bool,zero_elision:bool,rem_specialization:bool,rem_constants:BTreeSet<(u32,bool)>}
+struct Emitter<'a>{out:String,target:Target,plan:Option<&'a FunctionPlan>,seq:usize,checked:bool,fallible:BTreeSet<String>,induction:crate::induction::Proofs,use_induction:bool,zero_elision:bool,rem_specialization:bool,rem_constants:BTreeSet<(u32,bool,bool)>}
 impl<'a> Emitter<'a>{
     fn fresh(&mut self)->usize{let x=self.seq;self.seq+=1;x}
     fn line(&mut self,s:impl AsRef<str>){self.out.push_str("  ");self.out.push_str(s.as_ref());self.out.push('\n');}
@@ -170,6 +170,12 @@ impl<'a> Emitter<'a>{
                             let n=d as u32;
                             if self.induction.magnitude.get(&left.reg).is_some_and(|b|*b<2.0*d){
                                 let x=left.reg;
+                                if self.induction.nonnegative.contains(&x){
+                                    let cmp=self.fresh();let sub=self.fresh();
+                                    self.line(format!("%t{cmp} = fcmp oge double %r{x}, 0x{:016X}",d.to_bits()));
+                                    self.line(format!("%t{sub} = fsub double %r{x}, 0x{:016X}",d.to_bits()));
+                                    self.line(format!("%r{} = select i1 %t{cmp}, double %t{sub}, double %r{x} ; axs bounded remainder nonnegative",dst.reg));continue;
+                                }
                                 // On [-2d,2d], one exact subtraction/addition
                                 // suffices. Sterbenz exactness; NaN selects x.
                                 // No infinity is admitted by the bound proof.
@@ -188,8 +194,9 @@ impl<'a> Emitter<'a>{
                                 self.line(format!("%r{} = bitcast i64 %t{signed} to double ; axs bounded remainder",dst.reg));continue;
                             }
                             let integral=self.induction.integral.contains(&left.reg);
-                            self.rem_constants.insert((n,integral));
-                            let suffix=if integral{"_integral"}else{""};
+                            let nonnegative=integral&&self.induction.nonnegative.contains(&left.reg);
+                            self.rem_constants.insert((n,integral,nonnegative));
+                            let suffix=if nonnegative{"_unsigned"}else if integral{"_integral"}else{""};
                             self.line(format!("%r{} = call double @axs_rem_i32_{n}{suffix}(double %r{})",dst.reg,left.reg));continue;
                         }
                     }
@@ -410,7 +417,7 @@ impl<'a> Emitter<'a>{
     }
     fn function(&mut self,f:&Function,p:&'a FunctionPlan,attr:Option<usize>){
         self.plan=Some(p);self.induction=if self.use_induction||self.zero_elision{crate::induction::derive(f)}else{crate::induction::Proofs::default()};
-        if !self.use_induction{self.induction.integral.clear();self.induction.magnitude.clear();self.induction.slots.clear();self.induction.safe.clear();self.induction.steps.clear();self.induction.compares.clear();self.induction.bound_loads.clear();}
+        if !self.use_induction{self.induction.integral.clear();self.induction.magnitude.clear();self.induction.nonnegative.clear();self.induction.slots.clear();self.induction.safe.clear();self.induction.steps.clear();self.induction.compares.clear();self.induction.bound_loads.clear();}
         if !self.zero_elision{self.induction.zero_elided.clear();}
         let params=f.params.iter().map(|v|if v.kind==Kind::Buffer{format!("ptr %p{}, i32 %n{}",v.reg,v.reg)}else{format!("{} %{}{}",abi(v.kind),if v.kind==Kind::Num{"r"}else{"a"},v.reg)}).collect::<Vec<_>>().join(", ");
         let linkage=if f.exported{""}else{"internal "};
@@ -518,14 +525,32 @@ pub fn emit_config_with_rem(m:Verified<'_>,target:Target,mode:Mode,budget:usize,
         e.function(f,plan,attr);
     }
     for (id,name) in attrs{let _=writeln!(e.out,"attributes #{id} = {{ \"wasm-export-name\"=\"{name}\" }}");}
-    for (d,integral) in &e.rem_constants{
+    for (d,integral,nonnegative) in &e.rem_constants{
         // fptosi executes only after ordered int32 range check. Round-trip
         // ensures the dividend is integral before srem. Positive divisor
         // excludes both zero and INT_MIN/-1 overflow. ORing the original
         // sign bit preserves the JS sign of zero. Slow path is identical
         // IEEE remainder with the magnitude of the constant divisor.
         let bits=(*d as f64).to_bits();
-        let suffix=if *integral{"_integral"}else{""};
+        let suffix=if *nonnegative{"_unsigned"}else if *integral{"_integral"}else{""};
+        if *nonnegative{
+            let _=writeln!(e.out,r#"
+define internal double @axs_rem_i32_{d}{suffix}(double %x) alwaysinline {{
+entry:
+  %ok = fcmp olt double %x, 0x41F0000000000000
+  br i1 %ok, label %fast, label %slow
+fast:
+  %i = fptoui double %x to i32
+  %r = urem i32 %i, {d}
+  %v = uitofp i32 %r to double
+  ret double %v
+slow:
+  %other = call double @axs_number_rem(double %x, double 0x{bits:016X})
+  ret double %other
+}}
+"#);
+            continue;
+        }
         let exact=if *integral{"  br label %fast"}else{"  %back = sitofp i32 %i to double\n  %exact = fcmp oeq double %x, %back\n  br i1 %exact, label %fast, label %slow"};
         let _=writeln!(e.out,r#"
 define internal double @axs_rem_i32_{d}{suffix}(double %x) alwaysinline {{
