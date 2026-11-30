@@ -1,7 +1,8 @@
 
 ; IEEE-754 finite remainder, no libm or runtime import.
 ; Normalized mantissas are 53-bit nonzero integers, and exponent
-; subtraction bounds the reduction loop to at most 2098 steps.
+; subtraction bounds exponent differences to 2097; 11-bit chunks
+; require at most 191 reductions without integer overflow.
 declare i64 @llvm.ctlz.i64(i64, i1 immarg)
 define internal double @axs_number_rem(double %x, double %y) {
 entry:
@@ -76,21 +77,26 @@ normalize:
   %ae = select i1 %an, i64 %ea0, i64 %aexp0
   %be = select i1 %bn, i64 %eb0, i64 %bexp0
   %diff = sub i64 %ae, %be
+  %ge0 = icmp uge i64 %am, %bm
+  %sub0 = sub i64 %am, %bm
+  %r0 = select i1 %ge0, i64 %sub0, i64 %am
   br label %reduce
 reduce:
-  %m = phi i64 [ %am, %normalize ], [ %shifted, %advance ]
+  %r = phi i64 [ %r0, %normalize ], [ %rem, %advance ]
   %d = phi i64 [ %diff, %normalize ], [ %next, %advance ]
-  %ge = icmp uge i64 %m, %bm
-  %sub = sub i64 %m, %bm
-  %r = select i1 %ge, i64 %sub, i64 %m
   %rz = icmp eq i64 %r, 0
   br i1 %rz, label %zero, label %check_end
 check_end:
   %end = icmp eq i64 %d, 0
   br i1 %end, label %encode, label %advance
 advance:
-  %shifted = shl i64 %r, 1
-  %next = sub i64 %d, 1
+  ; r < bm < 2^53, so up to eleven shifts fit in unsigned i64.
+  ; (r * 2^step) mod bm is equivalent to step single-bit reductions.
+  %more = icmp ugt i64 %d, 11
+  %step = select i1 %more, i64 11, i64 %d
+  %shifted = shl i64 %r, %step
+  %rem = urem i64 %shifted, %bm
+  %next = sub i64 %d, %step
   br label %reduce
 encode:
   %clz = call i64 @llvm.ctlz.i64(i64 %r, i1 false)
