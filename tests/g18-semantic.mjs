@@ -37,5 +37,21 @@ try{
  write('leaf.js','export default function(x){return x+1;}');assert.throws(()=>extractHIR(file,{entries:['run']}),/TS7006|implicitly has an/);checks++;
  write('leaf.js','/** @param {number} x */\nexport default function(x){return x+1;}\nconsole.log("side effect");');assert.throws(()=>extractHIR(file,{entries:['run']}),/only plain/);checks++;
  write('only.d.ts','export function f(x:number):number;');fs.writeFileSync(file,'import {f} from "./only.js";export function run(n:number):number{return f(n);}');assert.throws(()=>extractHIR(file,{entries:['run']}),/checked JS\/TS source module/);checks++;
- console.log('G18_SEMANTIC '+JSON.stringify({checks,negative:malformed.length+3,checkedModuleResolution:true,cir:true,graph:true,cli:true,recursiveEffects:true,scope:'statement CFG and may-effects, not a memory certificate'}));
+ // Untrusted HIR, checked independently of backend type/definite-init code.
+ const zero={op:'num',bits:'0000000000000000'},var1={op:'var',id:1},assign={op:'assign',id:1,value:zero},ret={op:'return',value:var1},decl={op:'declare',id:1},flag={op:'var',id:0};
+ const unit=body=>({version:1,functions:[{name:'f',exported:true,params:[{id:0,kind:'bool'}],ret:'num',body}]});
+ const badInit=[
+  [decl,ret],
+  [decl,{op:'if',cond:flag,yes:[assign],no:[]},ret],
+  [decl,{op:'while',cond:flag,body:[assign]},ret],
+  [decl,{op:'assign',id:1,value:var1},ret],
+  [decl,{op:'while',cond:flag,body:[{op:'if',cond:flag,yes:[{op:'continue'}],no:[]},assign]},ret],
+  [{op:'let',id:1,mutable:false,value:zero},assign,ret],
+  [{op:'while',cond:flag,body:[decl,{op:'if',cond:flag,yes:[assign],no:[]},ret]},{op:'return',value:zero}]
+ ];
+ for(const b of badInit){assert.throws(()=>analyzeSemanticHIR(unit(b)),/uninitialized|immutable/);checks++;}
+ for(const b of [[decl,{op:'if',cond:flag,yes:[assign],no:[assign]},ret],[decl,{op:'if',cond:flag,yes:[assign],no:[{op:'return',value:zero}]},ret],[decl,assign,{op:'while',cond:flag,body:[assign,{op:'continue'}]},ret]]){
+  const a=analyzeSemanticHIR(unit(b));assert(!a.functions[0].initialization.normalFallthrough);checks++;
+ }
+ console.log('G18_SEMANTIC '+JSON.stringify({checks,negative:malformed.length+10,definiteInitialization:true,checkedModuleResolution:true,cir:true,graph:true,cli:true,recursiveEffects:true,scope:'statement CFG and may-effects, not a memory certificate'}));
 }finally{fs.rmSync(dir,{recursive:true,force:true});}

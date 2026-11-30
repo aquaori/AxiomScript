@@ -35,6 +35,30 @@ const effect=()=>Object.fromEntries([...flags.map(k=>[k,false]),...sets.map(k=>[
 function merge(a,b){let changed=false;for(const k of flags)if(b[k]&&!a[k]){a[k]=true;changed=true;}for(const k of sets)for(const v of b[k])if(!a[k].has(v)){a[k].add(v);changed=true;}return changed;}
 const serial=e=>Object.fromEntries([...flags.map(k=>[k,e[k]]),...sets.map(k=>[k,[...e[k]].sort()])]);
 function hash(x){return createHash('sha256').update(JSON.stringify(x)).digest('hex');}
+// Independent forward must-initialization over the structured statement CFG.
+// Reachability is conservative (no value feasibility assumptions). On normal
+// edges, a declaration without an initializer kills its previous fact, even
+// on re-entry into a loop. At merges only facts present on every path survive.
+function definiteInitialization(f,edges,transfers){
+ const succ=new Map();
+ for(const {from,to,kind} of edges){if(kind==='may-fail')continue;const a=succ.get(from)??[];a.push(to);succ.set(from,a);}
+ const state=new Map([['entry',new Set(f.params.map(p=>p.id))]]),queue=['entry'],queued=new Set(queue);
+ let cursor=0,work=0;
+ while(cursor<queue.length){
+  const n=queue[cursor++];queued.delete(n);
+  const before=state.get(n),out=new Set(before),t=transfers.get(n);
+  work+=1+before.size;if(work>2000000)fail(f.name,'definite initialization analysis budget exceeded');
+  if(t?.kill!==undefined)out.delete(t.kill);
+  if(t?.gen!==undefined)out.add(t.gen);
+  for(const to of succ.get(n)??[]){
+   const old=state.get(to),next=old?new Set([...old].filter(x=>out.has(x))):new Set(out);
+   work+=1+next.size+(old?.size??0);if(work>2000000)fail(f.name,'definite initialization analysis budget exceeded');
+   if(!old||old.size!==next.size){state.set(to,next);if(!queued.has(to)){queue.push(to);queued.add(to);}}
+  }
+ }
+ for(const [n,t] of transfers){const before=state.get(n);if(!before)continue;for(const x of t.reads)if(!before.has(x))fail(f.name+' '+n,'possibly uninitialized binding '+x);}
+ return {reachableNodes:state.size,normalFallthrough:state.has('fallthrough'),work};
+}
 export function analyzeSemanticHIR(hir){
  if(!obj(hir)||hir.version!==1||!Array.isArray(hir.functions)||!hir.functions.length)fail('module','unsupported HIR version or empty functions');
  const signatures=new Map(),rows=[];
@@ -48,7 +72,7 @@ export function analyzeSemanticHIR(hir){
  const results=[];
  for(const f of rows){
   const allocatedIds=new Set(f.params.map(p=>p.id)),direct=effect(),nodes=[],callSites=[];
-  const nodeEffects=new Map(), edges=[];
+  const nodeEffects=new Map(), edges=[],transfers=new Map(),mutable=new Map(f.params.map(p=>[p.id,true]));
   const env0=new Map(f.params.map(p=>[p.id,p.kind==='buffer'?'value':p.kind==='unknown'?'value':'value']));
   const declare=(env,n,kind,at)=>{if(!id(n)||allocatedIds.has(n))fail(at,'duplicate or invalid binding');allocatedIds.add(n);env.set(n,kind);};
   const lookup=(env,n,kind,at)=>{if(!id(n)||!env.has(n)||(kind&&env.get(n)!==kind))fail(at,'invalid binding scope or category '+n);};
@@ -60,7 +84,7 @@ export function analyzeSemanticHIR(hir){
     case 'num':if(typeof x.bits!=='string'||!/^[0-9a-f]{16}$/i.test(x.bits))fail(at,'invalid binary64 bits');break;
     case 'bool':if(typeof x.value!=='boolean')fail(at,'invalid boolean');break;
     case 'null':break;
-    case 'var':lookup(env,x.id,'value',at);break;
+    case 'var':lookup(env,x.id,'value',at);e.localReads.add(x.id);break;
     case 'object':{const seen=new Set();for(const [i,v] of array(x.fields,at).entries()){schema(v,at,['name','value']);if(!name(v.name)||seen.has(v.name))fail(at,'invalid or duplicate object field');seen.add(v.name);sub(v.value,'fields.'+i);}e.mayAllocate=e.mayFail=true;break;}
     case 'array':case 'typed_array':array(x.items,at).forEach((v,i)=>sub(v,'items.'+i));if(x.op==='typed_array'&&x.length!==null&&!id(x.length))fail(at,'invalid typed array length');e.mayAllocate=e.mayFail=true;break;
     case 'owned_array':sub(x.length,'length');e.mayAllocate=e.mayFail=true;break;
@@ -72,8 +96,8 @@ export function analyzeSemanticHIR(hir){
     case 'unary':if(!unary.has(x.operator))fail(at,'unsupported unary operator');sub(x.value,'value');break;
     case 'binary':if(!binary.has(x.operator))fail(at,'unsupported binary operator');sub(x.left,'left');sub(x.right,'right');break;
     case 'call':{const callee=signatures.get(x.function);if(!callee||!Array.isArray(x.args)||callee.params.length!==x.args.length)fail(at,'unknown call or arity');x.args.forEach((v,i)=>sub(v,'args.'+i));e.calls.add(x.function);callSites.push({at,callee:x.function,argumentBindings:x.args.map(v=>v.op==='var'?v.id:null)});break;}
-    case 'vec_size':case 'vec_get':case 'vec_pop':case 'vec_reduce':lookup(env,x.id,'vector',at);e.reads.add('vector');if(x.op==='vec_get')sub(x.index,'index');if(x.op==='vec_get'||x.op==='vec_pop')sub(x.fallback,'fallback');if(x.op==='vec_pop'){e.writes.add('vector');e.mayMutateReference=true;}if(x.op==='vec_reduce'){sub(x.initial,'initial');const f=signatures.get(x.function);if(!f||f.params.length!==2||f.params.some(p=>p.kind!=='num')||f.ret!=='num')fail(at,'invalid reducer');e.calls.add(x.function);e.mayLoop=true;}break;
-    case 'map_size':case 'map_get':case 'map_has':case 'map_remove':lookup(env,x.id,'map',at);e.reads.add('collection');if(x.op!=='map_size')sub(x.key,'key');if(x.op==='map_get')sub(x.fallback,'fallback');if(x.op==='map_remove'){e.writes.add('collection');e.mayMutateReference=true;}break;
+    case 'vec_size':case 'vec_get':case 'vec_pop':case 'vec_reduce':lookup(env,x.id,'vector',at);e.localReads.add(x.id);e.reads.add('vector');if(x.op==='vec_get')sub(x.index,'index');if(x.op==='vec_get'||x.op==='vec_pop')sub(x.fallback,'fallback');if(x.op==='vec_pop'){e.writes.add('vector');e.mayMutateReference=true;}if(x.op==='vec_reduce'){sub(x.initial,'initial');const f=signatures.get(x.function);if(!f||f.params.length!==2||f.params.some(p=>p.kind!=='num')||f.ret!=='num')fail(at,'invalid reducer');e.calls.add(x.function);callSites.push({at,callee:x.function,argumentBindings:[null,null],implicit:'vector-reducer'});e.mayLoop=true;}break;
+    case 'map_size':case 'map_get':case 'map_has':case 'map_remove':lookup(env,x.id,'map',at);e.localReads.add(x.id);e.reads.add('collection');if(x.op!=='map_size')sub(x.key,'key');if(x.op==='map_get')sub(x.fallback,'fallback');if(x.op==='map_remove'){e.writes.add('collection');e.mayMutateReference=true;}break;
    }
   }
   // First walk in source order, recording lexical scope and local effects.
@@ -82,16 +106,16 @@ export function analyzeSemanticHIR(hir){
    for(const [i,x] of array(xs,at).entries()){
     const loc=at+'.'+i;if(!obj(x)||!Object.hasOwn(stmtSpec,x.op))fail(loc,'unsupported statement '+x?.op);
     schema(x,loc,['op',...stmtSpec[x.op]],['span']);if(x.span!==undefined&&typeof x.span!=='string')fail(loc,'invalid span');
-    const e=effect();nodeEffects.set(loc,e);
+    const e=effect();e.localReads=new Set();nodeEffects.set(loc,e);const t={reads:e.localReads};transfers.set(loc,t);
     const sub=(v,k)=>expression(v,env,e,loc+'.'+k),field=()=>{if(!name(x.field))fail(loc,'invalid field');return x.field;};
     switch(x.op){
-     case 'let':if(typeof x.mutable!=='boolean')fail(loc,'invalid mutability');sub(x.value,'value');declare(env,x.id,'value',loc);break;
-     case 'declare':declare(env,x.id,'value',loc);break;
-     case 'assign':lookup(env,x.id,'value',loc);sub(x.value,'value');break;
-     case 'vec_init':array(x.items,loc).forEach((v,i)=>sub(v,'items.'+i));declare(env,x.id,'vector',loc);e.mayAllocate=e.mayFail=true;break;
-     case 'vec_push':lookup(env,x.id,'vector',loc);sub(x.value,'value');e.writes.add('vector');e.mayAllocate=e.mayFail=e.mayMutateReference=true;break;
-     case 'map_init':declare(env,x.id,'map',loc);e.mayAllocate=e.mayFail=true;break;
-     case 'map_set':case 'map_delete':case 'map_clear':lookup(env,x.id,'map',loc);if(x.op!=='map_clear')sub(x.key,'key');if(x.op==='map_set'){sub(x.value,'value');e.mayAllocate=e.mayFail=true;}e.writes.add('collection');e.mayMutateReference=true;break;
+     case 'let':if(typeof x.mutable!=='boolean')fail(loc,'invalid mutability');sub(x.value,'value');declare(env,x.id,'value',loc);mutable.set(x.id,x.mutable);t.gen=x.id;break;
+     case 'declare':declare(env,x.id,'value',loc);mutable.set(x.id,true);t.kill=x.id;break;
+     case 'assign':lookup(env,x.id,'value',loc);if(!mutable.get(x.id))fail(loc,'assignment to immutable binding '+x.id);sub(x.value,'value');t.gen=x.id;break;
+     case 'vec_init':array(x.items,loc).forEach((v,i)=>sub(v,'items.'+i));declare(env,x.id,'vector',loc);t.gen=x.id;e.mayAllocate=e.mayFail=true;break;
+     case 'vec_push':lookup(env,x.id,'vector',loc);e.localReads.add(x.id);sub(x.value,'value');e.writes.add('vector');e.mayAllocate=e.mayFail=e.mayMutateReference=true;break;
+     case 'map_init':declare(env,x.id,'map',loc);t.gen=x.id;e.mayAllocate=e.mayFail=true;break;
+     case 'map_set':case 'map_delete':case 'map_clear':lookup(env,x.id,'map',loc);e.localReads.add(x.id);if(x.op!=='map_clear')sub(x.key,'key');if(x.op==='map_set'){sub(x.value,'value');e.mayAllocate=e.mayFail=true;}e.writes.add('collection');e.mayMutateReference=true;break;
      case 'set':case 'update_field':case 'delete_optional':sub(x.object,'object');e.writes.add('field:'+field());e.mayMutateReference=e.mayFail=true;if(x.op==='update_field'){if(!binary.has(x.operator))fail(loc,'unsupported field update');e.reads.add('field:'+x.field);}if(x.op!=='delete_optional')sub(x.value,'value');break;
      case 'set_index':case 'set_dynamic_index':sub(x.object,'object');if(x.op==='set_index'){if(!id(x.index))fail(loc,'invalid fixed index');}else sub(x.index,'index');sub(x.value,'value');e.writes.add('index');e.mayMutateReference=e.mayFail=true;break;
      case 'if':sub(x.cond,'cond');block(x.yes,new Map(env),loc+'.yes',loops,depth+1);block(x.no,new Map(env),loc+'.no',loops,depth+1);break;
@@ -125,7 +149,8 @@ export function analyzeSemanticHIR(hir){
    }return entry;
   }
   addEdge('entry',cfg(f.body,'body','fallthrough',null),'enter');
-  results.push({f,direct,transitive:effect(),nodes,edges,nodeEffects,callSites});
+  const initialization=definiteInitialization(f,edges,transfers);
+  results.push({f,direct,transitive:effect(),nodes,edges,nodeEffects,callSites,initialization});
  }
  const byName=new Map(results.map(r=>[r.f.name,r]));
  for(const r of results)merge(r.transitive,r.direct);
@@ -139,8 +164,8 @@ export function analyzeSemanticHIR(hir){
  for(const r of results)for(const [loc,e] of r.nodeEffects){
   if(e.mayFail||[...e.calls].some(n=>byName.get(n).transitive.mayFail))r.edges.push({from:loc,to:'failure',kind:'may-fail'});
  }
- const report={version:1,hirDigest:hash(hir),scope:'structured HIR v1; lexical categories and statement CFG; conservative may-effects, not an HTE transition proof or type/definite-init verifier',fixedPointRounds:rounds,
-  functions:results.map(({f,direct,transitive,nodes,edges,callSites})=>({name:f.name,exported:f.exported,inline:f.inline,params:f.params,ret:f.ret,direct:serial(direct),effects:serial(transitive),callSites,cfg:{nodes:[{id:'entry',op:'entry'},{id:'return',op:'exit'},{id:'fallthrough',op:'exit'},{id:'failure',op:'exit'},...nodes],edges}}))};
+ const report={version:1,hirDigest:hash(hir),scope:'structured HIR v1; lexical categories, mutability and CFG must-initialization; conservative may-effects, not an HTE transition proof or complete type verifier',fixedPointRounds:rounds,
+  functions:results.map(({f,direct,transitive,nodes,edges,callSites,initialization})=>({name:f.name,exported:f.exported,inline:f.inline,params:f.params,ret:f.ret,direct:serial(direct),effects:serial(transitive),callSites,initialization,cfg:{nodes:[{id:'entry',op:'entry'},{id:'return',op:'exit'},{id:'fallthrough',op:'exit'},{id:'failure',op:'exit'},...nodes],edges}}))};
  report.heapEffects=summarizeHeapEffects(hir,report);return report;
 }
 export function analyzeSemanticFile(file,opts={}){return analyzeSemanticHIR(extractHIR(file,opts));}
