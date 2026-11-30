@@ -4,7 +4,7 @@ import {repair} from '../src/repair.mjs';
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'axs-repair-test-'));
 try{
   const file=path.join(dir,'src.ts'),out=path.join(dir,'candidate.ts');
-  const src='export function f(n:number):number{return Math.sqrt(n);}';
+  const src='export function f(n:number):number{return Math.sin(n);}';
   fs.writeFileSync(file,src);
   const provider=async ctx=>{assert.match(ctx.diagnostic,/supported/);return {version:1,source:'export function f(n:number):number{return n;}',explanation:'Deliberately different semantics to test disclosure.'};};
   const r=await repair(file,{out,provider});assert.equal(r.status,'candidate-compiles');assert.equal(r.semanticEquivalenceProved,false);assert.equal(fs.readFileSync(file,'utf8'),src);
