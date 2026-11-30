@@ -13,8 +13,8 @@ const check=(bin,oracle,inputs)=>{for(const xs of inputs){assert(Object.is(nativ
 try{
  // G5: explicit TypeScript extension and checked JSDoc JS default import.
  write(path.join(root,'helper.ts'),'export function plus(x:number):number{return x+2;}');
- write(path.join(root,'helper.js'),'/** @param {number} x @returns {number} */\nexport default function scale(x){return x*3;}');
- for(const [i,s] of ['import {plus} from "./helper.ts";export function run(n:number):number{return plus(n);}','import scale from "./helper.js";export function run(n:number):number{return scale(n);}'].entries()){
+ write(path.join(root,'scale.js'),'/** @param {number} x @returns {number} */\nexport default function scale(x){return x*3;}');
+ for(const [i,s] of ['import {plus} from "./helper.ts";export function run(n:number):number{return plus(n);}','import scale from "./scale.js";export function run(n:number):number{return scale(n);}'].entries()){
   write(file,s);const oracle=i===0?n=>n+2:n=>n*3;
   for(const [name,compile,link] of [['cir',compileIR,linkIR],['graph',compileRegionGraph,linkRegionGraph]])check(link(compile(file,{entries:['run']}),path.join(root,'module-'+i+'-'+name),{entry:'run'}),oracle,[[0],[1],[-1],[1.5],[NaN],[Infinity]]);
  }
