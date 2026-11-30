@@ -96,7 +96,7 @@ try{
 
  // G2: sequential scopes have distinct allocation sites, but their owned
  // buffers cannot be live together. Reallocation must retain JS zeroing.
- const regions='export function run(n:number):number{let s=0;for(let k=0;k<n;k++){{const a=new Float64Array(128);a[0]=k+1;s+=a[0]??0;}{const b=new Float64Array(256);s+=b[0]??0;b[0]=k+2;s+=b[0]??0;}}return s;}';
+ const regions='export function run(n:number):number{let s=0;for(let k=0;k<n;k++){{let len=128;const a=new Float64Array(len);a[0]=k+1;s+=a[0]??0;}{let len=256;const b=new Float64Array(len);s+=b[0]??0;b[0]=k+2;s+=b[0]??0;}}return s;}';
  fs.writeFileSync(p,regions);
  const rc=compileIR(p,{frameBudget:2048}),rh=compileIR(p,{memory:'heap'}),rw=compileIR(p,{target:'wasm',frameBudget:32768});
  assert.equal(rc.memory_plan.functions[0].owned_regions.length,1);
@@ -111,7 +111,7 @@ try{
    let exp=0;for(let k=0;k<n;k++)exp+=k+1+k+2;
    assert.equal(ra.run(n),exp);assert.equal(ha2.run(n),exp);assert.equal(wa2.exports.run(n),exp);
  }
- const overlap='export function run(n:number):number{const a=new Float64Array(128);const b=new Float64Array(256);a[0]=n;b[0]=n+1;return (a[0]??0)+(b[0]??0);}';
+ const overlap='export function run(n:number):number{let m=128;let k=256;const a=new Float64Array(m);const b=new Float64Array(k);a[0]=n;b[0]=n+1;return (a[0]??0)+(b[0]??0);}';
  fs.writeFileSync(p,overlap);
  const ov=compileIR(p,{frameBudget:3072}),of=ov.memory_plan.functions[0];
  assert.equal(of.owned_regions.length,2);
