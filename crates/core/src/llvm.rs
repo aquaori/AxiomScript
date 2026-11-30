@@ -328,7 +328,9 @@ impl<'a> Emitter<'a>{
                 if self.induction.slots.contains(slot){
                     self.line(format!("%i{} = load i32, ptr %s{slot}, align 4",dst.reg));
                     self.line(format!("%r{} = sitofp i32 %i{} to double",dst.reg,dst.reg));
-                }else{self.line(format!("%r{} = load {}, ptr %s{slot}, align {}",dst.reg,ty(dst.kind),alignment(dst.kind)));}
+                }else{self.line(format!("%r{} = load {}, ptr %s{slot}, align {}",dst.reg,ty(dst.kind),alignment(dst.kind)));
+                    if self.induction.bound_loads.contains(&dst.reg){self.line(format!("%i{} = fptosi double %r{} to i32",dst.reg,dst.reg));}
+                }
             }
             Inst::If{cond,yes,no}=>{
                 let id=self.fresh();let a=format!("yes{id}");let b=format!("no{id}");
@@ -356,7 +358,7 @@ impl<'a> Emitter<'a>{
     }
     fn function(&mut self,f:&Function,p:&'a FunctionPlan,attr:Option<usize>){
         self.plan=Some(p);self.induction=if self.use_induction||self.zero_elision{crate::induction::derive(f)}else{crate::induction::Proofs::default()};
-        if !self.use_induction{self.induction.slots.clear();self.induction.safe.clear();self.induction.steps.clear();self.induction.compares.clear();}
+        if !self.use_induction{self.induction.slots.clear();self.induction.safe.clear();self.induction.steps.clear();self.induction.compares.clear();self.induction.bound_loads.clear();}
         if !self.zero_elision{self.induction.zero_elided.clear();}
         let params=f.params.iter().map(|v|if v.kind==Kind::Buffer{format!("ptr %p{}, i32 %n{}",v.reg,v.reg)}else{format!("{} %{}{}",abi(v.kind),if v.kind==Kind::Num{"r"}else{"a"},v.reg)}).collect::<Vec<_>>().join(", ");
         let linkage=if f.exported{""}else{"internal "};

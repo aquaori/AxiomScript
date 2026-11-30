@@ -94,6 +94,29 @@ try{
 
 
 
+ // A length alias is safe only when every definition is an exact bounded
+ // integer and neither the slot nor the allocation can change.
+ const aliasCases=[
+  ['branch','export function run(n:number):number{let sum=0;for(let k=0;k<n;k++){let len=3;if(k%2===0){len=7;}const a=new Float64Array(len);for(let i=0;i<len;i++){a[i]=k+i;}for(let j=len-1;j>=0;j--){sum+=a[j]??0;}}return sum;}',true],
+  ['fraction','export function run(n:number):number{let len=3.5;const a=new Float64Array(len);let sum=0;for(let i=0;i<len;i++){a[i]=n+i;sum+=a[i]??-1;}return sum;}',false],
+  ['changed','export function run(n:number):number{let len=3;const a=new Float64Array(len);len=7;let sum=0;for(let i=0;i<len;i++){a[i]=n+i;sum+=a[i]??-1;}return sum;}',false],
+  ['parameter','export function run(n:number):number{let len=n;const a=new Float64Array(len);let sum=0;for(let i=0;i<len;i++){a[i]=i;sum+=a[i]??-1;}return sum;}',false],
+  ['inside','export function run(n:number):number{let len=3;const a=new Float64Array(len);let sum=0;for(let i=0;i<len;i++){if(i===0){len=7;}a[i]=n+i;sum+=a[i]??-1;}return sum;}',false]
+ ];
+ for(const [name,source,expected] of aliasCases){
+  fs.writeFileSync(p,source);
+  const js=await import('data:text/javascript;base64,'+Buffer.from(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext}}).outputText).toString('base64'));
+  const fast=compileIR(p),base=compileIR(p,{induction:false,zeroElision:false}),wasm=compileIR(p,{target:'wasm'});
+  if(expected){assert.match(fast.llvm,/icmp slt i32 %i/);assert.match(fast.llvm,/icmp sge i32 %i/);assert.doesNotMatch(fast.llvm,/own_load[0-9]+:|own_store[0-9]+:|store volatile double/);}
+  else assert.match(fast.llvm,/own_load[0-9]+:/);
+  const aa=createRequire(import.meta.url)(linkAddon(fast,path.join(dir,'alias-'+name+'.node'))),bb=createRequire(import.meta.url)(linkAddon(base,path.join(dir,'alias-base-'+name+'.node')));
+  const ww=(await WebAssembly.instantiate(fs.readFileSync(linkIR(wasm,path.join(dir,'alias-'+name+'.wasm'),{target:'wasm'})))).instance;
+  for(const n of [0,1,2,3,7,17,96,1.5,NaN]){
+   const v=js.run(n);assert(Object.is(aa.run(n),v));assert(Object.is(bb.run(n),v));assert(Object.is(ww.exports.run(n),v));assert(Object.is(interpret(fast.cir,'run',[n]).value,v));
+  }
+ }
+ console.log('G3 length alias: 45 exact differential cases, checked fractional, changed, unknown and in-loop mutation controls');
+
  // G2: sequential scopes have distinct allocation sites, but their owned
  // buffers cannot be live together. Reallocation must retain JS zeroing.
  const regions='export function run(n:number):number{let s=0;for(let k=0;k<n;k++){{let len=128;const a=new Float64Array(len);a[0]=k+1;s+=a[0]??0;}{let len=256;const b=new Float64Array(len);s+=b[0]??0;b[0]=k+2;s+=b[0]??0;}}return s;}';
