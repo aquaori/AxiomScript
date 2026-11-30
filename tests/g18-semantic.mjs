@@ -42,7 +42,7 @@ try{
  write('type-leaf.js','export function unchecked(x){return x;}');
  write('type-leaf.d.ts','export type Scalar=number;');
  write('type-barrel.d.ts','export type {Scalar} from "./type-leaf.js";');
- fs.writeFileSync(file,'import type {Scalar} from "./type-barrel.js";export function run(n:Scalar):number{return n+1;}');
+ fs.writeFileSync(file,'import type {Scalar} from "./type-barrel.js";export function run(n:number):number{const x:Scalar=n;return x+1;}');
  const typeHIR=extractHIR(file,{entries:['run']});
  assert(typeHIR.dependencies.sources.every(x=>!x.path.endsWith('type-leaf.js')));checks++;
  const typeBin=linkIR(compileIR(file,{entries:['run'],semanticAudit:true}),path.join(dir,'type-barrel'),{entry:'run'});
