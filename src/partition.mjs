@@ -128,7 +128,7 @@ export async function partitionBuild(file,out,{level='O2',profilePath,training,f
   const pf=functionProfile(profile,r);let semantic=null;
   if(cfg.search&&pf?.samples?.length>=4&&r.ret==='num'&&r.params.every(x=>x.kind==='num'))try{semantic=collectFeedback(work,{entry:r.name,training:sampleProfile(pf).map(xs=>xs.map(Number))});}catch(e){decision.profileReason=String(e.message||e).slice(0,400);}
   const variants=[['cir','cir',{}],...(cfg.search?[['cir-joint','cir',{joint:true,scalarInline:true}],['graph-int','graph',{integerStorage:true,guardedIntegers:true}],...(semantic?[['graph-profile','graph',{integerStorage:true,guardedIntegers:true,semanticProfile:semantic}]]:[]),['graph','graph',{}],['graph-gc','graph',{localGC:true}]]:[['graph','graph',{}]])];
-  const p=pf;let js=null;
+  const p=pf;const batchSite=cfg.batch&&rows.some(y=>matchBatch(y,new Map([[r.name,{...r,batch:true}]]),sf));let js=null;
   if(p?.samples?.length){try{js=transpile(r.source,work);}catch{}}
   const built=[];
   for(const [label,backend,opts] of variants){
@@ -139,7 +139,7 @@ export async function partitionBuild(file,out,{level='O2',profilePath,training,f
     else{result=compileRegionGraph(work,{entries:[r.name],...opts});graphAddon(result,bin,cfg.llvm);}
     const native=require(bin),fn=native[r.name];if(typeof fn!=='function')throw Error('native export missing');
     c.available=true;c.bytes=fs.statSync(bin).size;c.buildMs=performance.now()-started;c.batch=typeof native[r.name+'_batch']==='function';
-    if(js&&p.samples.length)try{Object.assign(c,measureCandidate(bin,r,p,js,bin+'.train.json',c.batch));}catch(e){c.trainingError=String(e.message||e).slice(0,500);}
+    if(js&&p.samples.length)try{Object.assign(c,measureCandidate(bin,r,p,js,bin+'.train.json',c.batch&&batchSite));}catch(e){c.trainingError=String(e.message||e).slice(0,500);}
     built.push({c,bin});
    }catch(e){c.reason=String(e.message||e).slice(0,600);}
    if(!cfg.search&&c.available)break;
@@ -151,7 +151,7 @@ export async function partitionBuild(file,out,{level='O2',profilePath,training,f
    const base=ranked[0];if(base){
     const c={label:base.c.label+'-llvm-pgo',backend:base.c.backend,available:false};decision.candidates.push(c);const started=performance.now();
     try{const bin=base.bin.replace(/\.node$/,'-pgo.node');c.pgo=profileAddon(base.bin,bin,{backend:c.backend,opt:cfg.llvm,entry:r.name,samples:sampleProfile(p),kinds:r.params.map(x=>x.kind)});
-     const native=require(bin),fn=native[r.name];c.available=true;c.bytes=fs.statSync(bin).size;c.batch=typeof native[r.name+'_batch']==='function';c.buildMs=performance.now()-started;Object.assign(c,measureCandidate(bin,r,p,js,bin+'.train.json',c.batch));built.push({c,bin});
+     const native=require(bin),fn=native[r.name];c.available=true;c.bytes=fs.statSync(bin).size;c.batch=typeof native[r.name+'_batch']==='function';c.buildMs=performance.now()-started;Object.assign(c,measureCandidate(bin,r,p,js,bin+'.train.json',c.batch&&batchSite));built.push({c,bin});
     }catch(e){c.reason=String(e.message||e).slice(0,600);}
    }
   }
