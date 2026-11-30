@@ -51,7 +51,7 @@ export function emitValueFunction(f,i,{reuseResultBuffer=false,wasm=false}={}){
  }
  return [...prefix,'function '+name+'('+params.join(',')+'){if(arguments.length!=='+params.length+')throw new TypeError("AXS argument count mismatch");',...lines,'}','export {'+name+' as '+f.name+'};'].join('\n');
 }
-export function emitPersistentMethod(m,i){
+export function emitPersistentMethod(m,i,{wasm=false}={}){
  const params=m.params.map((_,j)=>'a'+j),lines=[],args=[];
  for(const [j,p] of m.params.entries()){
   const v=params[j];
@@ -59,9 +59,9 @@ export function emitPersistentMethod(m,i){
   if(p.kind==='num'||p.kind==='bool')lines.push('if(typeof '+v+'!=='+JSON.stringify(p.kind==='num'?'number':'boolean')+')throw new TypeError("AXS persistent scalar argument");');
   const s=emitSnapshot(p,v,'p'+j);if(!s)throw Error('unsupported persistent facade parameter');lines.push(...s.lines);args.push(...s.args);
  }
- const call='raw['+JSON.stringify(m.exportName)+']',a=['this.#header','this.#data',...args];
+ const call=(wasm?'this.#raw':'raw')+'['+JSON.stringify(m.exportName)+']',a=wasm?['this.#base','spec.headerLength','this.#dataOffset','this.#capacity*spec.vector.width',...args]:['this.#header','this.#data',...args];
  lines.push('const len=this.#reserve('+m.appendBound+');');
- if(m.kind==='records'){lines.push('const out=new Float64Array(len*spec.vector.width);');a.push('out');}
+ if(m.kind==='records'){if(wasm){lines.push('const offset=this.#dataOffset+this.#capacity*spec.vector.width*8;this.#ensure(offset+len*spec.vector.width*8);const out=new Float64Array(this.#raw.memory.buffer,offset,len*spec.vector.width);');a.push('offset','len*spec.vector.width');}else{lines.push('const out=new Float64Array(len*spec.vector.width);');a.push('out');}}
  lines.push('let status;try{status='+call+'('+a.join(',')+');if('+ (m.kind==='void'?'status!==1':m.kind==='bool'?'status!==0&&status!==1':'status!==len')+')throw new Error("AXS persistent state contract violation");}catch(e){this.dispose();throw e;}');
  if(m.kind==='bool')lines.push('return status===1;');
  if(m.kind==='records')lines.push('const rows=new Array(len);for(let j=0;j<len;j++){const k=j*spec.vector.width;rows[j]={'+m.recordFields.map((f,k)=>JSON.stringify(f.name)+':out[k+'+k+']').join(',')+'};}return rows;');
