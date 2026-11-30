@@ -40,7 +40,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   const fail=(n,msg)=>{throw Error('AXS100 '+span(n)+': '+msg);};
   const syms=new Map(), funcs=new Map();let next=0;
   function id(n,shorthand=false) {
-    const sym=shorthand?checker.getShorthandAssignmentValueSymbol(n):checker.getSymbolAtLocation(n);
+    const sym=shorthand?checker.getShorthandAssignmentValueSymbol(ts.isShorthandPropertyAssignment(n)?n:n.parent):checker.getSymbolAtLocation(n);
     if(!sym)fail(n,'unresolved binding');
     if(!syms.has(sym))syms.set(sym,next++);
     return syms.get(sym);
