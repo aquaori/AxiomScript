@@ -31,7 +31,7 @@ export async function partitionProject(entry,out,{level='O2'}={}){
  const results=[];
  for(const row of modules.values()){
   const map=new Map([...row.links].map(([k,id])=>[k,'../m'+id+'/app.mjs']));
-  const result=await partitionBuild(row.file,path.join(out,'m'+row.id),{level,moduleMap:map});results.push({id:row.id,source:row.file,...result.report});
+  const result=await partitionBuild(row.file,path.join(out,'m'+row.id),{level,moduleMap:map,externalStats:true});results.push({id:row.id,source:row.file,...result.report});
  }
  const report={version:1,level,modules:results.length,nativeFunctions:results.reduce((s,r)=>s+r.nativeFunctions,0),fusedLoops:results.reduce((s,r)=>s+r.fusedLoops,0),results,limits:'relative static ESM graph, literal dynamic imports, node builtins; no package resolution, CommonJS, automatic cross-module active training or native reference ABI'};
  fs.writeFileSync(path.join(out,'project.json'),JSON.stringify(report,null,2)+'\n');return {entry:path.join(out,'m0','app.mjs'),report};

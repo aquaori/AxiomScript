@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {pathToFileURL} from 'node:url';import {spawnSync} from 'node:child_process';
-import {partitionBuild} from '../src/partition.mjs';import {choosePartition,levelConfig} from '../src/partition-cost.mjs';
+import {partitionBuild} from '../src/partition.mjs';import {partitionProject} from '../src/partition-project.mjs';import {choosePartition,levelConfig} from '../src/partition-cost.mjs';
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'axs-g11-')),file=path.join(dir,'source.ts');
 const source='export function heavy(n:number):number {let s=0;for(let i=0;i<n;i++){s+=(i%17)*(i%13);}return s;}\\n'+
 'export function tiny(x:number):number{return x*x+1;}\\n'+
@@ -33,5 +33,12 @@ try{
  assert.equal(choosePartition([{label:'x',available:true,training:[{hostNs:1000,nativeNs:300,correct:true}]}],{calls:100,eligible:100},levelConfig('O4')).selected,'x');
  const cli=spawnSync(process.execPath,['src/axs.mjs','partition',file,'--level','O1','--out',path.join(dir,'cli')],{encoding:'utf8'});assert.equal(cli.status,0,cli.stderr);
  assert.equal((await load(path.join(dir,'cli','app.mjs'))).run(13),ref.run(13));checks++;
+ const projectDir=path.join(dir,'project');fs.mkdirSync(projectDir);
+ fs.writeFileSync(path.join(projectDir,'a.ts'),'export let state=0;export function bump(x:number):number{state+=x;return state;}export function kernel(n:number):number{let s=0;for(let i=0;i<n;i++){s+=i%17;}return s;}');
+ fs.writeFileSync(path.join(projectDir,'b.ts'),'import {bump,state,kernel} from "./a.js";export * from "./a.js";export function run(n:number):number{return bump(n)+state+kernel(n*1000);}export async function later(n:number){const m=await import("./a.js");return m.bump(n)+m.state;}');
+ const p0=await partitionProject(path.join(projectDir,'b.ts'),path.join(dir,'p0'),{level:'O0'}),p2=await partitionProject(path.join(projectDir,'b.ts'),path.join(dir,'p2'),{level:'O2'}),j0=await load(p0.entry),j2=await load(p2.entry);
+ assert.equal(p2.report.modules,2);assert(p2.report.nativeFunctions>=1);assert.deepEqual(Object.keys(j0),Object.keys(j2));assert(!Object.keys(j2).includes('__axs_stats'));
+ for(const n of [0,1,5,11]){assert.equal(j2.run(n),j0.run(n));assert.equal(await j2.later(n),await j0.later(n));checks+=2;}
+ const stat=await load(path.join(dir,'p2','m1','stats.mjs'));assert(stat.stats.native>0);
  console.log('G11_TEST '+JSON.stringify({checks,autoPartition:true,batchFusion:true,profileReuse:true,hostFallback:true,levels:true,stats:app.__axs_stats,o4:p.report.decisions.map(x=>({name:x.name,status:x.status,reason:x.reason}))}));
 }finally{fs.rmSync(dir,{recursive:true,force:true});}

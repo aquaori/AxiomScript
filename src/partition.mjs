@@ -103,7 +103,7 @@ function matchBatch(r,chosen,sf){
  const init=loop.initializer.declarations[0],a=right.arguments[0];if(init.name.getText(sf)!==i||init.initializer?.getText(sf)!=='0'||loop.condition?.getText(sf).replace(/\s/g,'')!==i+'<'+input+'.length'||!['++'+i,i+'++'].includes(loop.incrementor?.getText(sf).replace(/\s/g,''))||!ts.isElementAccessExpression(a)||a.expression.getText(sf)!==input||a.argumentExpression.getText(sf)!==i)return null;
  return {at:loop.getStart(sf),end:loop.end,input,output,k};
 }
-export async function partitionBuild(file,out,{level='O2',profilePath,training,force=false,moduleMap}={}){
+export async function partitionBuild(file,out,{level='O2',profilePath,training,force=false,moduleMap,externalStats=false}={}){
  const cfg=levelConfig(level);file=path.resolve(file);out=path.resolve(out);
  if(fs.existsSync(out)&&fs.readdirSync(out).length)throw Error('partition output directory must be empty');
  fs.mkdirSync(out,{recursive:true});const start=performance.now(),source=fs.readFileSync(file,'utf8'),digest=sha(source),{sf,rows,moduleEdits}=analysis(file,moduleMap);
@@ -113,7 +113,7 @@ export async function partitionBuild(file,out,{level='O2',profilePath,training,f
  if(cfg.train&&training&&moduleEdits.length)throw Error('O4 active training of multi-module graph is not supported; use O0-O3');
  if(cfg.train&&training)profile=collect(file,source,rows,prefix,out,training,digest);
  if(cfg.train&&!profile)throw Error('O4 requires explicit training or existing profile');
- if(/\b__axs_stats\b/.test(source))throw Error('reserved __axs_stats name');
+ if(!externalStats&&/\b__axs_stats\b/.test(source))throw Error('reserved __axs_stats name');
  const decisions=[],chosen=new Map(),edits=[...moduleEdits],imports=[],dir=path.join(out,'native');fs.mkdirSync(dir,{recursive:true});
  for(const [idx,r] of rows.entries()){
   const decision={name:r.name,sourceBytes:r.n.getWidth(sf),status:'host',reason:r.reason,candidates:[],calls:profile?.functions?.[r.name]?.calls??null};decisions.push(decision);
@@ -171,10 +171,11 @@ export async function partitionBuild(file,out,{level='O2',profilePath,training,f
   const call='if('+guard+'){try{'+target.id+'['+JSON.stringify(b.k+'_batch')+']('+b.input+','+b.output+');'+prefix+'stats.batchCalls++;'+prefix+'stats.batchRows+='+b.output+'.length;return '+b.output+';}catch{}}';
   edits.push({at:b.at,code:call});fused++;
  }
- const pre=!chosen.size?'const '+prefix+'stats={native:0,host:0,batchCalls:0,batchRows:0};\n':'import {createRequire as '+prefix+'makeRequire} from "node:module";import {types as '+prefix+'types} from "node:util";const '+prefix+'require='+prefix+'makeRequire(import.meta.url);const '+prefix+'stats={native:0,host:0,batchCalls:0,batchRows:0};\n'+
+ let pre=!chosen.size?'const '+prefix+'stats={native:0,host:0,batchCalls:0,batchRows:0};\n':'import {createRequire as '+prefix+'makeRequire} from "node:module";import {types as '+prefix+'types} from "node:util";const '+prefix+'require='+prefix+'makeRequire(import.meta.url);const '+prefix+'stats={native:0,host:0,batchCalls:0,batchRows:0};\n'+
  'const '+prefix+'proto=Float64Array.prototype,'+prefix+'base=Object.getPrototypeOf('+prefix+'proto),'+prefix+'length=Object.getOwnPropertyDescriptor('+prefix+'base,"length").get;function '+prefix+'safe(x){return '+prefix+'types.isFloat64Array(x)&&Object.getPrototypeOf(x)==='+prefix+'proto&&!Object.hasOwn(x,"length")&&!Object.hasOwn(x,"buffer")&&!Object.hasOwn('+prefix+'proto,"length")&&Object.getOwnPropertyDescriptor('+prefix+'base,"length")?.get==='+prefix+'length&&'+prefix+'types.isArrayBuffer(x.buffer)&&!x.buffer.resizable;}\n'+imports.join('\n')+'\n';
  const selectedFiles=new Set(imports.flatMap(s=>[...s.matchAll(/\.\/native\/([^"']+\.node)/g)].map(m=>m[1])));for(const f of fs.readdirSync(dir))if(f.endsWith('.node')&&!selectedFiles.has(f))fs.rmSync(path.join(dir,f),{force:true});
- const entry=path.join(out,'app.mjs');fs.writeFileSync(entry,pre+transpile(insert(source,edits),file)+'\nexport { '+prefix+'stats as __axs_stats };\n');
+ if(externalStats){fs.writeFileSync(path.join(out,'stats.mjs'),'export const stats={native:0,host:0,batchCalls:0,batchRows:0};\n');pre=pre.replace('const '+prefix+'stats={native:0,host:0,batchCalls:0,batchRows:0};','import {stats as '+prefix+'stats} from "./stats.mjs";');}
+ const entry=path.join(out,'app.mjs');fs.writeFileSync(entry,pre+transpile(insert(source,edits),file)+(externalStats?'':'\nexport { '+prefix+'stats as __axs_stats };\n'));
  if(profile)fs.writeFileSync(path.join(out,'profile.json'),JSON.stringify(profile,null,2)+'\n');
  const report={version:1,sourceDigest:digest,level,buildMs:performance.now()-start,functions:rows.length,nativeFunctions:decisions.filter(d=>d.status==='native').length,batchOnlyFunctions:decisions.filter(d=>d.status==='batch-only').length,fusedLoops:fused,decisions,scope:'ESM module; closed scalar ABI functions; original residual source; no automatic cross-module or escaping-reference ABI; no source reflection or intrinsic mutation equivalence claim'};
  fs.writeFileSync(path.join(out,'partition.json'),JSON.stringify(report,null,2)+'\n');return {entry,report};
