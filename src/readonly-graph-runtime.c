@@ -124,7 +124,7 @@ static RV binary(RC*c,int op,RV a,RV b){
  switch(op){case 2:return boolean(a.num<b.num);case 3:return boolean(a.num<=b.num);case 4:return boolean(a.num>b.num);case 5:return boolean(a.num>=b.num);case 6:return number(a.num+b.num);case 7:return number(a.num-b.num);case 8:return number(a.num*b.num);case 9:return number(a.num/b.num);default:return fault(c,RO_TYPE);}
 }
 
-#ifdef __wasm__
+#if defined(__wasm__) && !defined(AXS_RESIDENT_LINK)
 void *memcpy(void*d,const void*s,size_t n){unsigned char*a=d;const unsigned char*b=s;for(size_t i=0;i<n;i++)a[i]=b[i];return d;}
 void *memset(void*d,int v,size_t n){unsigned char*a=d;for(size_t i=0;i<n;i++)a[i]=(unsigned char)v;return d;}
 #endif

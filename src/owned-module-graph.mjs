@@ -165,7 +165,7 @@ export function lowerOwnedModuleGraph(file,{className,methods}){
   for(const fn of reachable)if(!cls.members.includes(fn))scan(fn,true);
   const callLocals=new Set(callSites.map(s=>s.local));
   function verifyImportedCallUses(n){
-   if(ts.isIdentifier(n)&&callLocals.has(n.text)){
+   if(ts.isIdentifier(n)&&callLocals.has(n.text)&&!(ts.isPropertyAccessExpression(n.parent)&&n.parent.name===n)&&!((ts.isPropertyAssignment(n.parent)||ts.isMethodDeclaration(n.parent)||ts.isPropertyDeclaration(n.parent))&&n.parent.name===n)){
     const direct=ts.isCallExpression(n.parent)&&n.parent.expression===n&&!n.parent.questionDotToken&&!n.parent.typeArguments&&!n.parent.arguments.some(ts.isSpreadElement);
     const declaration=ts.isImportSpecifier(n.parent);
     if(!direct&&!declaration)fail('imported call target may not escape '+n.text);

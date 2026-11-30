@@ -27,6 +27,7 @@ typedef uint32_t napi_value;
 #include <math.h>
 #include <stdlib.h>
 #include <algorithm>
+#include <charconv>
 #include <cstring>
 #include <deque>
 #include <memory>
@@ -410,6 +411,19 @@ static V axs_unary(const char*op,V a){
  if(!strcmp(op,"+"))return V::num(num(a));
  throw std::runtime_error("unary unsupported");
 }
+static std::u16string axs_to_u16(V v){
+ if(v.k==K::Str)return strv(v);
+ if(v.k==K::Undef)return u"undefined";
+ if(v.k==K::Null)return u"null";
+ if(v.k==K::Bool)return v.b?u"true":u"false";
+ if(v.k==K::Num){
+  double x=v.n;if(isnan(x))return u"NaN";if(isinf(x))return signbit(x)?u"-Infinity":u"Infinity";if(x==0)return u"0";
+  char buf[128];double a=fabs(x);auto fmt=(a>=1e-6&&a<1e21)?std::chars_format::fixed:std::chars_format::scientific;auto r=std::to_chars(buf,buf+sizeof(buf),x,fmt);if(r.ec!=std::errc())throw std::runtime_error("number stringify");std::string z(buf,r.ptr);
+  auto e=z.find('e');if(e!=std::string::npos){size_t p=e+1;if(p<z.size()&&(z[p]=='+'||z[p]=='-'))p++;while(p+1<z.size()&&z[p]=='0')z.erase(p,1);}
+  std::u16string out;out.reserve(z.size());for(unsigned char c:z)out.push_back((char16_t)c);return out;
+ }
+ throw std::runtime_error("template interpolation type");
+}
 static V axs_bin(const char*op,V a,V b){
 
  if(!strcmp(op,"==="))return V::boolean(strict_equal(a,b));
@@ -440,6 +454,7 @@ static bool axs_next(Owned*s,V v,int mode,uint64_t&cursor,V&out){
 }
 static std::vector<V> axs_iter(Owned*s,V v){std::vector<V> out;uint64_t cursor=0;V x;while(axs_next(s,v,0,cursor,x))out.push_back(x);return out;}
 static void axs_array_spread(Owned*s,V dest,V src,int mode){uint64_t cursor=0;V x;while(axs_next(s,src,mode,cursor,x))as_arr(dest)->a.push_back(axs_permanent(dest)?axs_persist(s,x):x);}
+static void axs_args_spread(Owned*s,std::vector<V>&dest,V src,int mode){uint64_t cursor=0;V x;while(axs_next(s,src,mode,cursor,x))dest.push_back(x);}
 static V axs_new_arr(Owned*s,bool perm,std::initializer_list<V> xs={}){V v=(perm?s->persistent:*s->current).arr();for(V x:xs)as_arr(v)->a.push_back(axs_permanent(v)?axs_persist(s,x):x);return v;}
 static V axs_object_spread(Owned*s,V dest,V src){
  Obj*d=as_obj(dest);if(d->ownerTag)throw std::runtime_error("child owner spread");
@@ -460,8 +475,7 @@ template<class F>static V axs_flatmap(Owned*s,bool perm,V in,F fn){V o=(perm?s->
 template<class F>static V axs_array_from_len(Owned*s,bool perm,size_t n,F fn){V o=(perm?s->persistent:*s->current).arr();for(size_t i=0;i<n;i++){V y=fn();as_arr(o)->a.push_back(axs_permanent(o)?axs_persist(s,y):y);}return o;}
 static V axs_array_from(Owned*s,bool perm,V in){V o=(perm?s->persistent:*s->current).arr();for(V x:axs_iter(s,in))as_arr(o)->a.push_back(axs_permanent(o)?axs_persist(s,x):x);return o;}
 
-static V axs_method(Owned*s,V recv,const char*m,std::initializer_list<V> args){
- auto a=std::vector<V>(args);
+static V axs_method_vec(Owned*s,V recv,const char*m,const std::vector<V>&a){
  if(!strcmp(m,"push")){Arr*r=as_arr(recv);for(V x:a)r->a.push_back(axs_permanent(recv)?axs_persist(s,x):x);return V::num((double)r->a.size());}
  if(!strcmp(m,"includes")){if(a.size()!=1)throw std::runtime_error("includes arity");Arr*r=as_arr(recv);for(V x:r->a)if(same_zero(x,a[0]))return V::boolean(true);return V::boolean(false);}
  if(!strcmp(m,"indexOf")){if(a.size()!=1)throw std::runtime_error("indexOf arity");Arr*r=as_arr(recv);for(size_t i=0;i<r->a.size();i++)if(strict_equal(r->a[i],a[0]))return V::num((double)i);return V::num(-1);}
@@ -486,6 +500,7 @@ static V axs_method(Owned*s,V recv,const char*m,std::initializer_list<V> args){
  if(!strcmp(m,"setTyped")){if(a.size()!=1)throw std::runtime_error("typed set arity");U32*r=as_u32(recv);U32*q=as_u32(a[0]);if(r->a.size()<q->a.size())throw std::runtime_error("typed set");std::copy(q->a.begin(),q->a.end(),r->a.begin());return V{};}
  throw std::runtime_error(std::string("method unsupported ")+m);
 }
+static V axs_method(Owned*s,V recv,const char*m,std::initializer_list<V> args){return axs_method_vec(s,recv,m,std::vector<V>(args));}
 static double axs_js_min(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)||signbit(b)?-0.0:0.0;return a<b?a:b;}
 static double axs_js_max(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)&&signbit(b)?-0.0:0.0;return a>b?a:b;}
 static size_t axs_checked_length(V v,bool typed){double x=num(v);if(isnan(x))return 0;x=trunc(x);if(x<0){if(typed)throw std::runtime_error("typed length");return 0;}if(!isfinite(x)||x>1000000)throw std::runtime_error("allocation length capacity");return (size_t)x;}
@@ -640,6 +655,27 @@ class Generator{
   return cls;
  }
  name(n){return sanitize(n.text);}
+ updateExpr(n,env,prefix){
+  const lv=this.lvalue(n.operand,env),op=n.operator===ts.SyntaxKind.MinusMinusToken?'-':'+',old='axs_update_old_'+this.tmp++,next='axs_update_next_'+this.tmp++;
+  if(lv.kind==='ref')return '([&]()->V{V '+old+'='+lv.code+';V '+next+'=axs_bin('+q(op)+',V::num(num('+old+')),V::num(1));'+lv.code+'='+next+';return '+(prefix?next:old)+';}())';
+  if(lv.kind==='field')return '([&]()->V{V '+old+'=axs_field(self,'+lv.key+');V '+next+'=axs_bin('+q(op)+',V::num(num('+old+')),V::num(1));axs_set_field(self,'+lv.key+','+next+');return '+(prefix?next:old)+';}())';
+  if(lv.kind==='prop'){const r='axs_update_recv_'+this.tmp++;return '([&]()->V{V '+r+'='+lv.recv+';V '+old+'=axs_prop('+r+','+lv.key+');V '+next+'=axs_bin('+q(op)+',V::num(num('+old+')),V::num(1));axs_set_prop(self,'+r+','+lv.key+','+next+');return '+(prefix?next:old)+';}())';}
+  if(lv.kind==='index'){const r='axs_update_recv_'+this.tmp++,i='axs_update_index_'+this.tmp++;return '([&]()->V{V '+r+'='+lv.recv+';V '+i+'='+lv.index+';V '+old+'=axs_index('+r+','+i+');V '+next+'=axs_bin('+q(op)+',V::num(num('+old+')),V::num(1));axs_set_index(self,'+r+','+i+','+next+');return '+(prefix?next:old)+';}())';}
+  if(lv.kind==='length'){const r='axs_update_recv_'+this.tmp++;return '([&]()->V{V '+r+'='+lv.recv+';V '+old+'=axs_prop('+r+',"length");V '+next+'=axs_bin('+q(op)+',V::num(num('+old+')),V::num(1));axs_set_length('+r+','+next+');return '+(prefix?next:old)+';}())';}
+  this.loc(n,'update target unsupported');
+ }
+ spreadArgs(args,env){
+  const v='axs_args_'+this.tmp++,out=['std::vector<V> '+v+';'];
+  for(const a of args){
+   if(!ts.isSpreadElement(a)){out.push(v+'.push_back('+this.expr(a,env)+');');continue;}
+   let recv=a.expression,mode=0;
+   if(ts.isCallExpression(recv)&&ts.isPropertyAccessExpression(recv.expression)&&recv.arguments.length===0&&['keys','values'].includes(recv.expression.name.text)){mode=recv.expression.name.text==='keys'?1:2;recv=recv.expression.expression;}
+   const proof=this.spreads.get(a.getStart(this.sf)),kind={array:'Arr',map:'Map',set:'Set'}[proof?.kind];
+   if(!kind||proof.context!=='call'||proof.receiver!==recv.getStart(this.sf)||proof.mode!==['direct','keys','values'][mode])this.loc(a,'missing independently verified call spread');
+   const item=v+'_src_'+this.tmp++;out.push('V '+item+'='+this.expr(recv,env)+';axs_collection_assert('+item+',K::'+kind+');axs_args_spread(self,'+v+','+item+','+mode+');');
+  }
+  return {name:v,code:out.join('')};
+ }
  op(k){
   const m=new Map([
    [ts.SyntaxKind.PlusToken,'+'],[ts.SyntaxKind.MinusToken,'-'],[ts.SyntaxKind.AsteriskToken,'*'],[ts.SyntaxKind.SlashToken,'/'],
@@ -653,6 +689,11 @@ class Generator{
   while(ts.isParenthesizedExpression(n)||ts.isAsExpression(n)||ts.isTypeAssertionExpression(n)||ts.isSatisfiesExpression(n)||ts.isNonNullExpression(n))n=n.expression;
   if(ts.isNumericLiteral(n))return 'V::num('+Number(n.text)+')';
   if(ts.isStringLiteral(n)||ts.isNoSubstitutionTemplateLiteral(n))return 'self->current->str('+u16lit(n.text)+')';
+  if(ts.isTemplateExpression(n)){
+   const t='axs_template_'+this.tmp++,out=['([&]()->V{std::u16string '+t+'='+u16lit(n.head.text)+';'];
+   for(const span of n.templateSpans){out.push(t+'+=axs_to_u16('+this.expr(span.expression,env)+');');out.push(t+'+='+u16lit(span.literal.text)+';');}
+   return out.join('')+'return self->current->str('+t+');}())';
+  }
   if(n.kind===ts.SyntaxKind.NullKeyword)return "V::null()";
   if(n.kind===ts.SyntaxKind.TrueKeyword)return 'V::boolean(true)';
   if(n.kind===ts.SyntaxKind.FalseKeyword)return 'V::boolean(false)';
@@ -722,9 +763,11 @@ class Generator{
    return '([&]()->V{V '+t+'='+recv+';return axs_index('+t+','+index+');}())';
   }
   if(ts.isPrefixUnaryExpression(n)){
+   if([ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(n.operator))return this.updateExpr(n,env,true);
    const op=n.operator===ts.SyntaxKind.ExclamationToken?'!':n.operator===ts.SyntaxKind.MinusToken?'-':n.operator===ts.SyntaxKind.PlusToken?'+':null;
    if(!op)this.loc(n,'prefix op unsupported');return 'axs_unary('+q(op)+','+this.expr(n.operand,env)+')';
   }
+  if(ts.isPostfixUnaryExpression(n)&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(n.operator))return this.updateExpr(n,env,false);
   if(ts.isBinaryExpression(n)){
    const op=this.op(n.operatorToken.kind);
    if(op){
@@ -803,22 +846,37 @@ class Generator{
     const t='axs_arg_'+this.tmp++,args=Array.from({length:ps.length},(_,i)=>({name:t+'_'+i,code:n.arguments[i]?this.expr(n.arguments[i],env):'V{}'}));
     return '([&]()->V{'+args.map(a=>'V '+a.name+'='+a.code+';').join('')+'return m_'+sanitize(method)+'(self,env'+args.map(a=>','+a.name).join('')+');}())';
    }
-   const recv=this.expr(p.expression,env);
+   // Preserve the continuous optional chain's short circuit, rather than
+   // interpreting a legitimate undefined property value as a short circuit.
+   if(n.questionDotToken)this.loc(n,'optional callable unsupported');
+   const chain=[];
+   const capture=x=>{const t='axs_chain_'+this.tmp++;chain.push('V '+t+'='+x+';');return t;};
+   const guard=x=>chain.push('if('+x+'.k==K::Undef||'+x+'.k==K::Null)return V{};');
+   const chainValue=x=>{
+    if(ts.isPropertyAccessChain(x)){const base=chainValue(x.expression);if(x.questionDotToken)guard(base);return capture('axs_prop('+base+','+q(x.name.text)+')');}
+    if(ts.isElementAccessChain(x)){const base=chainValue(x.expression);if(x.questionDotToken)guard(base);return capture('axs_index('+base+','+this.expr(x.argumentExpression,env)+')');}
+    if(ts.isCallChain(x))this.loc(x,'nested optional call chain unsupported');
+    return capture(this.expr(x,env));
+   };
+   let recv;
+   if(ts.isPropertyAccessChain(p)){recv=chainValue(p.expression);if(p.questionDotToken)guard(recv);}else recv=this.expr(p.expression,env);
+   const finish=x=>chain.length?'([&]()->V{'+chain.join('')+'return '+x+';}())':x;
    if(method==='reduce'){
     if(n.arguments.length!==2||!ts.isArrowFunction(n.arguments[0])||n.arguments[0].parameters.length!==2)this.loc(n,'reduce callback shape');
     const t='axs_reduce_recv_'+this.tmp++;
-    return '([&]()->V{V '+t+'='+recv+';V initial='+this.expr(n.arguments[1],env)+';return axs_reduce('+t+',initial,'+this.arrowLambda(n.arguments[0],env)+');}())';
+    return finish('([&]()->V{V '+t+'='+recv+';V initial='+this.expr(n.arguments[1],env)+';return axs_reduce('+t+',initial,'+this.arrowLambda(n.arguments[0],env)+');}())');
    }
    if(['filter','map','flatMap'].includes(method)){
     if(n.arguments.length!==1||!ts.isArrowFunction(n.arguments[0])||n.arguments[0].parameters.length!==1)this.loc(n,'array callback');
     const fn=this.arrowLambda(n.arguments[0],env);
-    return (method==='filter'?'axs_filter':method==='map'?'axs_map_array':'axs_flatmap')+'(self,'+(this.persistentSites.has(n.getStart(this.sf))?'true':'false')+','+recv+','+fn+')';
+    return finish((method==='filter'?'axs_filter':method==='map'?'axs_map_array':'axs_flatmap')+'(self,'+(this.persistentSites.has(n.getStart(this.sf))?'true':'false')+','+recv+','+fn+')');
    }
-   if(method==='set'&&n.arguments.length===1){
+   if(method==='set'&&n.arguments.length===1&&!n.arguments.some(ts.isSpreadElement)){
     // Map.set requires two args; one-arg set is Uint32Array.set in this subset.
-    return 'axs_method(self,'+recv+',"setTyped",{'+this.expr(n.arguments[0],env)+'})';
+    return finish('axs_method(self,'+recv+',"setTyped",{'+this.expr(n.arguments[0],env)+'})');
    }
-   return 'axs_method(self,'+recv+','+q(method)+',{'+n.arguments.map(a=>this.expr(a,env)).join(',')+'})';
+   if(n.arguments.some(ts.isSpreadElement)){const a=this.spreadArgs(n.arguments,env);return finish('([&]()->V{V recv_once='+recv+';'+a.code+'return axs_method_vec(self,recv_once,'+q(method)+','+a.name+');}())');}
+   return finish('axs_method(self,'+recv+','+q(method)+',{'+n.arguments.map(a=>this.expr(a,env)).join(',')+'})');
   }
   this.loc(n,'call target unsupported');
  }
@@ -849,9 +907,7 @@ class Generator{
   if(ts.isExpressionStatement(n)){
    const e=n.expression;
    if(ts.isBinaryExpression(e)&&e.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&e.operatorToken.kind<=ts.SyntaxKind.LastAssignment)return [indent+this.assignExpr(e,env)+';'];
-   if(ts.isPostfixUnaryExpression(e)||ts.isPrefixUnaryExpression(e)&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(e.operator)){
-    const lv=this.lvalue(e.operand,env),op=e.operator===ts.SyntaxKind.MinusMinusToken?'-':'+';const cur=lv.kind==='ref'?lv.code:lv.kind==='field'?'axs_field(self,'+lv.key+')':lv.kind==='prop'?'axs_prop('+lv.recv+','+lv.key+')':lv.kind==='length'?'axs_prop('+lv.recv+',"length")':'axs_index('+lv.recv+','+lv.index+')';const set=lv.kind==='ref'?lv.code+'=':null;if(!set)this.loc(e,'update target');return [indent+set+'axs_bin('+q(op)+','+cur+',V::num(1));'];
-   }
+   if((ts.isPostfixUnaryExpression(e)||ts.isPrefixUnaryExpression(e))&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(e.operator))return [indent+'(void)'+this.updateExpr(e,env,ts.isPrefixUnaryExpression(e))+';'];
    return [indent+'(void)'+this.expr(e,env)+';'];
   }
   if(ts.isReturnStatement(n))return [indent+'return '+(n.expression?this.expr(n.expression,env):'V{}')+';'];

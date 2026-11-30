@@ -164,10 +164,12 @@ export function lowerOwnedHIR(file,{className,methods,children=[],childUses=[],c
  const spreadPlans=[];
  const kindOf=n=>collectionKind(n,checker,program);
  function recordSpread(n,owner){
-  if(!ts.isSpreadElement(n)||!ts.isArrayLiteralExpression(n.parent))return;
+  if(!ts.isSpreadElement(n))return;
+  const context=ts.isArrayLiteralExpression(n.parent)?'array':ts.isCallExpression(n.parent)&&n.parent.arguments.includes(n)?'call':null;
+  if(!context)return;
   const {receiver,mode}=iterationReceiver(n.expression),kind=kindOf(receiver);
-  if(!kind||!collectionModes[kind].includes(mode))fail('unsupported typed array spread at '+n.getStart(sf));
-  spreadPlans.push({owner,site:n.getStart(sf),receiver:receiver.getStart(sf),kind,mode});
+  if(!kind||!collectionModes[kind].includes(mode))fail('unsupported typed '+context+' spread at '+n.getStart(sf));
+  spreadPlans.push({owner,site:n.getStart(sf),receiver:receiver.getStart(sf),kind,mode,context});
  }
  let cls=null,ctor=null;const helpers=new Map(),methodMap=new Map(),sites=[],vars=new Map(),returns=new Map(),params=new Map(),fieldInitializers=[];
  for(const st of sf.statements){
@@ -366,7 +368,7 @@ export function verifyOwnedHIR(hir){
   const cls=sf?.statements.find(st=>ts.isClassDeclaration(st)&&st.name?.text===hir.className);
   if(!cls)fail('typed collection source class');
   const nodes=new Map(),calls=new Map();
-  function scan(n){if(ts.isForOfStatement(n)||ts.isSpreadElement(n)&&ts.isArrayLiteralExpression(n.parent))nodes.set(n.getStart(sf),n);if(ts.isCallExpression(n))calls.set(n.getStart(sf),n);ts.forEachChild(n,scan);}
+  function scan(n){if(ts.isForOfStatement(n)||ts.isSpreadElement(n)&&(ts.isArrayLiteralExpression(n.parent)||ts.isCallExpression(n.parent)&&n.parent.arguments.includes(n)))nodes.set(n.getStart(sf),n);if(ts.isCallExpression(n))calls.set(n.getStart(sf),n);ts.forEachChild(n,scan);}
   scan(sf);
   for(const u of hir.callUses.filter(x=>x.implicitDefaults?.length)){
    const call=calls.get(u.site);
@@ -377,6 +379,10 @@ export function verifyOwnedHIR(hir){
    if(!n||hir.loops.includes(l)!==ts.isForOfStatement(n))fail('invalid typed collection source site');
    const {receiver,mode}=iterationReceiver(n.expression);
    if(receiver.getStart(sf)!==l.receiver||mode!==l.mode||collectionKind(receiver,checker,program)!==l.kind)fail('invalid typed collection cursor source proof');
+   if(ts.isSpreadElement(n)){
+    const context=ts.isArrayLiteralExpression(n.parent)?'array':ts.isCallExpression(n.parent)&&n.parent.arguments.includes(n)?'call':null;
+    if(context!==l.context)fail('invalid typed spread source context');
+   }
    if(ts.isForOfStatement(n)){
     const binder=ts.isVariableDeclarationList(n.initializer)&&n.initializer.declarations.length===1?n.initializer.declarations[0].name:null;
     if(!binder||!ts.isIdentifier(binder)&&!(l.kind==='map'&&l.mode==='direct'&&ts.isArrayBindingPattern(binder)))fail('invalid typed collection binder');
@@ -413,7 +419,7 @@ export function verifyOwnedHIR(hir){
  }
  const spreadIds=new Set();
  for(const sp of hir.spreads){
-  if(!fnNames.has(sp.owner)&&!hir.fields.some(f=>sp.owner==='<field:'+f.name+'>')||!Number.isSafeInteger(sp.site)||sp.site<0||spreadIds.has(sp.site)||!Number.isSafeInteger(sp.receiver)||sp.receiver<=sp.site||!['array','map','set'].includes(sp.kind)||!collectionModes[sp.kind].includes(sp.mode))fail('invalid typed array spread proof');
+  if(!fnNames.has(sp.owner)&&!hir.fields.some(f=>sp.owner==='<field:'+f.name+'>')||!Number.isSafeInteger(sp.site)||sp.site<0||spreadIds.has(sp.site)||!Number.isSafeInteger(sp.receiver)||sp.receiver<=sp.site||!['array','map','set'].includes(sp.kind)||!collectionModes[sp.kind].includes(sp.mode)||!['array','call'].includes(sp.context))fail('invalid typed spread proof');
   spreadIds.add(sp.site);
  }
  if(hir.children.some(c=>!hir.fields.some(f=>f.name===c.field&&f.initializerKind==='child')))fail('unbound child owner');

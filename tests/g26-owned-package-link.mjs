@@ -14,7 +14,7 @@ import {compileOwnedClass,compileOwnedClassWasm} from '../src/native-owned-class
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'axs-owned-package-'));
 const write=(file,content)=>{const p=path.join(dir,file);fs.mkdirSync(path.dirname(p),{recursive:true});fs.writeFileSync(p,content);return p;};
 const cfg={target:'ES2022',module:'ESNext',moduleResolution:'Bundler',types:[],strict:true};
-const opts={className:'Owner',methods:['append','bump','get']};
+const opts={className:'Owner',methods:['append','bump','get','twice']};
 let checks=0,negatives=0;
 const eq=(a,b)=>{assert.deepStrictEqual(a,b);checks++;};
 const reject=(f,re)=>{assert.throws(f,re);negatives++;};
@@ -29,12 +29,13 @@ try{
  const leaf=write('lib/leaf.ts','import {OFFSET} from "./constants"; export function plus(x:number,y:number=OFFSET){return x+y;}');
  const barrel=write('lib/index.ts','export {plus as increment} from "./leaf"; export {OFFSET,OTHER} from "./constants";');
  write('lib/decl.d.ts','export declare function increment(x:number):number; export declare const OFFSET:number,OTHER:number;');
- const source='import {increment as step,OFFSET,OTHER} from "@probe/api"; export class Owner {private n=0;append(x:number){this.n=step(this.n,x);return this.n;}bump(){this.n=step(this.n,OFFSET);return this.n;}get(){return this.n;}}';
+ write('lib/double.ts','export function twice(x:number){return x*2;}');
+ const source='import {twice as doubleValue} from "../lib/double"; import {increment as step,OFFSET,OTHER} from "@probe/api"; export class Owner {private n=0;append(x:number){this.n=step(this.n,x);return this.n;}bump(){this.n=step(this.n,OFFSET);return this.n;}get(){return this.n;}twice(){return doubleValue(this.n);}}';
  const file=write('app/owner.ts',source);
  const graph=lowerOwnedModuleGraph(file,opts);
- eq(graph.units.length,2);eq(graph.units[0].source,barrel);
- eq(graph.units[0].exports,[{name:'increment',arity:2,min:1,inout:false}]);
- verifyOwnedHIR(graph.root.lowered.hir);verifyReadOnlyHIR(graph.units[0].result.hir);
+ eq(graph.units.length,3);const barrelUnit=graph.units.find(u=>u.source===barrel);eq(barrelUnit.source,barrel);
+ eq(barrelUnit.exports,[{name:'increment',arity:2,min:1,inout:false}]);
+ verifyOwnedHIR(graph.root.lowered.hir);verifyReadOnlyHIR(barrelUnit.result.hir);
  const use=graph.root.lowered.hir.callUses.find(u=>u.implicitDefaults?.length);
  eq(use.implicitDefaults.length,1);eq(use.implicitDefaults[0].slot,1);
  for(const mutate of [p=>p.slot=0,p=>p.argumentSite++,p=>p.bindingSha256='0'.repeat(64),p=>p.defaultSite++]){
@@ -92,7 +93,7 @@ try{
   const {Owner}=await import(pathToFileURL(out+'.mjs').href),o=new Owner();
   let sum=0;
   for(const x of [3,-2,0,.5,Infinity,-Infinity,NaN,1]){sum+=x;eq(o.append(x),sum);eq(o.get(),sum);}
-  o.dispose();const q=new Owner();eq(q.bump(),3);eq(q.append(4),7);eq(q.bump(),10);eq(q.get(),10);q.dispose();
+  o.dispose();const q=new Owner();eq(q.bump(),3);eq(q.append(4),7);eq(q.bump(),10);eq(q.get(),10);eq(q.twice(),20);q.dispose();
   const ro=linkReadOnlyGraph(realGraph,path.join(dir,'real-'+target+opt+suffix),{target,opt});
   if(target==='wasm')eq(WebAssembly.Module.imports(new WebAssembly.Module(fs.readFileSync(ro))),[]);
   const {sceneOperationOrderKey:f}=await import(pathToFileURL(ro+'.mjs').href);

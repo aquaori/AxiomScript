@@ -688,7 +688,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     const ascii=xs[2];if(!ts.isReturnStatement(ascii)||!ts.isConditionalExpression(ascii.expression)||!ts.isBinaryExpression(ascii.expression.condition)||ascii.expression.condition.operatorToken.kind!==ts.SyntaxKind.LessThanToken||!sameId(ascii.expression.condition.left,leftParam)||!sameId(ascii.expression.condition.right,rightParam)||!minusOne(ascii.expression.whenTrue)||!one(ascii.expression.whenFalse))return false;
     return true;
   }
-  if(graphStateClass)for(const row of rows)if(verifiedUtf8Comparator(row))utf8Comparators.add(row.functionName);
+  if(graphStateClass||readonlyGraph)for(const row of rows)if(verifiedUtf8Comparator(row))utf8Comparators.add(row.functionName);
   function propertyPair(n,left,right){
     if(!ts.isPropertyAccessExpression(n.left)||!ts.isPropertyAccessExpression(n.right)||resolve(n.left.expression)!==left||resolve(n.right.expression)!==right||n.left.name.text!==n.right.name.text)return null;
     return n.left.name.text;
@@ -734,10 +734,19 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     // Every function identity referenced in selected bodies is reachable,
     // even when its use is unsupported by the later lowering. Class bodies
     // are emitted independently, so their dependencies are also roots.
+    const readonlyStaticDefault=(node,symbol)=>{
+      if(!readonlyGraph||staticValues.get(symbol)?.kind!=='aggregate')return false;
+      const d=symbol?.valueDeclaration;if(!d||!ts.isVariableDeclaration(d)||!ts.isIdentifier(d.name)||!(d.parent.flags&ts.NodeFlags.Const)||!d.initializer)return false;
+      let e=d.initializer;while(ts.isParenthesizedExpression(e)||ts.isAsExpression(e)||ts.isSatisfiesExpression(e)||ts.isTypeAssertionExpression(e))e=e.expression;
+      const t=checker.getTypeAtLocation(d.name),readonlyTuple=checker.isTupleType(t)&&t.target?.readonly===true&&checker.getTypeArguments(t).every(q=>!!(q.flags&ts.TypeFlags.NumberLike));
+      if(!readonlyTuple||!ts.isArrayLiteralExpression(e)||e.elements.length>4096||e.elements.some(x=>ts.isOmittedExpression(x)||ts.isSpreadElement(x)))return false;
+      let use=node;while(use.parent&&(ts.isParenthesizedExpression(use.parent)||ts.isAsExpression(use.parent)||ts.isSatisfiesExpression(use.parent)||ts.isTypeAssertionExpression(use.parent))&&use.parent.expression===use)use=use.parent;
+      return ts.isParameter(use.parent)&&use.parent.initializer===use;
+    };
     function visitReferences(n){
       if(ts.isTypeNode(n))return;
       const symbol=ts.isShorthandPropertyAssignment(n)?checker.getShorthandAssignmentValueSymbol(n):ts.isIdentifier(n)?resolve(n):null;
-      if(symbol){const target=funcs.get(symbol)||persistentMethods.get(symbol.valueDeclaration)?.functionName;if(target&&!dateIntrinsics.has(target)&&(!graphStateClass||!utf8Comparators.has(target)&&!recordComparators.has(target))&&!reachable.has(target))todo.push(target);if(deferredClasses.has(symbol)||staticValues.has(symbol)&&!constants.has(symbol)&&!(readonlyGraph&&['string','null'].includes(staticValues.get(symbol).kind)))fail(n,'selected body references unsupported project state or class');}
+      if(symbol){const target=funcs.get(symbol)||persistentMethods.get(symbol.valueDeclaration)?.functionName;if(target&&!dateIntrinsics.has(target)&&(!graphStateClass||!utf8Comparators.has(target)&&!recordComparators.has(target))&&!reachable.has(target))todo.push(target);if(deferredClasses.has(symbol)||staticValues.has(symbol)&&!constants.has(symbol)&&!(readonlyGraph&&(['string','null'].includes(staticValues.get(symbol).kind)||readonlyStaticDefault(n,symbol))))fail(n,'selected body references unsupported project state or class');}
       ts.forEachChild(n,visitReferences);
     }
     if(inferJS&&!project)for(const source of modules)for(const n of source.statements)if(ts.isClassDeclaration(n)||ts.isTypeAliasDeclaration(n)||ts.isInterfaceDeclaration(n))visitReferences(n);
@@ -799,7 +808,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     diagnosticFailure(remaining);
   }
   if(readonlyGraph==='generator')return lowerClosedGenerator({ts,checker,rows:activeRows,funcs,resolve,builtin,fail});
-  if(readonlyGraph)return lowerReadOnlyGraph({ts,checker,rows:activeRows,funcs,resolve,constants,staticValues,builtin,fail,owned:readonlyGraph==='owned'||readonlyGraph==='owned-inout',inout:readonlyGraph==='owned-inout'});
+  if(readonlyGraph)return lowerReadOnlyGraph({ts,checker,rows:activeRows,funcs,resolve,constants,staticValues,builtin,utf8Comparators,fail,owned:readonlyGraph==='owned'||readonlyGraph==='owned-inout',inout:readonlyGraph==='owned-inout'});
   function returnKind(n){
     if(n.type)return primitive(n.type)?kind(n.type):project?exactScalar(checker.getTypeFromTypeNode(n.type)):null;
     const sig=checker.getSignatureFromDeclaration(n);

@@ -10,8 +10,9 @@ const id=x=>Number.isSafeInteger(x)&&x>=0&&x<=0x7fffffff;
 const binary=new Set(['===','!==','<','<=','>','>=','+','-','*','/','&&','||','??']);
 const numeric=new Set(['<','<=','>','>=','+','-','*','/']);
 const kind=(ts,t)=>t.flags&ts.TypeFlags.NumberLike||t.isUnion()&&t.types.length&&t.types.every(x=>x.flags&ts.TypeFlags.NumberLike)?'num':t.flags&ts.TypeFlags.BooleanLike||t.isUnion()&&t.types.every(x=>x.flags&ts.TypeFlags.BooleanLike)?'bool':null;
-export function lowerReadOnlyGraph({ts,checker,rows,funcs,resolve,constants,staticValues,builtin,fail:bad,owned=false,inout=false}){
+export function lowerReadOnlyGraph({ts,checker,rows,funcs,resolve,constants,staticValues,builtin,utf8Comparators=new Set(),fail:bad,owned=false,inout=false}){
  const functions=[];let seq=0;
+ const numericSequence=x=>{const t=checker.getTypeAtLocation(x);if(checker.isTupleType(t))return checker.getTypeArguments(t).every(e=>!!(e.flags&ts.TypeFlags.NumberLike));if(checker.isArrayType(t)){const e=checker.getTypeArguments(t)[0];return !!e&&!!(e.flags&ts.TypeFlags.NumberLike);}return false;};
  const rowByName=new Map(rows.map(row=>[row.functionName,row]));
  const numericArrayParameter=p=>{
   if(!p.dotDotDotToken||!ts.isIdentifier(p.name))return false;
@@ -94,7 +95,11 @@ export function lowerReadOnlyGraph({ts,checker,rows,funcs,resolve,constants,stat
     bad(x,'read-only graph unbound or mutable module value');
    }
    if(owned&&ts.isArrayLiteralExpression(x)){
-    if(x.elements.some(e=>ts.isSpreadElement(e)||ts.isOmittedExpression(e)))bad(x,'dense array literal required');
+    if(x.elements.some(ts.isOmittedExpression))bad(x,'dense array literal required');
+    if(x.elements.some(ts.isSpreadElement)){
+     if(x.elements.length===1&&ts.isSpreadElement(x.elements[0])&&numericSequence(x.elements[0].expression))return {op:'array_copy',value:expr(x.elements[0].expression)};
+     bad(x,'array spread requires one proven numeric sequence');
+    }
     return {op:'array',items:x.elements.map(expr)};
    }
    if(owned&&ts.isObjectLiteralExpression(x)){
@@ -167,6 +172,17 @@ export function lowerReadOnlyGraph({ts,checker,rows,funcs,resolve,constants,stat
    }
    bad(x,'unsupported read-only graph expression '+ts.SyntaxKind[x.kind]);
   }
+  function defaultExpr(x){
+   if(ts.isIdentifier(x)){
+    const s=resolve(x),v=staticValues.get(s),d=s?.valueDeclaration;
+    if(owned&&v?.kind==='aggregate'&&d&&ts.isVariableDeclaration(d)&&ts.isIdentifier(d.name)&&(d.parent.flags&ts.NodeFlags.Const)&&d.initializer){
+     let e=d.initializer;while(ts.isParenthesizedExpression(e)||ts.isAsExpression(e)||ts.isSatisfiesExpression(e)||ts.isTypeAssertionExpression(e))e=e.expression;
+     const t=checker.getTypeAtLocation(d.name);
+     if(checker.isTupleType(t)&&t.target?.readonly===true&&checker.getTypeArguments(t).every(q=>!!(q.flags&ts.TypeFlags.NumberLike))&&ts.isArrayLiteralExpression(e)&&e.elements.length<=4096&&!e.elements.some(q=>ts.isOmittedExpression(q)||ts.isSpreadElement(q)))return {op:'array',items:e.elements.map(expr)};
+    }
+   }
+   return expr(x);
+  }
   function declarations(list){
    if(!(list.flags&(ts.NodeFlags.Let|ts.NodeFlags.Const)))bad(list,'read-only graph requires let/const');
    return list.declarations.map(d=>{if(!d.initializer)bad(d,'initializer required');if(owned&&ts.isArrowFunction(d.initializer)&&list.flags&ts.NodeFlags.Const){if(!ts.isIdentifier(d.name))bad(d,'closure binding must be an identifier');closures.set(resolve(d.name),d.initializer);return null;}const value=expr(d.initializer),mutable=!(list.flags&ts.NodeFlags.Const),id=declare(d,mutable);return {op:'let',id,mutable,value};}).filter(Boolean);
@@ -220,10 +236,10 @@ export function lowerReadOnlyGraph({ts,checker,rows,funcs,resolve,constants,stat
    }
    bad(x,'unsupported read-only graph statement '+ts.SyntaxKind[x.kind]);
   }
-  const sourceBody=ts.isBlock(n.body)?n.body.statements.flatMap(stmts):[{op:'return',value:expr(n.body)}];
+  const sourceBody=utf8Comparators.has(functionName)?[{op:'return',value:{op:'utf8_compare',left:{op:'var',id:params[0]},right:{op:'var',id:params[1]}}}]:ts.isBlock(n.body)?n.body.statements.flatMap(stmts):[{op:'return',value:expr(n.body)}];
   const body=[...paramPrelude,...sourceBody];
   if(owned){
-   let optional=false;const defaults=n.parameters.map(p=>{if(!p.initializer){if(optional)bad(p,'default parameters must form a suffix');return null;}optional=true;if(ts.isArrowFunction(p.initializer))return {op:'default_closure',...hostClosures.get(resolve(p.name)).schema};const v=expr(p.initializer);if(!['num','bool','str','null','undef'].includes(v.op))bad(p,'default must be a literal');return v;});
+   let optional=false;const defaults=n.parameters.map(p=>{if(!p.initializer){if(optional)bad(p,'default parameters must form a suffix');return null;}optional=true;if(ts.isArrowFunction(p.initializer))return {op:'default_closure',...hostClosures.get(resolve(p.name)).schema};const v=defaultExpr(p.initializer);if(!['num','bool','str','null','undef','array'].includes(v.op))bad(p,'default must be a closed literal aggregate');return v;});
    functions.push({name:functionName,exported,params,defaults,ret,body});
   }else functions.push({name:functionName,exported,params,ret,body});
  }
@@ -240,7 +256,22 @@ export function verifyReadOnlyHIR(hir){
   if(!exact(f,owned?['name','exported','params','defaults','ret','body']:['name','exported','params','ret','body'])||!ident(f.name)||defs.has(f.name)||typeof f.exported!=='boolean'||!(scalar(f.ret)||owned&&f.ret==='value')||!Array.isArray(f.params)||f.params.length>64||!Array.isArray(f.body))fail('invalid function signature');
   if(owned){
    if(!Array.isArray(f.defaults)||f.defaults.length!==f.params.length)fail('invalid defaults');
-   let suffix=false;for(const d of f.defaults){if(d===null){if(suffix)fail('default parameter order');}else{suffix=true;if(!['num','bool','str','null','undef','default_closure'].includes(d?.op))fail('nonliteral default');}}
+   let suffix=false;for(const d of f.defaults){if(d===null){if(suffix)fail('default parameter order');}else{suffix=true;if(!['num','bool','str','null','undef','array','default_closure'].includes(d?.op))fail('nonliteral default');}}
+  }
+  // A module tuple default is rematerialized per invocation. Its identity
+  // must not be observable: only copying the tuple to a fresh array is
+  // admitted. The same proof is checked on externally supplied HIR.
+  if(owned)for(let i=0;i<f.defaults.length;i++){
+   const d=f.defaults[i];if(d?.op!=='array')continue;
+   if(!Array.isArray(d.items)||d.items.length>4096||d.items.some(x=>x?.op!=='num'))fail('aggregate default must be a numeric literal tuple');
+   const param=f.params[i];
+   const check=(x,parent=null,key=null)=>{
+    if(!x||typeof x!=='object')return;
+    if(x.op==='var'&&x.id===param&&!(parent?.op==='array_copy'&&key==='value'))fail('aggregate default identity may not escape');
+    if((x.op==='set'||x.op==='mut')&&x.id===param)fail('aggregate default mutation');
+    for(const [k,v] of Object.entries(x))if(Array.isArray(v))v.forEach(y=>check(y,x,k));else if(v&&typeof v==='object')check(v,x,k);
+   };
+   f.body.forEach(x=>check(x));
   }
   defs.set(f.name,f);edges.set(f.name,new Set());
  }
@@ -259,10 +290,12 @@ export function verifyReadOnlyHIR(hir){
     for(const p of x.fields){if(exact(p,['spread'])){sub(p.spread);continue;}if(!exact(p,['key','value'])||!field(p.key)||seen.has(p.key))fail('record field');seen.add(p.key);sub(p.value);}return;
    }
    case 'clone':if(!exact(x,['op','value']))fail('clone schema');sub(x.value);return;
+   case 'array_copy':if(!exact(x,['op','value']))fail('array copy schema');sub(x.value);return;
    case 'template':
     if(!exact(x,['op','head','spans'])||typeof x.head!=='string'||x.head.length>65536||!Array.isArray(x.spans)||x.spans.length>64)fail('template schema');
     for(const span of x.spans){if(!exact(span,['mode','value','tail'])||!['string','safe_int'].includes(span.mode)||typeof span.tail!=='string'||span.tail.length>65536)fail('template span');sub(span.value);}return;
    case 'minmax':if(!exact(x,['op','mode','value'])||!['min','max'].includes(x.mode))fail('minmax schema');sub(x.value);return;
+   case 'utf8_compare':if(!exact(x,['op','left','right']))fail('utf8 comparator schema');sub(x.left);sub(x.right);return;
    case 'lookup':if(!exact(x,['op','mode','object','key'])||!['get','has'].includes(x.mode))fail('lookup schema');sub(x.object);sub(x.key);return;
    case 'host_inline':case 'inline':{
     const host=x.op==='host_inline';
@@ -322,7 +355,7 @@ export function verifyReadOnlyHIR(hir){
     if(!exact(x,['op','message'])||typeof x.message!=='string'||x.message.length>1024)fail('throw schema');returned=true;continue;
    }
    switch(x.op){
-    case 'let':if(!exact(x,['op','id','mutable','value'])||typeof x.mutable!=='boolean')fail('invalid binding');if(owned&&x.value?.op==='host_inline'){expression(x.value,env,f,0,true);bind(env,x.id,{hostFields:f.defaults[x.value.slot].fields});}else{expr(x.value);bind(env,x.id,owned&&['array','new_map','new_set'].includes(x.value.op)?x.value.op:x.mutable);}break;
+    case 'let':if(!exact(x,['op','id','mutable','value'])||typeof x.mutable!=='boolean')fail('invalid binding');if(owned&&x.value?.op==='host_inline'){expression(x.value,env,f,0,true);bind(env,x.id,{hostFields:f.defaults[x.value.slot].fields});}else{expr(x.value);bind(env,x.id,owned&&x.value.op==='array_copy'?'array':owned&&['array','new_map','new_set'].includes(x.value.op)?x.value.op:x.mutable);}break;
     case 'set':if(!exact(x,['op','id','value'])||env.get(x.id)!==true)fail('write to immutable or unbound local');expr(x.value);break;
     case 'return':if(!exact(x,['op','value']))fail('return schema');expr(x.value);term=true;break;
     case 'block':if(!exact(x,['op','body']))fail('block schema');term=nested(x.body);break;

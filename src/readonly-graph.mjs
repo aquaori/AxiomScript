@@ -11,6 +11,55 @@ const here=path.dirname(fileURLToPath(import.meta.url));
 const fail=m=>{throw Error('AXS read-only graph: '+m);};
 const binOps=['===','!==','<','<=','>','>=','+','-','*','/'];
 const tags={num:2,bool:3};
+const utf8CompareRuntime=String.raw`
+static uint16_t u16le_at(const unsigned char*p,uint32_t i){return (uint16_t)p[2u*i]|(uint16_t)p[2u*i+1u]<<8;}
+static int ascii_string(RV s){if(s.tag!=STR)return 0;for(uint32_t i=0;i<s.len;i++)if(u16le_at(s.text,i)>0x7fu)return 0;return 1;}
+static uint32_t utf8_count(RV s){
+ uint32_t n=0;
+ for(uint32_t i=0;i<s.len;i++){uint32_t cp=u16le_at(s.text,i);
+  if(cp>=0xd800u&&cp<=0xdbffu&&i+1u<s.len){uint32_t lo=u16le_at(s.text,i+1u);if(lo>=0xdc00u&&lo<=0xdfffu){cp=0x10000u+((cp-0xd800u)<<10)+(lo-0xdc00u);i++;}else cp=0xfffdu;}
+  else if(cp>=0xd800u&&cp<=0xdfffu)cp=0xfffdu;
+  n+=cp<=0x7fu?1u:cp<=0x7ffu?2u:cp<=0xffffu?3u:4u;
+ }
+ return n;
+}
+typedef struct {RV s;uint32_t unit,at,count;unsigned char bytes[4];} U8I;
+static int utf8_next(U8I*i,unsigned char*out){
+ if(i->at<i->count){*out=i->bytes[i->at++];return 1;}
+ if(i->unit>=i->s.len)return 0;
+ uint32_t cp=u16le_at(i->s.text,i->unit++);
+ if(cp>=0xd800u&&cp<=0xdbffu&&i->unit<i->s.len){uint32_t lo=u16le_at(i->s.text,i->unit);if(lo>=0xdc00u&&lo<=0xdfffu){i->unit++;cp=0x10000u+((cp-0xd800u)<<10)+(lo-0xdc00u);}else cp=0xfffdu;}
+ else if(cp>=0xd800u&&cp<=0xdfffu)cp=0xfffdu;
+ i->at=0;
+ if(cp<=0x7fu){i->bytes[0]=(unsigned char)cp;i->count=1;}
+ else if(cp<=0x7ffu){i->bytes[0]=(unsigned char)(0xc0u|(cp>>6));i->bytes[1]=(unsigned char)(0x80u|(cp&63u));i->count=2;}
+ else if(cp<=0xffffu){i->bytes[0]=(unsigned char)(0xe0u|(cp>>12));i->bytes[1]=(unsigned char)(0x80u|((cp>>6)&63u));i->bytes[2]=(unsigned char)(0x80u|(cp&63u));i->count=3;}
+ else{i->bytes[0]=(unsigned char)(0xf0u|(cp>>18));i->bytes[1]=(unsigned char)(0x80u|((cp>>12)&63u));i->bytes[2]=(unsigned char)(0x80u|((cp>>6)&63u));i->bytes[3]=(unsigned char)(0x80u|(cp&63u));i->count=4;}
+ *out=i->bytes[i->at++];return 1;
+}
+static RV utf8_compare(RC*c,RV a,RV b){
+ if(a.tag!=STR||b.tag!=STR)return fault(c,RO_TYPE);
+ if(a.len==b.len&&bytes_equal(a.text,b.text,2u*a.len))return number(0);
+ if(ascii_string(a)&&ascii_string(b)){
+  uint32_t n=a.len<b.len?a.len:b.len;
+  for(uint32_t i=0;i<n;i++){uint16_t x=u16le_at(a.text,i),y=u16le_at(b.text,i);if(x!=y)return number(x<y?-1:1);}
+  return number(a.len<b.len?-1:1);
+ }
+ U8I x={.s=a},y={.s=b};unsigned char xb=0,yb=0;
+ for(;;){int hx=utf8_next(&x,&xb),hy=utf8_next(&y,&yb);if(!hx||!hy)break;if(xb!=yb)return number((double)((int)xb-(int)yb));}
+ return number((double)utf8_count(a)-(double)utf8_count(b));
+}
+`;
+const arrayCopyRuntime=String.raw`
+static RV array_copy(RC*c,RV a){
+ if(c->status)return undef();
+ if(a.tag!=ARR)return fault(c,RO_TYPE);
+ uint32_t n=array_length(c,a);if(c->status)return undef();
+ RV out=allocate_node(c,ARR);if(c->status)return undef();
+ for(uint32_t i=0;i<n;i++){RV v=array_at(c,a,i);if(c->status||!append(c,out,undef(),v))return undef();}
+ return out;
+}
+`;
 export function emitReadOnlyGraph(hir){
  const proof=verifyReadOnlyHIR(hir),owned=hir.kind==='owned-call-graph'||hir.kind==='owned-call-graph-inout',inout=hir.kind==='owned-call-graph-inout',errors=[],defs=new Map(hir.functions.map((f,i)=>[f.name,{...f,i}]));
  const funcs=[],prototypes=[],strings=new Map(),hasHost=owned&&hir.functions.some(f=>f.defaults.some(d=>d?.op==='default_closure'));
@@ -37,7 +86,9 @@ export function emitReadOnlyGraph(hir){
     }
     case 'lookup':{const a=expr(x.object),b=expr(x.key),v=tmp('lookup(c,'+a+','+b+','+Number(x.mode==='has')+')');guard();return v;}
     case 'minmax':{const a=expr(x.value),v=tmp('minmax(c,'+a+','+Number(x.mode==='max')+')');guard();return v;}
+    case 'utf8_compare':{const a=expr(x.left),b=expr(x.right),v=tmp('utf8_compare(c,'+a+','+b+')');guard();return v;}
     case 'clone':{const a=expr(x.value),v=tmp('clone_value(c,'+a+')');guard();return v;}
+    case 'array_copy':{const a=expr(x.value),v=tmp('array_copy(c,'+a+')');guard();return v;}
     case 'template':{
      let v=tmp('string('+bytes(x.head)+','+x.head.length+'u)');
      for(const span of x.spans){const a=expr(span.value),next=tmp('template_append(c,'+v+','+a+','+Number(span.mode==='safe_int')+','+bytes(span.tail)+','+span.tail.length+'u)');guard();v=next;}
@@ -120,7 +171,7 @@ export function emitReadOnlyGraph(hir){
  const cases=exports.map((f,i)=>'case '+i+':{if(!validate(&c,data,n,'+f.params.length+'))return RO_BAD;RV v=fn'+f.i+'(&c'+f.params.map((_,j)=>',node(&c,u32(data+16+'+(4*j)+'))').join('')+');if(c.status)return c.status;if(v.tag!='+tags[f.ret]+')return RO_RESULT;*out=v.num;return 0;}').join('\n');
  const literals=[...strings].map(([s,n])=>'static const unsigned char '+n+'[]={'+([...Buffer.from(s,'utf16le')].join(',')||'0')+'};').join('\n');
  const runtime=fs.readFileSync(path.join(here,'readonly-graph-runtime.c'),'utf8');
- const common=(hasHost?'#define AXS_REGION_HOST 1\n':'')+(owned?'#define AXS_CALL_REGION 1\n':'')+(inout?'#define AXS_CALL_REGION_INOUT 1\n':'')+runtime+(owned?'\n'+fs.readFileSync(path.join(here,'call-region-runtime.c'),'utf8'):'')+'\n'+literals+'\n'+prototypes.join('\n')+'\n'+funcs.join('\n');
+ const common=(hasHost?'#define AXS_REGION_HOST 1\n':'')+(owned?'#define AXS_CALL_REGION 1\n':'')+(inout?'#define AXS_CALL_REGION_INOUT 1\n':'')+runtime+'\n'+utf8CompareRuntime+(owned?'\n'+fs.readFileSync(path.join(here,'call-region-runtime.c'),'utf8')+'\n'+arrayCopyRuntime:'')+'\n'+literals+'\n'+prototypes.join('\n')+'\n'+funcs.join('\n');
  let c;
  if(owned){
   const ocases=exports.map((f,i)=>'case '+i+':{if(!validate(&c,data,n,'+f.params.length+'))return RO_BAD;c.arena=arena;c.capacity=REGION_BYTES;'+(hasHost?'c.host=host;':'')+'RV v=fn'+f.i+'(&c'+f.params.map((_,j)=>',node(&c,u32(data+16+'+(4*j)+'))').join('')+');if(c.status)return c.status;Packet p={result,0,RESULT_BYTES};if(!materialize(&c,&p,v,0)||!materialize_mutations(&c,&p))return c.status?c.status:RO_RESULT;*size=p.size;return 0;}').join('\n');

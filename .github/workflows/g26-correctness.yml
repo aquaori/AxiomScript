@@ -7,6 +7,7 @@ on:
       - 'crates/**'
       - 'tests/g26-*.mjs'
       - 'tests/g26-*.ts'
+      - 'tests/g26-*.mts'
       - 'tests/fixtures/g26-fsum/**'
       - 'benchmarks/aevia/scene-sequence/**'
       - 'benchmarks/aevia/g26-render-ir-*.mjs'
@@ -50,7 +51,7 @@ jobs:
         run: node benchmarks/g4/wasm-correctness.mjs
       - name: Report exact coverage
         run: |
-          node --input-type=module -e 'import fs from "node:fs";import assert from "node:assert/strict";const read=p=>JSON.parse(fs.readFileSync(p));const a=read("build/g4/external-correctness-primary.json"),b=read("build/g4/external-correctness-holdout.json"),w=read("build/g26/frozen-wasm/frozen-wasm.json");const rows=[...a.rows,...b.rows];assert.equal(rows.length,36);const good=rows.filter(r=>r.correct);assert.equal(w.summary.wasmCorrect,good.length);console.log("G26_FROZEN "+JSON.stringify({total:36,correct:good.length,ids:good.map(r=>r.id),milestone:good.length>=26}));assert(good.length>=22,"G26 coverage regression");'
+          node --input-type=module -e 'import fs from "node:fs";import assert from "node:assert/strict";const read=p=>JSON.parse(fs.readFileSync(p));const a=read("build/g4/external-correctness-primary.json"),b=read("build/g4/external-correctness-holdout.json"),w=read("build/g26/frozen-wasm/frozen-wasm.json");const rows=[...a.rows,...b.rows];assert.equal(rows.length,36);const good=rows.filter(r=>r.correct);assert.equal(w.summary.wasmCorrect,good.length);console.log("G26_FROZEN "+JSON.stringify({total:36,correct:good.length,ids:good.map(r=>r.id),milestone:good.length>=26}));assert.equal(good.length,26,"G26 frozen checkpoint changed");'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -77,7 +78,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p build/g26
-          for t in tests/g26-*.mjs; do case "$t" in tests/g26-render-original.mjs|tests/g26-render-host-verify.mjs|tests/g26-render-hardening.mjs|tests/g26-spatial-owned.mjs|tests/g26-spatial-wasm-owned.mjs|tests/g26-owned-lifetime.mjs|tests/g26-owned-wasm-adversarial.mjs|tests/g26-owned-transfer.mjs|tests/g26-owned-collections.mjs|tests/g26-owned-module-graph.mjs|tests/g26-owned-graph-child.mjs|tests/g26-scene-stroke-projection.mjs|tests/g26-owned-stroke-child.mjs|tests/g26-scene-core-owned.mjs|tests/g26-owned-package-link.mjs) continue;; esac; node "$t" || exit $?; done | tee build/g26/semantic.log
+          for t in tests/g26-*.mjs; do case "$t" in tests/g26-render-original.mjs|tests/g26-render-host-verify.mjs|tests/g26-render-hardening.mjs|tests/g26-spatial-owned.mjs|tests/g26-spatial-wasm-owned.mjs|tests/g26-owned-lifetime.mjs|tests/g26-owned-wasm-adversarial.mjs|tests/g26-owned-transfer.mjs|tests/g26-owned-collections.mjs|tests/g26-owned-module-graph.mjs|tests/g26-owned-graph-child.mjs|tests/g26-scene-stroke-projection.mjs|tests/g26-owned-stroke-child.mjs|tests/g26-scene-core-owned.mjs|tests/g26-owned-package-link.mjs|tests/g26-scene-core-nonempty.mjs|tests/g26-scene-parent-features.mjs) continue;; esac; node "$t" || exit $?; done | tee build/g26/semantic.log
           node benchmarks/aevia/scene-sequence/run.test.mjs | tee build/g26/oracle.log
       - uses: actions/upload-artifact@v4
         if: always()
@@ -159,6 +160,9 @@ jobs:
           node tests/g26-owned-stroke-child.mjs | tee build/g26/stroke-child.log
           node tests/g26-scene-core-owned.mjs | tee build/g26/scene-core-owned.log
           node tests/g26-owned-package-link.mjs | tee build/g26/package-link.log
+          node --experimental-strip-types tests/g26-scene-call-original.mts | tee build/g26/scene-call-original.log
+          node tests/g26-scene-parent-features.mjs | tee build/g26/scene-parent-features.log
+          node tests/g26-scene-core-nonempty.mjs | tee build/g26/scene-core-nonempty.log
           for opt in 0 3; do AXS_OWNED_OPT=$opt node tests/g26-scene-stroke-projection.mjs; done
       - uses: actions/upload-artifact@v4
         if: always()
@@ -176,4 +180,7 @@ jobs:
             build/g26/stroke-child.log
             build/g26/scene-core-owned.log
             build/g26/package-link.log
+            build/g26/scene-call-original.log
+            build/g26/scene-parent-features.log
+            build/g26/scene-core-nonempty.log
             build/spatial*.owned.json

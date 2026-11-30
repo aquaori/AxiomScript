@@ -15,7 +15,9 @@ export function emitOwnedCallChild(unit){
  const actual=emitted.exports.map(e=>({name:e.name,arity:e.arity,min:e.minArity,inout:!!e.inout}));
  if(JSON.stringify(actual)!==JSON.stringify(unit.exports))throw Error('AXS call child export order or signature mismatch');
  const prefix='axs_child_call_'+unit.id+'_';
- const c=['#define axs_region_eval '+prefix+'eval',emitted.c,'#undef axs_region_eval',
+ // Resident C units share the parent's WASI libc; only standalone
+ // freestanding modules emit their own memcpy/memset.
+ const c=['#define AXS_RESIDENT_LINK 1','#define axs_region_eval '+prefix+'eval',emitted.c,'#undef axs_region_eval',
   'size_t '+prefix+'region_bytes(void){return REGION_BYTES;}',
   'size_t '+prefix+'result_bytes(void){return RESULT_BYTES;}'].join('\n');
  const cpp=['extern "C" int '+prefix+'eval(const unsigned char*,size_t,uint32_t,unsigned char*,unsigned char*,uint32_t*);',
