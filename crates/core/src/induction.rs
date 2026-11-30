@@ -7,6 +7,7 @@ use std::collections::{BTreeMap,BTreeSet};
 pub struct Proofs{
     pub slots:BTreeSet<usize>,
     pub integral:BTreeSet<usize>, // every finite reaching value is an integer
+    pub magnitude:BTreeMap<usize,f64>, // finite bounded or NaN, never infinity
     pub safe:BTreeSet<(usize,usize)>, // (owned object, guarded header register)
     pub steps:BTreeMap<usize,(usize,bool)>, // result -> (header register, decrement)
     pub bound_loads:BTreeSet<usize>, // exact length loaded from an unchanged scalar slot
@@ -204,7 +205,7 @@ fn integral_regs(f:&cir::Function)->BTreeSet<usize>{
             Inst::SlotInit{slot,value}=>{init.insert(*slot);add(r,Slot(*slot),if value.kind==Kind::Num{Some(vec![Reg(value.reg)])}else{None});}
             Inst::SlotStore{slot,value}=>add(r,Slot(*slot),if value.kind==Kind::Num{Some(vec![Reg(value.reg)])}else{None}),
             Inst::SlotLoad{slot,dst}=>add(r,Reg(dst.reg),if dst.kind==Kind::Num{Some(vec![Slot(*slot)])}else{None}),
-            Inst::Binary{dst,operator,left,right}=>add(r,Reg(dst.reg),if dst.kind==Kind::Num&&matches!(operator.as_str(),"+"|"-"|"*"){Some(vec![Reg(left.reg),Reg(right.reg)])}else{None}),
+            Inst::Binary{dst,operator,left,right}=>add(r,Reg(dst.reg),if dst.kind==Kind::Num&&matches!(operator.as_str(),"+"|"-"|"*"|"%"){Some(vec![Reg(left.reg),Reg(right.reg)])}else{None}),
             Inst::Unary{dst,operator,value}=>add(r,Reg(dst.reg),if dst.kind==Kind::Num&&operator=="-"{Some(vec![Reg(value.reg)])}else{None}),
             Inst::Select{dst,yes,no,..}=>add(r,Reg(dst.reg),if dst.kind==Kind::Num{Some(vec![Reg(yes.reg),Reg(no.reg)])}else{None}),
             Inst::OwnedLength{dst,..}|Inst::BufferLength{dst,..}=>add(r,Reg(dst.reg),Some(vec![])),
@@ -226,4 +227,53 @@ fn integral_regs(f:&cir::Function)->BTreeSet<usize>{
     }
     valid.into_iter().filter_map(|k|match k{Reg(r)=>Some(r),_=>None}).collect()
 }
-pub fn derive(f:&cir::Function)->Proofs{let mut p=Proofs::default();let mut defs=LengthDefs::default();defs.scan(&f.body);walk(&f.body,&f.body,&defs,&mut p);p.integral=integral_regs(f);p}
+// Conservative absolute magnitude analysis. Bounds describe finite values or
+// NaN; infinity is never admitted. A constant nonzero remainder divisor
+// provides a bound independently of the dividend, breaking loop cycles.
+// No branch/profile assumption; all slot writes must be bounded.
+fn magnitude_regs(f:&cir::Function)->BTreeMap<usize,f64>{
+    #[derive(Clone,Copy,Ord,PartialOrd,Eq,PartialEq)]
+    enum Key{Reg(usize),Slot(usize)}
+    use Key::{Reg,Slot};
+    #[derive(Clone)]
+    enum Rule{Literal(f64),Read(Key),Max(Vec<Key>),Arith(Key,Key,bool),Rem(usize)}
+    let mut nums=BTreeMap::new();let mut rules=BTreeMap::new();let mut writes:BTreeMap<usize,Vec<Key>>=BTreeMap::new();
+    fn scan(xs:&[Inst],nums:&mut BTreeMap<usize,f64>,rules:&mut BTreeMap<Key,Rule>,writes:&mut BTreeMap<usize,Vec<Key>>){
+        for x in xs{match x{
+            Inst::Number{dst,bits}=>{let v=f64::from_bits(*bits);nums.insert(*dst,v);if v.is_finite(){rules.insert(Reg(*dst),Rule::Literal(v.abs()));}else if v.is_nan(){rules.insert(Reg(*dst),Rule::Literal(0.0));}},
+            Inst::SlotInit{slot,value}|Inst::SlotStore{slot,value} if value.kind==Kind::Num=>{writes.entry(*slot).or_default().push(Reg(value.reg));},
+            Inst::SlotLoad{slot,dst} if dst.kind==Kind::Num=>{rules.insert(Reg(dst.reg),Rule::Read(Slot(*slot)));},
+            Inst::Binary{dst,operator,left,right} if dst.kind==Kind::Num=>{
+                let a=Reg(left.reg);let b=Reg(right.reg);
+                let rule=match operator.as_str(){"+"|"-"=>Some(Rule::Arith(a,b,false)),"*"=>Some(Rule::Arith(a,b,true)),"%"=>Some(Rule::Rem(right.reg)),_=>None};
+                if let Some(r)=rule{rules.insert(Reg(dst.reg),r);}
+            }
+            Inst::Unary{dst,operator,value} if operator=="-"=>{rules.insert(Reg(dst.reg),Rule::Read(Reg(value.reg)));},
+            Inst::Select{dst,yes,no,..} if dst.kind==Kind::Num=>{rules.insert(Reg(dst.reg),Rule::Max(vec![Reg(yes.reg),Reg(no.reg)]));},
+            Inst::OwnedLength{dst,..}=>{rules.insert(Reg(dst.reg),Rule::Literal(cir::OWNED_CAP as f64));},
+            Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{scan(yes,nums,rules,writes);scan(no,nums,rules,writes);},
+            Inst::Loop{header,body,..}=>{scan(header,nums,rules,writes);scan(body,nums,rules,writes);},
+            _=>{}
+        }}
+    }
+    scan(&f.body,&mut nums,&mut rules,&mut writes);
+    for (s,defs) in writes{rules.insert(Slot(s),Rule::Max(defs));}
+    let mut known:BTreeMap<Key,f64>=BTreeMap::new();
+    // Starting from unknown, each inserted finite bound is a sound upper
+    // bound. A bounded number of rounds only loses optimization, not safety.
+    for _ in 0..128{
+        let mut changed=false;
+        for (&k,r) in &rules{
+            let b=match r{
+                Rule::Literal(x)=>Some(*x),Rule::Read(x)=>known.get(x).copied(),
+                Rule::Max(xs)=>xs.iter().try_fold(0.0_f64,|a,x|known.get(x).map(|b|a.max(*b))),
+                Rule::Arith(a,b,mul)=>known.get(a).zip(known.get(b)).map(|(a,b)|if *mul{a*b}else{a+b}),
+                Rule::Rem(x)=>nums.get(x).filter(|v|v.is_finite()&&**v!=0.0).map(|v|v.abs()),
+            };
+            if let Some(b)=b.filter(|b|b.is_finite()){if known.get(&k).is_none_or(|old|b<*old){known.insert(k,b);changed=true;}}
+        }
+        if !changed{break;}
+    }
+    known.into_iter().filter_map(|(k,b)|match k{Reg(r)=>Some((r,b)),_=>None}).collect()
+}
+pub fn derive(f:&cir::Function)->Proofs{let mut p=Proofs::default();let mut defs=LengthDefs::default();defs.scan(&f.body);walk(&f.body,&f.body,&defs,&mut p);p.integral=integral_regs(f);p.magnitude=magnitude_regs(f);p}

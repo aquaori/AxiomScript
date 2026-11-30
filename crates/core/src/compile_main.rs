@@ -3,7 +3,7 @@ use std::io::{self,Read};
 use serde_json::json;
 fn run()->Result<(),String>{
     let args:Vec<_>=std::env::args().skip(1).collect();
-    let mut target=llvm::Target::Native;let mut budget=256usize;let mut verify_only=false;let mut bulk=false;let mut joint=false;let mut induction=true;let mut zero_elision=true;let mut rem_specialization=true;let mut cache_path:Option<std::path::PathBuf>=None;
+    let mut target=llvm::Target::Native;let mut budget=256usize;let mut verify_only=false;let mut bulk=false;let mut joint=false;let mut induction=true;let mut zero_elision=true;let mut rem_specialization=false;let mut cache_path:Option<std::path::PathBuf>=None;
     let mut mode=memory::Mode::Auto;let mut frame_budget=65536usize;let mut plan_path:Option<std::path::PathBuf>=None;
     let mut i=0;
     while i<args.len(){match args[i].as_str(){
@@ -15,6 +15,7 @@ fn run()->Result<(),String>{
         "--no-induction"=>induction=false,
         "--no-zero-elision"=>zero_elision=false,
         "--no-rem-specialization"=>rem_specialization=false,
+        "--rem-specialization"=>rem_specialization=true,
         "--memory"=>{i+=1;mode=memory::Mode::parse(args.get(i).ok_or("missing memory mode")?)?;}
         "--frame-budget"=>{i+=1;frame_budget=args.get(i).ok_or("missing frame budget")?.parse().map_err(|_|"invalid frame budget")?;}
         "--memory-plan"=>{i+=1;plan_path=Some(std::path::PathBuf::from(args.get(i).ok_or("missing memory plan path")?));}
