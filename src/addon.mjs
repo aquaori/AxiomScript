@@ -48,11 +48,16 @@ export function wrapper(exports,batches=[],checked=false){
         'if(overlaps(input,n,output,m)){napi_throw_type_error(env,0,"AXS batch buffers overlap");return NULL;}');
       for(const i of extra)out.push('double *shared'+i+'=NULL;size_t length'+i+'=0; if(!buffer(env,args['+(i+2)+'],&shared'+i+',&length'+i+')||length'+i+'>10000000||overlaps(input,n,shared'+i+',length'+i+')||overlaps(output,m,shared'+i+',length'+i+')){napi_throw_type_error(env,0,"AXS shared batch buffer invalid or overlaps row IO");return NULL;}');
       out.push('int status=axs_batch_'+f.name+'(input,output,(uint32_t)m'+extra.map(i=>',shared'+i+', (uint32_t)length'+i).join('')+');if(status){if(status==3)napi_throw_error(env,0,"AXS native allocation failed");else if(status==4)napi_throw_type_error(env,0,"AXS record index");else napi_throw_range_error(env,0,"AXS batch or owned array length");return NULL;}CHECK(napi_get_undefined(env,&result));return result;}');
+      if(f.soa){if(count)throw Error('SoA batch cannot have shared mutable buffers');const cols=Array.from({length:f.arity},(_,i)=>i),argc=cols.length+1;
+       out.push('extern int axs_batch_soa_'+f.name+'('+cols.map(()=> 'const double*').join(',')+',double*,uint32_t);','static napi_value soa_'+f.name+'(napi_env env,napi_callback_info info){size_t argc='+(argc+1)+',rows=0;napi_value args['+(argc+1)+'],result;double *output=NULL;CHECK(napi_get_cb_info(env,info,&argc,args,NULL,NULL));if(argc!='+argc+'||!buffer(env,args['+cols.length+'],&output,&rows)||rows>'+f.max_rows+'){napi_throw_type_error(env,0,"AXS SoA output invalid");return NULL;}');
+       for(const i of cols)out.push('double *col'+i+'=NULL;size_t n'+i+'=0;if(!buffer(env,args['+i+'],&col'+i+',&n'+i+')||n'+i+'!=rows||overlaps(col'+i+',n'+i+',output,rows)){napi_throw_type_error(env,0,"AXS SoA column invalid or overlaps output");return NULL;}');
+       out.push('if(axs_batch_soa_'+f.name+'('+cols.map(i=>'col'+i).join(',')+',output,(uint32_t)rows)){napi_throw_range_error(env,0,"AXS SoA batch failed");return NULL;}CHECK(napi_get_undefined(env,&result));return result;}');
+      }
     }
   }
   out.push('static napi_value init(napi_env env,napi_value exports){');
   for(const f of exports)out.push('  napi_value fn_'+f.name+';CHECK(napi_create_function(env,"'+f.name+'",NAPI_AUTO_LENGTH,wrap_'+f.name+',NULL,&fn_'+f.name+'));CHECK(napi_set_named_property(env,exports,"'+f.name+'",fn_'+f.name+'));');
-  for(const f of batches)out.push('napi_value bulkfn_'+f.name+';CHECK(napi_create_function(env,"'+f.name+'_batch",NAPI_AUTO_LENGTH,bulk_'+f.name+',NULL,&bulkfn_'+f.name+'));CHECK(napi_set_named_property(env,exports,"'+f.name+'_batch",bulkfn_'+f.name+'));');
+  for(const f of batches){out.push('napi_value bulkfn_'+f.name+';CHECK(napi_create_function(env,"'+f.name+'_batch",NAPI_AUTO_LENGTH,bulk_'+f.name+',NULL,&bulkfn_'+f.name+'));CHECK(napi_set_named_property(env,exports,"'+f.name+'_batch",bulkfn_'+f.name+'));');if(f.soa)out.push('napi_value soafn_'+f.name+';CHECK(napi_create_function(env,"'+f.name+'_soa",NAPI_AUTO_LENGTH,soa_'+f.name+',NULL,&soafn_'+f.name+'));CHECK(napi_set_named_property(env,exports,"'+f.name+'_soa",soafn_'+f.name+'));');}
   out.push('  return exports;}','NAPI_MODULE(axs,init)');
   return out.join('\n')+'\n';
 }
