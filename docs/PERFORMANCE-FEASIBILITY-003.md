@@ -164,3 +164,29 @@
 区域推导与 GC-free ML 并非新概念：[Tofte–Talpin, Region-Based Memory Management](https://www.sciencedirect.com/science/article/pii/S0890540196926139)。精确引用计数与复用已有 [Perceus](https://doi.org/10.1145/3453483.3454032)，但其采用 RC，不符合本项目无运行时 RC 的严格目标；[Frame-limited reuse](https://www.microsoft.com/en-us/research/publication/reference-counting-with-frame-limited-reuse/) 说明复用也可能影响峰值堆使用。LLVM 已提供 [ScalarEvolution](https://llvm.org/docs/doxygen/classllvm_1_1ScalarEvolution.html) 与 [InductiveRangeCheckElimination](https://llvm.org/docs/doxygen/InductiveRangeCheckElimination_8cpp_source.html)，应先复用成熟组件；关键在于前端如何证明 JS double 到整数域的安全转换。JIT 预热不保证稳定达到最高性能，参见 [Virtual Machine Warmup Blows Hot and Cold](https://arxiv.org/abs/1602.00602)。Bun [AOT](https://bun.sh/docs/compiler/aot) 和 AssemblyScript [runtime](https://www.assemblyscript.org/runtime.html) 的模式需按具体版本验证。
 
 值得研究的可能贡献，是将资源组生命周期、谓词回收、JS 身份可观察性、数值/物理布局特化和独立证书统一为一套可优化、可验证、可复现的编译框架，并证明它在有共享可变引用及循环的 TS 子集上的价值。当前是研究假设，不宣称新定理或论文原创性已经确立。需更系统文献综述、通用算法、端到端 refinement、基准与消融才能作出判断。
+
+## 8. 补充实验：scriptc 直接竞争对照（2026-11-30）
+
+用户要求在独立原生性能研究中加入 Vercel Labs scriptc。生产编译器未修改，PR #3 未合并。实验提交 81cc8abd658c3568b5d6f7d52023f28f7270a077；[CI 46335350417](https://github.com/aquaori/AxiomScript/actions/runs/46335350417) 成功，制品 axs-feasibility 保存原始样本、二进制、IR、编译计划与数组消融。benchmarks/feasibility/run.mjs 增加 scriptc-native；安装使用 Node 24，计时的 V8 仍为 Node 22.23.5；scriptc 0.4.17，AMD EPYC 9V74，Clang 21.1.8，Rust 1.100.0，Bun 1.4.5，AS 0.27.31。scriptc build --optimization=speed，未启用动态回退；原四个 TS 内核逐字相同，仅外部计时/参数驱动不同。三进程各 12 预热 + 40 计时，所有 13 种配置均成功，无缺失，所有计时 checksum 与 JS 基准一致。
+
+| 负载 | V8 | Bun AOT | AS GC | C | Rust | AXS auto | scriptc |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 数值 | .625237 | .659817 | .729600 | .616499 | .615532 | .615197 | .659176 |
+| 局部引用环 | .825491 | .379394 | 54.486407 | .819102 | .818296 | .819358 | 14.522250 |
+| 唯一记录替换 | 3.173466 | .937431 | 20.907516 | .682886 | .682911 | .682751 | .614386 |
+| 自有数组 | 9.141669 | 1.610348 | 9.510188 | 1.013193 | 1.346439 | 3.517013 | 4.866220 |
+
+单位 ms，均为同一轮中位数。AXS 相对 scriptc 吞吐分别约 1.07、17.72、0.90、1.38 倍。局部引用环中 AXS 接近手工标量化 C/Rust 与 V8，但 Bun 仍更快；该微基准不等价于一般动态堆，不证明全部差距来自 GC。记录替换 scriptc 反而快约 11.1%（吞吐），不能据无 GC 推导普遍性能优越。自有数组两者均输给 Bun/C/Rust。
+
+| 负载 | AXS / scriptc 启动 ms | AXS / scriptc 峰值 RSS KiB | AXS / scriptc ELF bytes | AXS / scriptc P99 ms |
+|---|---:|---:|---:|---:|
+| 数值 | 2.964/4.668 | 1716/1684 | 16240/154784 | .653/.695 |
+| 局部引用环 | 4.385/5.237 | 1716/2480 | 16232/158248 | 1.021/15.994 |
+| 唯一记录替换 | 3.340/5.264 | 1716/1700 | 16240/154016 | .690/.704 |
+| 自有数组 | 3.258/5.288 | 1716/2412 | 16376/213536 | 3.783/5.115 |
+
+启动包含父进程 spawn 与进程退出，不是纯加载器时间；P99 仅 120 样本经验分位。ELF 包含不同程度的运行时与 I/O 封装，大小不能推广为全应用比值。构建耗时受缓存、顺序及 runner 干扰，不作结论。复现需固定 scriptc@0.4.17（本轮 npm 安装时解析到此版本）。scriptc speed 官方为 O2 加运行时/引用计数内联等优化，AXS/C O3；不是相同 LLVM 优化 pipeline 的受控消融。
+
+同 runner 数组消融再次成功：AXS 原始 3.501762 ms，移除 volatile 3.688570，C heap 1.011316，C stack zero .932449，C stack overwrite .828431。单独移除 volatile 仍无收益。
+
+相关工作修正：scriptc 官方 https://scriptc.dev/docs/how-it-works 明确描述运行时 RC + cycle collector，且可在编译器证明对象共同释放时执行 arena 分配。因此区域化本身不是 AXS 的独有贡献。https://scriptc.dev/docs/cli 描述 speed、PGO 和静态 tier 策略。后续 G1/G2 必须加入 scriptc 静态模式及其实际支持范围，在动态引用/跨区别名/共享根/循环对象图和真实应用下比较可证明的内存操作消除、运行时间、峰值 RSS、代码大小、编译时间与源码改动量。scriptc 数值、记录性能及更广语义/API 覆盖均是有力竞争证据；保留其胜出用例，禁止选择性报告。尚未检查 scriptc 机器码、引用计数事件或回收器执行轨迹，不将性能差距直接归因为 RC/GC。尚未验证长期服务、一般动态堆、端到端形式化及论文原创性。
