@@ -10,7 +10,7 @@ enum { RO_BAD=1, RO_TYPE=2, RO_ACCESS=3, RO_RESULT=4 };
 typedef struct RN RN;
 typedef struct {const unsigned char *data;uint32_t bytes,nodes,roots,payload;int status;
 #ifdef AXS_CALL_REGION
- unsigned char *arena;size_t cursor,capacity;RN **owned;uint32_t count,slots;
+ unsigned char *arena;size_t cursor,capacity;RN **owned;uint32_t count,slots;uint32_t *borrowed_shadow;
 #ifdef AXS_REGION_HOST
  void *host;
 #endif
@@ -78,12 +78,14 @@ enum {MAP=7,SET=8};
 static RV owned_get(RC*,RV,const unsigned char*,uint32_t);
 static RV owned_index(RC*,RV,uint32_t);
 static uint32_t length(RC*,RV);
+static RV borrowed_shadow_value(RC*,RV,int);
 #endif
 static RV get(RC*c,RV a,const unsigned char*key,uint32_t len,int optional){
  if(c->status)return undef();
  if(optional&&nullish(a))return undef();
 #ifdef AXS_CALL_REGION
  if(a.id&OWNED_ID)return owned_get(c,a,key,len);
+ if(a.tag==OBJ&&c->borrowed_shadow&&a.id<c->nodes&&c->borrowed_shadow[a.id])return owned_get(c,borrowed_shadow_value(c,a,0),key,len);
 #endif
  if(a.tag==ARR||a.tag==STR){
   static const unsigned char length[]={108,0,101,0,110,0,103,0,116,0,104,0};

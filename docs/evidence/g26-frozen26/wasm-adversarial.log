@@ -1,0 +1,1 @@
+G26_WASM_ADVERSARIAL {"malformedTag":true,"truncatedCodec":true,"oversize":true,"scratchCleanup":true,"recovery":true,"reentrancy":true,"callbackThrow":true,"wasmSameValueZero":true,"wasmUtf16":true,"wasmToUint32":true,"imports":[{"module":"env","name":"axs_callback","kind":"function"}]}

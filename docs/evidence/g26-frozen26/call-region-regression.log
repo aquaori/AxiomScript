@@ -1,0 +1,1 @@
+{"checks":129,"sanitizer":"ASan/UBSan/LSan passed","proof":{"functions":5,"nodes":109,"ownership":"one bounded call region; mutation only of direct local collections or runtime-checked owned records; result materialization"}}

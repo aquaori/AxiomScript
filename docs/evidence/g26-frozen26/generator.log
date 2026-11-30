@@ -1,0 +1,1 @@
+G26_CLOSED_GENERATOR {"checks":70,"proof":{"functions":3,"instructions":58,"consumers":1,"ownership":"direct nonescaping array borrows; scalar yields; generator exit releases all local owners"},"sanitizer":"ASan/UBSan/LSan pass"}

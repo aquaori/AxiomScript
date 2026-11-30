@@ -712,3 +712,8 @@ Replace +0.3× with +100% relative improvement, independently in at least three 
 ## G26/G29 frozen typed owner integration (2026-12-01)
 
 - Integrate the closed local-class/Float64Array certificate and independent ownership verifier for the unchanged d3-array fsum candidate. Native and zero-import WASM O0/O3 match 15 frozen cold/hot inputs (60 checks); existing primesUntil candidate retained. Full 36-case cohort and independent native-kernel shard required before claiming B=26/36. No denominator or workload changes.
+
+
+## G26/G29 milestone B: 26/36 (2026-12-01)
+
+[Detailed report](G26-Frozen26-Scene-Composition-2026-12-01.md), [archived evidence](evidence/g26-frozen26/checkpoint.json). The unchanged frozen external corpus reaches 26/36 (19/24 primary, 7/12 holdout) at 059a833, verified by Actions 46501927646 frozen job; Native and zero-import WASM O0/O3 new-candidate tests pass. Independent native-kernel shard 18/27, real 0/3. Graph job passed; Scene job lacked axs-compile and follow-up fixes CI build. Integrated graph child callback, lexical cursor, reset and ownership transfer; 7,132 four-target checks, native sanitizer 3,374; original Stroke functions 6,321 four-target checks with inout identities and malformed packet rejection. These are not whole Scene restoration. A remains unmeasured, C 1/3; only B is newly reached. Remaining target B=33/36; A requires matched full-interface Scene restoration/throughput pairs 50%/0.30x, 70%/0.42x, 90%/0.54x, 100%/0.60x; C requires three distinct weak capabilities each +100% relative to strongest comparable historical full ABI. No new gate, no standalone performance work, no main merge/release.

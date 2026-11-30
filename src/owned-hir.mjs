@@ -154,7 +154,7 @@ export function lowerOwnedHIR(file,{className,methods,children=[],childUses=[]}=
  }
  for(const name of methods)if(!methodMap.has(name))fail('missing method '+name);
 
- const childMap=new Map(children.map(c=>[c.field,c]));
+ const childMap=new Map(children.map(c=>[c.field,c])),childUseMap=new Map(childUses.map(u=>[u.site,u]));
  const allFns=[...helpers,...methodMap];
  for(const [name,fn] of allFns){
   params.set(name,fn.parameters.map(p=>({name:ts.isIdentifier(p.name)?p.name.text:'?',type:typeNodeKind(p.type),optional:Boolean(p.initializer||p.questionToken)})));
@@ -164,9 +164,11 @@ export function lowerOwnedHIR(file,{className,methods,children=[],childUses=[]}=
    if(ts.isForOfStatement(n)){
     let receiver=n.expression,mode='direct';
     if(ts.isCallExpression(receiver)&&ts.isPropertyAccessExpression(receiver.expression)&&['keys','values'].includes(receiver.expression.name.text)&&receiver.arguments.length===0){mode=receiver.expression.name.text;receiver=receiver.expression.expression;}
-    const kind=collectionKind(receiver);
+    const use=childUseMap.get(receiver.getStart(sf)),child=childMap.get(use?.field),method=child?.methods.find(m=>m.name===use.method);
+    const graphCursor=method?.projection==='grid_iterator'&&use.consume==='for_of';
+    const kind=graphCursor?'graph':collectionKind(receiver);
     if(n.awaitModifier||!kind)fail('unsupported typed collection iteration at '+n.getStart(sf));
-    loopPlans.push({owner:name,site:n.getStart(sf),receiver:receiver.getStart(sf),kind,mode,scope:'lexical',cursor:'monotonic'});
+    loopPlans.push({owner:name,site:n.getStart(sf),receiver:receiver.getStart(sf),kind,mode,scope:'lexical',cursor:graphCursor?'stable_child':'monotonic'});
    }
    if(ts.isVariableDeclaration(n)&&ts.isIdentifier(n.name)&&n.initializer)vars.set(name+':'+n.name.text,n.initializer);
    if(ts.isReturnStatement(n))rs.push(n.expression??null);
@@ -255,12 +257,20 @@ export function verifyOwnedHIR(hir){
   if(!ident(c.field)||childMap.has(c.field)||!Number.isSafeInteger(c.site)||c.site<0||!Number.isSafeInteger(c.unit)||c.unit<1||childUnits.has(c.unit)||!ident(c.className)||!/^[a-f0-9]{64}$/.test(c.sourceSha256)||!Array.isArray(c.methods)||!c.methods.length)fail('invalid child owner');
   const names=new Set();
   for(const m of c.methods){if(!ident(m.name)||names.has(m.name)||!Number.isSafeInteger(m.arity)||m.arity<0||!Number.isSafeInteger(m.min)||m.min<0||m.min>m.arity||typeof m.reset!=='boolean')fail('invalid child signature');names.add(m.name);}
+  if(c.graph){
+   if(!Array.isArray(c.ctor)||c.ctor.filter(p=>p.kind==='callback').length!==1||c.methods.some(m=>m.reset!==(m.resetSlots!==null)||m.reset&&(!Array.isArray(m.resetSlots)||!m.resetSlots.length||m.resetSlots.some((x,i)=>!Number.isSafeInteger(x)||x<0||i>0&&x<=m.resetSlots[i-1])||m.arity!==0||m.projection!==null)||typeof m.accessor!=='boolean'||m.projection!==null&&!['grid_flatten','grid_last_optional','grid_size','grid_iterator','grid_for_each'].includes(m.projection)))fail('invalid graph child boundary');
+   for(const p of c.ctor){
+    if(p.kind==='callback'){
+     if(!Array.isArray(p.steps)||p.steps.length<2||p.steps[0].kind!=='field'||p.steps[1].kind!=='index'||!hir.fields.some(f=>f.name===p.steps[0].name&&f.initializerKind==='array'&&f.type.startsWith('array<'))||p.steps.filter(s=>s.kind==='index').length!==1||p.steps.some(s=>s.kind!=='index'&&(s.kind!=='field'||!ident(s.name)))||!Array.isArray(p.fields)||!p.fields.length||p.fields.length>32||p.fields.some(f=>!ident(f.name)||!['num','bool','string'].includes(f.kind)))fail('invalid graph child read recipe');
+    }else if(!['num','bool'].includes(p.kind)||(Object.hasOwn(p,'value')?typeof p.value!==(p.kind==='num'?'number':'boolean'):p.kind==='num'?!/^[a-f0-9]{16}$/.test(p.bits):typeof p.bits!=='boolean'))fail('invalid graph child scalar');
+   }
+  }
   childMap.set(c.field,c);childUnits.add(c.unit);
  }
  const childUseIds=new Set();
  for(const u of hir.childUses){
   const c=childMap.get(u.field),m=c?.methods.find(m=>m.name===u.method);
-  if(!Number.isSafeInteger(u.site)||u.site<0||childUseIds.has(u.site)||!m||!Number.isSafeInteger(u.argc)||u.argc<m.min||u.argc>m.arity)fail('invalid child call proof');
+  if(!Number.isSafeInteger(u.site)||u.site<0||childUseIds.has(u.site)||!m||!Number.isSafeInteger(u.argc)||u.argc<m.min||u.argc>m.arity||!!u.accessor!==!!m.accessor||u.consume!==(m.projection==='grid_iterator'?'for_of':m.projection==='grid_for_each'?'visitor':undefined))fail('invalid child call proof');
   childUseIds.add(u.site);
  }
  const fnNames=new Set(hir.functions.map(f=>f.name));if(fnNames.size!==hir.functions.length)fail('duplicate function');
@@ -280,9 +290,9 @@ export function verifyOwnedHIR(hir){
   }
  }
  if(!Array.isArray(hir.loops))fail('missing typed collection loops');
- const loopIds=new Set(),loopModes={array:['direct'],map:['keys','values'],set:['direct','keys','values']};
+ const loopIds=new Set(),loopModes={array:['direct'],map:['keys','values'],set:['direct','keys','values'],graph:['direct']};
  for(const l of hir.loops){
-  if(!fnNames.has(l.owner)||!Number.isSafeInteger(l.site)||l.site<0||loopIds.has(l.site)||!Number.isSafeInteger(l.receiver)||l.receiver<=l.site||!Object.hasOwn(loopModes,l.kind)||!loopModes[l.kind].includes(l.mode)||l.scope!=='lexical'||l.cursor!=='monotonic')fail('invalid typed collection cursor');
+  if(!fnNames.has(l.owner)||!Number.isSafeInteger(l.site)||l.site<0||loopIds.has(l.site)||!Number.isSafeInteger(l.receiver)||l.receiver<=l.site||!Object.hasOwn(loopModes,l.kind)||!loopModes[l.kind].includes(l.mode)||l.scope!=='lexical'||l.cursor!==(l.kind==='graph'?'stable_child':'monotonic')||l.kind==='graph'&&!hir.childUses.some(u=>u.site===l.receiver&&u.consume==='for_of'))fail('invalid typed collection cursor');
   loopIds.add(l.site);
  }
  if(hir.children.some(c=>!hir.fields.some(f=>f.name===c.field&&f.initializerKind==='child')))fail('unbound child owner');

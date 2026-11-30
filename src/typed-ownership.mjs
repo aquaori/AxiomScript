@@ -3,12 +3,13 @@ import {createHash} from 'node:crypto';
 const fail=m=>{throw Error('AXS-TYPED-OWNER '+m);};
 const ident=s=>typeof s==='string'&&/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(s);
 const scalar=c=>c==='scalar'||c==='num'||c==='bool'||c==='unknown';
-const owner=(id)=>'owner:'+id;
+const owner=(id,origin)=>'owner:'+id+':'+origin;
+const ownerClass=x=>x.split(':')[1];
 const typed=(id,field)=>'typed:'+id+':'+field;
 const localTyped=(fn,at)=>'typed-local:'+fn+':'+at;
 const isTyped=x=>typeof x==='string'&&x.startsWith('typed:')||typeof x==='string'&&x.startsWith('typed-local:');
 const isOwner=x=>typeof x==='string'&&x.startsWith('owner:');
-const same=(a,b)=>a===b?a:'unknown';
+const same=(a,b)=>{if(a===b)return a;if(isTyped(a)||isOwner(a)||isTyped(b)||isOwner(b))fail('incompatible reference provenance at join');return 'unknown';};
 
 export function verifyTypedOwnership(hir){
  if(!hir||hir.version!==1||!Array.isArray(hir.functions)||!Array.isArray(hir.inline_functions??[]))fail('invalid HIR');
@@ -60,16 +61,16 @@ export function verifyTypedOwnership(hir){
  let checkedCalls=0,localSites=0;
  function verifyFunction(fn){
   const method=methods.get(fn.name),ctor=ctors.get(fn.name),seed=new Map();
-  if(method)seed.set(method.receiver,owner(method.class.id));
+  if(method)seed.set(method.receiver,owner(method.class.id,'receiver'));
   const mutable=new Map();
   const callResult=(x,env,at)=>{
-   if(ctors.has(x.function)){checkedCalls++;for(const a of x.args??[])checkExpr(a,env,at+'.arg');return owner(ctors.get(x.function).id);}
+   if(ctors.has(x.function)){checkedCalls++;for(const a of x.args??[]){const k=checkExpr(a,env,at+'.arg');if(isTyped(k)||isOwner(k))fail('reference constructor argument');}return owner(ctors.get(x.function).id,at);}
    const m=methods.get(x.function);
    if(m){
     if(!Array.isArray(x.args)||!x.args.length)fail('method call arity');
-    const recv=checkExpr(x.args[0],env,at+'.recv');if(recv!==owner(m.class.id))fail('method receiver provenance mismatch');
+    const recv=checkExpr(x.args[0],env,at+'.recv');if(!isOwner(recv)||ownerClass(recv)!==m.class.id)fail('method receiver provenance mismatch');
     for(let i=1;i<x.args.length;i++){const k=checkExpr(x.args[i],env,at+'.arg'+i);if(isTyped(k)||isOwner(k))fail('reference argument escape');}
-    checkedCalls++;return m.return==='self'?owner(m.class.id):m.return==='void'?'scalar':m.return;
+    checkedCalls++;return m.return==='self'?recv:m.return==='void'?'scalar':m.return;
    }
    for(const a of x.args??[]){const k=checkExpr(a,env,at+'.arg');if(isTyped(k)||isOwner(k))fail('reference passed to uncertified call');}
    return 'scalar';
@@ -87,13 +88,14 @@ export function verifyTypedOwnership(hir){
     }
     case 'array':for(const v of x.items??[]){const k=checkExpr(v,env,at+'.item');if(isTyped(k)||isOwner(k))fail('reference in ordinary array');}return 'unknown';
     case 'object':
-     for(const f of x.fields??[]){const k=checkExpr(f.value,env,at+'.field.'+f.name);if((isTyped(k)||isOwner(k))&&!ctor)fail('reference object store outside certified constructor');}
-     return ctor?owner(ctor.id):'unknown';
+     for(const f of x.fields??[]){const k=checkExpr(f.value,env,at+'.field.'+f.name),spec=ctor?.fields.get(f.name);
+      if(isOwner(k)||isTyped(k)&&(!spec||spec.kind!=='typed_array'||f.value.op!=='typed_array'))fail('reference object store outside certified constructor field');}
+     return ctor?owner(ctor.id,'constructor'):'unknown';
     case 'get':{
      const base=checkExpr(x.object,env,at+'.object');
      if(isOwner(base)){
-      const cid=base.slice(6),c=classes.get(cid),field=c?.fields.get(x.field);if(!field)fail('unknown owner field');
-      return field.kind==='typed_array'?typed(cid,x.field):'scalar';
+      const cid=ownerClass(base),c=classes.get(cid),field=c?.fields.get(x.field);if(!field)fail('unknown owner field');
+      return field.kind==='typed_array'?typed(base,x.field):'scalar';
      }
      if(isTyped(base))fail('typed array property escape');return 'unknown';
     }
@@ -111,11 +113,15 @@ export function verifyTypedOwnership(hir){
      const a=checkExpr(x.left??x.value,env,at+'.left'),b=checkExpr(x.right??x.fallback,env,at+'.right');if(isTyped(a)||isOwner(a)||isTyped(b)||isOwner(b))fail('reference optional operation');return 'scalar';
     }
     case 'binary':{const a=checkExpr(x.left,env,at+'.left'),b=checkExpr(x.right,env,at+'.right');if(isTyped(a)||isOwner(a)||isTyped(b)||isOwner(b))fail('reference scalar operation');return 'scalar';}
-    case 'update':case 'assign_expr':return 'scalar';
+    case 'update':case 'assign_expr':{
+     const old=env.get(x.id);if(isTyped(old)||isOwner(old))fail('reference scalar update');
+     if(x.value){const k=checkExpr(x.value,env,at+'.value');if(isTyped(k)||isOwner(k))fail('reference assignment expression');}
+     return 'scalar';
+    }
     case 'inline':{
      // Reference-helper expansion is verified independently later; its visible
      // result still cannot manufacture a typed owner without a certified call.
-     for(const a of x.args??[]){const k=checkExpr(a,env,at+'.arg');if(isTyped(k))fail('typed reference enters generic inline');}
+     for(const a of x.args??[]){const k=checkExpr(a,env,at+'.arg');if(isTyped(k)||isOwner(k))fail('owned reference enters generic inline');}
      return checkExpr(x.result,env,at+'.result');
     }
     default:
@@ -143,7 +149,8 @@ export function verifyTypedOwnership(hir){
      }
      case 'set':case 'update_field':case 'delete_optional':{
       const base=checkExpr(s.object,env,loc+'.object');
-      if(isOwner(base)){const c=classes.get(base.slice(6)),f=c?.fields.get(s.field);if(f?.kind==='typed_array')fail('typed owner field identity mutation');}
+      if(isOwner(base)){const c=classes.get(ownerClass(base)),f=c?.fields.get(s.field);if(!f||f.kind==='typed_array')fail('typed owner field identity mutation');}
+      if(isTyped(base))fail('typed array field mutation');
       if(s.value){const k=checkExpr(s.value,env,loc+'.value');if(isTyped(k)||isOwner(k))fail('reference field escape');}
       break;
      }
@@ -155,7 +162,7 @@ export function verifyTypedOwnership(hir){
      case 'if':{
       const c=checkExpr(s.cond,env,loc+'.cond');if(isTyped(c)||isOwner(c))fail('reference condition');
       const a=block(s.yes,new Map(env),loc+'.yes'),b=block(s.no,new Map(env),loc+'.no');
-      for(const id of new Set([...a.keys(),...b.keys()]))if(a.has(id)&&b.has(id))env.set(id,same(a.get(id),b.get(id)));
+      for(const id of env.keys())if(a.has(id)&&b.has(id))env.set(id,same(a.get(id),b.get(id)));
       break;
      }
      case 'while':{
@@ -167,10 +174,10 @@ export function verifyTypedOwnership(hir){
       const k=checkExpr(s.value,env,loc+'.value');
       if(isTyped(k))fail('typed-array identity escape');
       if(isOwner(k)){
-       if(ctor){if(k!==owner(ctor.id))fail('constructor returns wrong owner');}
-       else if(method?.return==='self'){if(k!==owner(method.class.id))fail('method returns wrong owner');}
+       if(ctor){if(k!==owner(ctor.id,'constructor'))fail('constructor returns wrong owner');}
+       else if(method?.return==='self'){if(k!==owner(method.class.id,'receiver'))fail('method returns wrong owner');}
        else fail('owner identity escape');
-      }
+      }else if(ctor||method?.return==='self')fail('owner return provenance missing');
       break;
      }
      case 'eval':{const k=checkExpr(s.value,env,loc+'.value');if(isTyped(k)||isOwner(k))fail('reference eval escape');break;}

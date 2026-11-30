@@ -4,6 +4,7 @@ import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import ts from 'typescript';
 import {lowerOwnedModuleGraph} from './owned-module-graph.mjs';
+import {emitGraphChild} from './owned-graph-child.mjs';
 
 const ident=s=>typeof s==='string'&&/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(s);
 const q=s=>JSON.stringify(s);
@@ -36,7 +37,13 @@ typedef uint32_t napi_value;
 #ifdef AXS_WASM
 static int axs_wasm_status=0;
 static void axs_fail_cleanup();
-[[noreturn]] static void axs_fail(){axs_wasm_status=1;axs_fail_cleanup();__builtin_trap();}
+// A single private fault token uses WebAssembly's native EH unwinder.
+// There is no general C++ exception ABI in this WASI sysroot. Only this
+// checked sentinel can be caught; no user exception object or RTTI crosses it.
+static char axs_fault_token;
+extern "C" void* __cxa_begin_catch(void*p) noexcept{if(p!=&axs_fault_token)__builtin_trap();return p;}
+extern "C" void __cxa_end_catch(){}
+[[noreturn]] __attribute__((noinline)) static void axs_fail(){axs_wasm_status=1;__builtin_wasm_throw(0,&axs_fault_token);}
 void* operator new(size_t n){void*p=malloc(n?n:1);if(!p)axs_fail();return p;}
 void* operator new[](size_t n){void*p=malloc(n?n:1);if(!p)axs_fail();return p;}
 void operator delete(void*p) noexcept{free(p);}
@@ -59,7 +66,7 @@ void operator delete[](void*p,size_t,std::align_val_t) noexcept{free(p);}
 void operator delete(void*p,std::align_val_t,const std::nothrow_t&) noexcept{free(p);}
 void operator delete[](void*p,std::align_val_t,const std::nothrow_t&) noexcept{free(p);}
 
-namespace std{inline namespace __2{[[noreturn]] void __libcpp_verbose_abort(const char*,...){axs_fail();}}}
+namespace std{[[noreturn]] void terminate() noexcept{__builtin_trap();}inline namespace __2{[[noreturn]] void __libcpp_verbose_abort(const char*,...){axs_fail();}}}
 #endif
 
 struct V; struct Arr; struct Obj; struct MapV; struct SetV; struct U32; struct Str;
@@ -85,7 +92,30 @@ struct Key{
   const char*c_str()const{return b.empty()?"":b.data();}size_t size()const{return b.empty()?0:b.size()-1;}
   bool operator==(const Key&o)const{return size()==o.size()&&!memcmp(c_str(),o.c_str(),size());}
 };
-struct Obj{bool permanent=false;uint32_t ownerTag=0;
+struct Owned;
+struct GraphLink {
+ void*state=nullptr;void(*destroy)(void*)=nullptr;size_t(*live)(void*)=nullptr;Owned*parent=nullptr;
+ V(*read)(Owned*,double)=nullptr;std::vector<std::pair<const char*,K>>fields;
+ struct Cursor{uint32_t id;void(*close)(void*,uint32_t);};
+ std::vector<Cursor> cursors;
+ void close_cursor(uint32_t id,void(*fn)(void*,uint32_t)){fn(state,id);auto i=std::find_if(cursors.begin(),cursors.end(),[&](const Cursor&c){return c.id==id&&c.close==fn;});if(i!=cursors.end())cursors.erase(i);}
+ void close_all(){for(auto&c:cursors)c.close(state,c.id);cursors.clear();}
+
+ ~GraphLink(){if(state&&destroy){close_all();destroy(state);}}
+};
+// Stack cursors close on every normal/exceptional native exit. WASM trap
+// cleanup closes the same registered cursors without relying on C++ unwinding.
+struct GraphCursor {
+ GraphLink*g;uint32_t id=0;int(*nextfn)(void*,uint32_t,double*);void(*closefn)(void*,uint32_t);
+ GraphCursor(GraphLink*link,uint32_t(*open)(void*),int(*next)(void*,uint32_t,double*),void(*close)(void*,uint32_t)):g(link),nextfn(next),closefn(close){
+  if(!g||!g->state)throw std::runtime_error("graph cursor owner");
+  g->cursors.reserve(g->cursors.size()+1);id=open(g->state);if(!id)throw std::runtime_error("graph cursor allocation");g->cursors.push_back({id,closefn});
+ }
+ GraphCursor(const GraphCursor&)=delete;GraphCursor&operator=(const GraphCursor&)=delete;
+ ~GraphCursor(){if(id)g->close_cursor(id,closefn);}
+ bool next(V&out){double x;int status=nextfn(g->state,id,&x);if(status<0)throw std::runtime_error("graph cursor failed");if(status==0)return false;out=V::num(x);return true;}
+};
+struct Obj{bool permanent=false;uint32_t ownerTag=0;std::unique_ptr<GraphLink> graph;
   std::vector<std::pair<Key,V>> f;
   V get(const char*k)const{Key q(k);for(const auto&x:f)if(x.first==q)return x.second;return V{};}
   V& ref(const char*k){Key q(k);for(auto&x:f)if(x.first==q)return x.second;f.push_back({q,V{}});return f.back().second;}
@@ -146,6 +176,8 @@ static MapKey axs_key(V v){if(v.k==K::Str)return {true,strv(v),0};if(v.k==K::Num
 static V axs_key_value(Owned*s,const MapKey&k){if(k.string)return s->current->str(k.s);double d;memcpy(&d,&k.n,8);return V::num(d);}
 static bool strict_equal(V a,V b){if(a.k!=b.k)return false;switch(a.k){case K::Undef:case K::Null:return true;case K::Num:return a.n==b.n;case K::Bool:return a.b==b.b;case K::Str:return strv(a)==strv(b);default:return a.p==b.p;}}
 static bool same_zero(V a,V b){if(a.k!=b.k)return false;if(a.k==K::Num)return a.n==b.n||(isnan(a.n)&&isnan(b.n));return strict_equal(a,b);}
+static size_t axs_graph_live(Owned*s){size_t n=0;for(const auto&o:s->persistent.objects)if(o->graph&&o->graph->state&&o->graph->live)n+=o->graph->live(o->graph->state);return n;}
+static size_t axs_graph_cursors(Owned*s){size_t n=0;for(const auto&o:s->persistent.objects)if(o->graph)n+=o->graph->cursors.size();return n;}
 static V axs_field(Owned*s,const char*k){Key q(k);for(const auto&x:s->fields)if(x.first==q)return x.second;return V{};}
 // Region membership follows the stable allocation, not the copied value.
 static bool axs_permanent(V v){
@@ -175,6 +207,34 @@ static V axs_index(V o,V i){
  throw std::runtime_error("index unsupported");
 }
 static uint32_t axs_u32(double x){if(!isfinite(x)||x==0)return 0;double y=fmod(trunc(x),4294967296.0);if(y<0)y+=4294967296.0;return (uint32_t)y;}
+// Internal Graph record ABI: every record belongs to the enclosing scratch
+// call region, and no host JS callback is used for this closure.
+static V axs_graph_prop(V v,const char*k){if(v.k!=K::Obj||as_obj(v)->ownerTag)return V{};return as_obj(v)->get(k);}
+static V axs_graph_index(V v,double d){if(v.k!=K::Arr||!isfinite(d)||d<0||floor(d)!=d||d>4294967294.0)return V{};auto&a=as_arr(v)->a;return d<(double)a.size()?a[(size_t)d]:V{};}
+static double axs_graph_bits(uint64_t u){double d;memcpy(&d,&u,8);return d;}
+static int axs_graph_bool(V v){if(v.k!=K::Bool)throw std::runtime_error("boolean expected");return v.b;}
+static uintptr_t axs_graph_read(uintptr_t raw,double ref){
+ auto*g=(GraphLink*)raw;if(!g||!g->parent||!g->read)return 0;
+ V key=g->read(g->parent,ref);if(key.k!=K::Obj||as_obj(key)->ownerTag)return 0;
+ V r=g->parent->scratch.arr();for(const auto&f:g->fields){V v=axs_graph_prop(key,f.first);if(v.k!=f.second)return 0;as_arr(r)->a.push_back(v);}return (uintptr_t)as_arr(r);
+}
+extern "C" uintptr_t axs_host_callback_call(uintptr_t raw,double ref){
+#ifndef AXS_WASM
+ try{return axs_graph_read(raw,ref);}catch(...){return 0;}
+#else
+ return axs_graph_read(raw,ref);
+#endif
+}
+extern "C" double axs_host_callback_num(uintptr_t raw,uint32_t field){
+ auto*r=(Arr*)raw;if(!r||field>=r->a.size())return 0;V v=r->a[field];return v.k==K::Bool?(v.b?1.0:0.0):v.k==K::Num?v.n:0;
+}
+static uint32_t axs_codepoint(const std::u16string&s,size_t&i){
+ uint32_t x=s[i++];if(x>=0xd800&&x<=0xdbff){if(i<s.size()&&s[i]>=0xdc00&&s[i]<=0xdfff)return 0x10000+((x-0xd800)<<10)+(s[i++]-0xdc00);return 0xfffd;}return x>=0xdc00&&x<=0xdfff?0xfffd:x;
+}
+extern "C" int axs_host_callback_str_cmp(uintptr_t la,uint32_t lf,uintptr_t ra,uint32_t rf){
+ auto*l=(Arr*)la;auto*r=(Arr*)ra;if(!l||!r||lf>=l->a.size()||rf>=r->a.size()||l->a[lf].k!=K::Str||r->a[rf].k!=K::Str)return 0;
+ const auto&a=strv(l->a[lf]);const auto&b=strv(r->a[rf]);size_t i=0,j=0;while(i<a.size()&&j<b.size()){uint32_t x=axs_codepoint(a,i),y=axs_codepoint(b,j);if(x!=y)return x<y?-1:1;}return i<a.size()?1:j<b.size()?-1:0;
+}
 static void axs_set_index(Owned*s,V o,V i,V x){
  double d=num(i);if(!isfinite(d)||d<0||floor(d)!=d||d>4294967294.0)throw std::runtime_error("index");size_t n=(size_t)d;
  if(o.k==K::Arr){auto&a=as_arr(o)->a;if(n>=a.size())a.resize(n+1);a[n]=axs_permanent(o)?axs_persist(s,x):x;return;}
@@ -237,6 +297,7 @@ static V axs_empty_copy(Arena&next,V v,std::vector<std::pair<V,V>>&identities){
   return w;
  case K::Obj:
   if(!as_obj(v)->ownerTag)throw std::runtime_error("reset non-owner object");
+  if(as_obj(v)->graph&&!as_obj(v)->graph->cursors.empty())throw std::runtime_error("reset with live child cursor");
   w=next.obj();as_obj(w)->ownerTag=as_obj(v)->ownerTag;identities.push_back({v,w});
   for(const auto&kv:as_obj(v)->f)as_obj(w)->f.push_back({kv.first,axs_empty_copy(next,kv.second,identities)});
   return w;
@@ -248,6 +309,9 @@ static void axs_owner_reset(Owned*self,napi_env){
  if(!self->storage)throw std::runtime_error("reset requires root owner");
  Arena next(true);std::vector<std::pair<Key,V>> fields;std::vector<std::pair<V,V>> identities;
  for(const auto&kv:self->fields)fields.push_back({kv.first,axs_empty_copy(next,kv.second,identities)});
+ // Preflight allocation and shape checks above are complete. Move uniquely-owned
+ // graph links without allocating or changing their root receiver identity.
+ for(const auto&pair:identities)if(pair.first.k==K::Obj&&as_obj(pair.first)->graph)as_obj(pair.second)->graph=std::move(as_obj(pair.first)->graph);
  self->fields=std::move(fields);self->persistent=std::move(next);self->current=&self->scratch;
 }
 static V axs_unary(const char*op,V a){
@@ -482,6 +546,11 @@ class Generator{
    return 'axs_new_obj(self,'+perm+',{'+ps.join(',')+'})';
   }
   if(ts.isPropertyAccessExpression(n)){
+   if(ts.isPropertyAccessExpression(n.expression)&&n.expression.expression.kind===ts.SyntaxKind.ThisKeyword&&this.children.has(n.expression.name.text)){
+    const field=n.expression.name.text,child=this.children.get(field),use=this.childUses.get(n.getStart(this.sf));
+    if(!child.graph||!use?.accessor||use.field!==field||use.method!==n.name.text)this.loc(n,'missing graph child accessor proof');
+    return 'axs_unit_'+child.unit+'::m_'+sanitize(n.name.text)+'(self,axs_owner(axs_field(self,'+q(field)+'),'+child.unit+'),env)';
+   }
    if(n.expression.kind===ts.SyntaxKind.ThisKeyword){
     if(this.children.has(n.name.text))this.loc(n,'child owner cannot escape');
     return 'axs_field(self,'+q(n.name.text)+')';
@@ -531,7 +600,7 @@ class Generator{
   if(a.parameters.length>2||a.parameters.some(p=>!ts.isIdentifier(p.name)))this.loc(a,'arrow shape unsupported');
   const e=new Set(env),params=[];
   for(const p of a.parameters){e.add(p.name.text);params.push('V '+this.name(p.name));}
-  if(ts.isBlock(a.body))this.loc(a,'block arrow unsupported');
+  if(ts.isBlock(a.body))return '[&]('+params.join(',')+')->V{'+this.stmtAsBody(a.body,e,'  ').join('\n')+'return V{};}';
   return '[&]('+params.join(',')+')->V{return '+this.expr(a.body,e)+';}';
  }
  call(n,env){
@@ -559,7 +628,14 @@ class Generator{
     const field=p.expression.name.text,child=this.children.get(field),use=this.childUses.get(n.getStart(this.sf));
     if(!use||use.field!==field||use.method!==method||use.argc!==n.arguments.length)this.loc(n,'missing child call proof');
     const signature=child.methods.find(m=>m.name===method);
+    if(signature.projection==='grid_iterator')this.loc(n,'graph iterator escape');
+    if(signature.projection==='grid_for_each'){
+     if(use.consume!=='visitor')this.loc(n,'missing visitor proof');
+     const t='axs_visit_'+this.tmp++,fn=this.arrowLambda(n.arguments[0],env);
+     return '([&]()->V{auto '+t+'=axs_unit_'+child.unit+'::cursor_'+sanitize(method)+'(axs_owner(axs_field(self,'+q(field)+'),'+child.unit+'));auto visitor='+fn+';V x;while('+t+'.next(x))(void)visitor(x);return V{};}())';
+    }
     const t='axs_child_'+this.tmp++,args=Array.from({length:signature.arity},(_,i)=>({name:t+'_'+i,code:n.arguments[i]?this.expr(n.arguments[i],env):'V{}'}));
+    if(child.graph)return '([&]()->V{Obj*'+t+'=axs_owner(axs_field(self,'+q(field)+'),'+child.unit+');'+args.map(a=>'V '+a.name+'='+a.code+';').join('')+'return axs_unit_'+child.unit+'::m_'+sanitize(method)+'(self,'+t+',env'+args.map(a=>','+a.name).join('')+');}())';
     return '([&]()->V{Owned '+t+'(self,axs_owner(axs_field(self,'+q(field)+'),'+child.unit+'));'+args.map(a=>'V '+a.name+'='+a.code+';').join('')+'return axs_unit_'+child.unit+'::m_'+sanitize(method)+'(&'+t+',env'+args.map(a=>','+a.name).join('')+');}())';
    }
    if(p.expression.kind===ts.SyntaxKind.ThisKeyword&&this.methodDecls.has(method)){
@@ -633,6 +709,13 @@ class Generator{
    if(ts.isCallExpression(recv)&&ts.isPropertyAccessExpression(recv.expression)&&['keys','values'].includes(recv.expression.name.text)&&recv.arguments.length===0){mode=recv.expression.name.text==='keys'?1:2;recv=recv.expression.expression;}
    const proof=this.loops.get(n.getStart(this.sf));
    if(!proof||proof.receiver!==recv.getStart(this.sf)||proof.mode!==['direct','keys','values'][mode])this.loc(n,'missing independently verified collection cursor');
+   if(proof.kind==='graph'){
+    const use=this.childUses.get(recv.getStart(this.sf)),child=this.children.get(use?.field);
+    if(!child?.graph||use.consume!=='for_of'||proof.cursor!=='stable_child')this.loc(n,'missing graph cursor proof');
+    const t='axs_graph_cursor_'+this.tmp++,item=t+'_item';
+    const out=[indent+'{auto '+t+'=axs_unit_'+child.unit+'::cursor_'+sanitize(use.method)+'(axs_owner(axs_field(self,'+q(use.field)+'),'+child.unit+'));V '+item+';',indent+'while('+t+'.next('+item+')){',indent+'  V '+this.name(id)+'='+item+';'];
+    out.push(...this.stmtAsBody(n.statement,e,indent+'  '));out.push(indent+'}}');return out;
+   }
    const i=this.tmp++,collection='axs_collection_'+i,cursor='axs_cursor_'+i,item='axs_item_'+i;
    const out=[indent+'{V '+collection+'='+this.expr(recv,env)+';uint64_t '+cursor+'=0;V '+item+';',indent+'while(axs_next(self,'+collection+','+mode+','+cursor+','+item+')){',indent+'  V '+this.name(id)+'='+item+';'];
    out.push(...this.stmtAsBody(n.statement,e,indent+'  '));out.push(indent+'}}');return out;
@@ -646,7 +729,8 @@ class Generator{
    else this.loc(n.incrementor,'for increment');
    const out=[indent+'for(V '+this.name(d.name)+'='+this.expr(d.initializer,env)+';truth('+this.expr(n.condition,e)+');'+inc+'){'];out.push(...this.stmtAsBody(n.statement,e,indent+'  '));out.push(indent+'}');return out;
   }
-  if(ts.isContinueStatement(n))return [indent+'continue;'];
+  if(ts.isContinueStatement(n)&&!n.label)return [indent+'continue;'];
+  if(ts.isBreakStatement(n)&&!n.label)return [indent+'break;'];
   this.loc(n,'statement unsupported '+ts.SyntaxKind[n.kind]);
  }
  stmtAsBody(n,env,indent){if(ts.isBlock(n)){const out=[];for(const s of n.statements)out.push(...this.stmt(s,env,indent));return out;}return this.stmt(n,env,indent);}
@@ -675,7 +759,8 @@ class Generator{
    if(child){
     if(child.site!==f.initializer.getStart(this.sf))this.loc(f,'child initializer proof');
     const t='axs_child_init_'+this.tmp++;
-    init.push('  {V '+t+'=self->persistent.obj();as_obj('+t+')->ownerTag='+child.unit+';axs_set_field(self,'+q(f.name.text)+','+t+');Owned view(self,as_obj('+t+'));axs_unit_'+child.unit+'::axs_init(&view,env);self->current=&self->persistent;}');
+    if(child.graph)init.push('  {V '+t+'=self->persistent.obj();as_obj('+t+')->ownerTag='+child.unit+';axs_set_field(self,'+q(f.name.text)+','+t+');axs_unit_'+child.unit+'::init(self,as_obj('+t+'));}');
+    else init.push('  {V '+t+'=self->persistent.obj();as_obj('+t+')->ownerTag='+child.unit+';axs_set_field(self,'+q(f.name.text)+','+t+');Owned view(self,as_obj('+t+'));axs_unit_'+child.unit+'::axs_init(&view,env);self->current=&self->persistent;}');
    }else init.push('  axs_set_field(self,'+q(f.name.text)+','+this.expr(f.initializer,new Set())+');');
   }
   init.push('  self->current=&self->scratch;','}');
@@ -693,12 +778,14 @@ static void fin(napi_env,void*d,void*){Handle*h=(Handle*)d;if(h){delete h->s;del
 static Handle* geth(napi_env env,napi_value x){bool ok=false;void*p=nullptr;if(napi_check_object_type_tag(env,x,&axs_owned_tag,&ok)!=napi_ok||!ok||napi_unwrap(env,x,&p)!=napi_ok||!p){napi_throw_type_error(env,nullptr,"AXS foreign owned handle");return nullptr;}Handle*h=(Handle*)p;if(!h->s){napi_throw_error(env,nullptr,"AXS owned disposed");return nullptr;}return h;}
 static napi_value w_create(napi_env env,napi_callback_info info){size_t argc=1;napi_value a[1],o;if(napi_get_cb_info(env,info,&argc,a,nullptr,nullptr)!=napi_ok||argc){napi_throw_type_error(env,nullptr,"AXS owned constructor arity");return nullptr;}try{auto state=std::make_unique<Owned>();axs_init(state.get(),env);auto handle=std::make_unique<Handle>(Handle{state.get()});Handle*h=handle.get();if(napi_create_object(env,&o)!=napi_ok||napi_type_tag_object(env,o,&axs_owned_tag)!=napi_ok||napi_wrap(env,o,h,fin,nullptr,nullptr)!=napi_ok){throw std::runtime_error("handle");}state.release();handle.release();return o;}catch(const std::exception&e){napi_throw_error(env,nullptr,e.what());return nullptr;}}
 static napi_value w_dispose(napi_env env,napi_callback_info info){size_t argc=2;napi_value a[2],r;if(napi_get_cb_info(env,info,&argc,a,nullptr,nullptr)!=napi_ok||argc!=1){napi_throw_type_error(env,nullptr,"AXS owned dispose arity");return nullptr;}bool ok=false;void*p=nullptr;if(napi_check_object_type_tag(env,a[0],&axs_owned_tag,&ok)!=napi_ok||!ok||napi_unwrap(env,a[0],&p)!=napi_ok||!p){napi_throw_type_error(env,nullptr,"AXS foreign owned handle");return nullptr;}Handle*h=(Handle*)p;if(h->s&&h->s->busy){napi_throw_error(env,nullptr,"AXS owned reentrant dispose");return nullptr;}delete h->s;h->s=nullptr;napi_get_undefined(env,&r);return r;}
+static napi_value w_graph_debug(napi_env env,napi_callback_info info){size_t argc=2;napi_value a[2],r,x;if(napi_get_cb_info(env,info,&argc,a,nullptr,nullptr)!=napi_ok||argc!=1){napi_throw_type_error(env,nullptr,"AXS graph debug arity");return nullptr;}Handle*h=geth(env,a[0]);if(!h)return nullptr;if(napi_create_array_with_length(env,2,&r)!=napi_ok)return nullptr;napi_create_double(env,(double)axs_graph_live(h->s),&x);napi_set_element(env,r,0,x);napi_create_double(env,(double)axs_graph_cursors(h->s),&x);napi_set_element(env,r,1,x);return r;}
 static napi_value w_debug(napi_env env,napi_callback_info info){size_t argc=2;napi_value a[2],r,x;if(napi_get_cb_info(env,info,&argc,a,nullptr,nullptr)!=napi_ok||argc!=1){napi_throw_type_error(env,nullptr,"AXS owned debug arity");return nullptr;}Handle*h=geth(env,a[0]);if(!h)return nullptr;if(napi_create_array_with_length(env,3,&r)!=napi_ok)return nullptr;napi_create_double(env,(double)h->s->persistent.blocks(),&x);napi_set_element(env,r,0,x);napi_create_double(env,(double)h->s->scratch.blocks(),&x);napi_set_element(env,r,1,x);napi_get_boolean(env,h->s->busy,&x);napi_set_element(env,r,2,x);return r;}
 `];
  selected.forEach((m,i)=>out.push('static napi_value w_'+i+'(napi_env env,napi_callback_info info){size_t argc='+String(m.argc+2)+';napi_value a['+String(m.argc+2)+'];if(napi_get_cb_info(env,info,&argc,a,nullptr,nullptr)!=napi_ok||argc<'+String(m.min+1)+'||argc>'+String(m.argc+1)+'){napi_throw_type_error(env,nullptr,"AXS owned method arity");return nullptr;}Handle*h=geth(env,a[0]);if(!h)return nullptr;if(h->s->busy){napi_throw_error(env,nullptr,"AXS owned reentrant call");return nullptr;}h->s->busy=true;h->s->scratch=Arena(false);h->s->current=&h->s->scratch;try{std::vector<V> x;for(size_t i=1;i<argc;i++)x.push_back(from_js(env,h->s,a[i]));x.resize('+m.argc+');V r=m_'+sanitize(m.name)+'(h->s,env'+Array.from({length:m.argc},(_,j)=>',x['+j+']').join('')+');'+(m.reset?'axs_owner_reset(h->s,env);':'')+'napi_value out=to_js(env,r);h->s->scratch=Arena(false);h->s->current=&h->s->scratch;h->s->busy=false;return out;}catch(const std::exception&e){h->s->scratch=Arena(false);h->s->current=&h->s->scratch;h->s->busy=false;bool pending=false;napi_is_exception_pending(env,&pending);if(!pending)napi_throw_error(env,nullptr,e.what());return nullptr;}}'));
  out.push('static napi_value init(napi_env env,napi_value exports){napi_value f;');
  out.push('napi_create_function(env,"__axs_owned_create",NAPI_AUTO_LENGTH,w_create,nullptr,&f);napi_set_named_property(env,exports,"__axs_owned_create",f);');
  out.push('napi_create_function(env,"__axs_owned_dispose",NAPI_AUTO_LENGTH,w_dispose,nullptr,&f);napi_set_named_property(env,exports,"__axs_owned_dispose",f);');
+ out.push('napi_create_function(env,"__axs_owned_debug_graph",NAPI_AUTO_LENGTH,w_graph_debug,nullptr,&f);napi_set_named_property(env,exports,"__axs_owned_debug_graph",f);');
  out.push('napi_create_function(env,"__axs_owned_debug_counts",NAPI_AUTO_LENGTH,w_debug,nullptr,&f);napi_set_named_property(env,exports,"__axs_owned_debug_counts",f);');
  selected.forEach((m,i)=>out.push('napi_create_function(env,"__axs_owned_call_'+m.name+'",NAPI_AUTO_LENGTH,w_'+i+',nullptr,&f);napi_set_named_property(env,exports,"__axs_owned_call_'+m.name+'",f);'));
  out.push('return exports;}','NAPI_MODULE(axs_owned,init)');
@@ -710,23 +797,28 @@ function facade(className,methods,binary){
 }
 
 function generateOwnedGraph(file,className,methods){
- const graph=lowerOwnedModuleGraph(file,{className,methods});const fragments=[runtime()];let gen;
+ const graph=lowerOwnedModuleGraph(file,{className,methods});const fragments=[runtime()],cUnits=[];let gen;
  for(const unit of graph.units){
+  if(unit.graph){const part=emitGraphChild(unit);cUnits.push(part.c);fragments.push(part.cpp);continue;}
   const {lowered,proof}=unit;
   const g=new Generator(lowered.sf,lowered.hir.className,lowered.hir.publicMethods,proof.persistentSites,proof.loops,proof.children,proof.childUses);
   const part=g.generate(false);
   if(unit===graph.root){gen=part;fragments.push(part.cpp);}
   else fragments.push('namespace axs_unit_'+unit.id+' {\n'+part.cpp+'\n}');
  }
- return {lowered:graph.root.lowered,proof:graph.root.proof,gen:{...gen,cpp:fragments.join('\n')},units:graph.units.map(u=>({id:u.id,source:u.lowered.hir.source,sourceSha256:u.lowered.hir.sourceSha256,hirDigest:u.proof.digest,className:u.lowered.hir.className}))};
+ return {lowered:graph.root.lowered,proof:graph.root.proof,gen:{...gen,cpp:fragments.join('\n')},cUnits,units:graph.units.map(u=>u.graph?{id:u.id,source:u.source,sourceSha256:u.sourceSha256,hirDigest:createHash('sha256').update(JSON.stringify(u.result.hir)).digest('hex'),className:u.className,backend:'graph-c'}:({id:u.id,source:u.lowered.hir.source,sourceSha256:u.lowered.hir.sourceSha256,hirDigest:u.proof.digest,className:u.lowered.hir.className}))};
+}
+function compileChildObjects(cUnits,out,opt,flags=[]){
+ const clang=process.env.CLANG??(process.env.CXX?.includes('clang++-')?process.env.CXX.replace('clang++-','clang-'):'clang');
+ return cUnits.map((c,i)=>{const f=out+'.child'+i+'.c',o=f+'.o';fs.writeFileSync(f,c);const r=spawnSync(clang,['-std=c11','-O'+opt,'-ffp-contract=off','-fno-fast-math',...flags,'-c',f,'-o',o],{encoding:'utf8',timeout:120000});if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'graph child C compile failed');return o;});
 }
 export function compileOwnedClass(file,{className,methods,out,opt='2',sanitize=false}={}){
  if(!ident(className)||!Array.isArray(methods)||!methods.length||new Set(methods).size!==methods.length||methods.some(x=>!ident(x)))throw Error('invalid owned class selection');
  if(!/^[0-3]$/.test(String(opt))||![false,true,'address,undefined'].includes(sanitize))throw Error('invalid opt');
- const {lowered,proof,gen,units}=generateOwnedGraph(file,className,methods);
+ const {lowered,proof,gen,units,cUnits}=generateOwnedGraph(file,className,methods);
  out=path.resolve(out);if(!out.endsWith('.node'))throw Error('owned output must be .node');fs.mkdirSync(path.dirname(out),{recursive:true});
  const cpp=out+'.cpp';fs.writeFileSync(cpp,gen.cpp+'\n'+wrapper(className,gen.methods,proof.resetMethods,out+proof.digest));
- const include=[process.env.AXS_NODE_INCLUDE,path.resolve(path.dirname(process.execPath),'../include/node'),'/usr/include/node','/usr/local/include/node'].filter(Boolean).find(x=>fs.existsSync(path.join(x,'node_api.h')));if(!include)throw Error('Node-API headers missing');const args=['-std=c++20','-O'+opt,'-fno-fast-math','-ffp-contract=off','-shared','-fPIC','-DNAPI_VERSION=8','-I',include];if(sanitize)args.push('-fsanitize=address,undefined','-fno-sanitize=vptr','-fno-omit-frame-pointer');args.push(cpp,'-o',out);
+ const include=[process.env.AXS_NODE_INCLUDE,path.resolve(path.dirname(process.execPath),'../include/node'),'/usr/include/node','/usr/local/include/node'].filter(Boolean).find(x=>fs.existsSync(path.join(x,'node_api.h')));if(!include)throw Error('Node-API headers missing');const args=['-std=c++20','-O'+opt,'-fno-fast-math','-ffp-contract=off','-shared','-fPIC','-DNAPI_VERSION=8','-I',include];if(sanitize)args.push('-fsanitize=address,undefined','-fno-sanitize=vptr','-fno-omit-frame-pointer');args.push(cpp,...compileChildObjects(cUnits,out,opt,['-fPIC',...(sanitize?['-fsanitize=address,undefined']:[])]),'-o',out);
  const r=spawnSync(process.env.CXX||'clang++',args,{encoding:'utf8',timeout:120000});if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'owned clang failed');
  fs.writeFileSync(out+'.mjs',facade(className,gen.methods,out));
  fs.writeFileSync(out+'.owned.json',JSON.stringify({className,methods,source:path.resolve(file),sourceSha256:lowered.hir.sourceSha256,hirDigest:proof.digest,units,backend:'aot-native-owned-arena',gc:false,rc:false,resetMethods:[...proof.resetMethods],sanitize:Boolean(sanitize)},null,2)+'\n');
@@ -738,7 +830,7 @@ function wasmWrapper(methods,resetMethods=new Set()){
  const out=[String.raw`
 #ifdef AXS_WASM
 static Owned* axs_wasm_state=nullptr;
-static void axs_fail_cleanup(){if(axs_wasm_state){axs_wasm_state->scratch=Arena(false);axs_wasm_state->current=&axs_wasm_state->scratch;axs_wasm_state->busy=false;}}
+static void axs_fail_cleanup(){if(axs_wasm_state){for(auto&o:axs_wasm_state->persistent.objects)if(o->graph)o->graph->close_all();axs_wasm_state->scratch=Arena(false);axs_wasm_state->current=&axs_wasm_state->scratch;axs_wasm_state->busy=false;}}
 static uint8_t axs_wasm_in[1048576];
 static uint8_t axs_wasm_out[4194304];
 extern "C" __attribute__((export_name("__axs_owned_input"))) uint32_t axs_owned_input_ptr(){return (uint32_t)(uintptr_t)axs_wasm_in;}
@@ -746,8 +838,10 @@ extern "C" __attribute__((export_name("__axs_owned_input_capacity"))) uint32_t a
 extern "C" __attribute__((export_name("__axs_owned_output"))) uint32_t axs_owned_output_ptr(){return (uint32_t)(uintptr_t)axs_wasm_out;}
 extern "C" __attribute__((export_name("__axs_owned_output_capacity"))) uint32_t axs_owned_output_capacity(){return (uint32_t)sizeof(axs_wasm_out);}
 extern "C" __attribute__((export_name("__axs_owned_status"))) int axs_owned_status(){return axs_wasm_status;}
-extern "C" __attribute__((export_name("__axs_owned_create"))) int axs_owned_create(){
- if(axs_wasm_state&&axs_wasm_state->busy){axs_wasm_status=2;return 0;}if(axs_wasm_state)delete axs_wasm_state;axs_wasm_state=nullptr;axs_wasm_state=new Owned();axs_init(axs_wasm_state,0);axs_wasm_status=0;return 1;
+extern "C" __attribute__((export_name("__axs_owned_busy"))) int axs_owned_busy(){return axs_wasm_state&&axs_wasm_state->busy?1:0;}
+extern "C" __attribute__((export_name("__axs_owned_create"),noinline,optnone)) int axs_owned_create(){
+ if(axs_wasm_state&&axs_wasm_state->busy){axs_wasm_status=2;return 0;}
+ try{auto state=std::make_unique<Owned>();axs_init(state.get(),0);delete axs_wasm_state;axs_wasm_state=state.release();axs_wasm_status=0;return 1;}catch(...){axs_wasm_status=1;return 0;}
 }
 extern "C" __attribute__((export_name("__axs_owned_dispose"))) int axs_owned_dispose(){
  if(!axs_wasm_state){axs_wasm_status=0;return 1;}
@@ -756,16 +850,29 @@ extern "C" __attribute__((export_name("__axs_owned_dispose"))) int axs_owned_dis
 }
 extern "C" __attribute__((export_name("__axs_owned_debug_persistent"))) uint32_t axs_owned_debug_persistent(){return axs_wasm_state?(uint32_t)axs_wasm_state->persistent.blocks():0;}
 extern "C" __attribute__((export_name("__axs_owned_debug_scratch"))) uint32_t axs_owned_debug_scratch(){return axs_wasm_state?(uint32_t)axs_wasm_state->scratch.blocks():0;}
+extern "C" __attribute__((export_name("__axs_owned_debug_graph_live"))) uint32_t axs_owned_debug_graph_live(){return axs_wasm_state?(uint32_t)axs_graph_live(axs_wasm_state):0;}
+extern "C" __attribute__((export_name("__axs_owned_debug_graph_cursors"))) uint32_t axs_owned_debug_graph_cursors(){return axs_wasm_state?(uint32_t)axs_graph_cursors(axs_wasm_state):0;}
 `];
  for(const m of selected){
   const args=Array.from({length:m.argc},(_,i)=>'a->a['+i+']').join(',');
-  out.push('extern "C" __attribute__((export_name("__axs_owned_call_'+m.name+'"))) uint32_t axs_owned_call_'+sanitize(m.name)+'(uint32_t len){'+
-   'if(!axs_wasm_state||axs_wasm_state->busy||len>sizeof(axs_wasm_in)){axs_wasm_status=2;return 0;}axs_wasm_state->busy=true;axs_wasm_state->scratch=Arena(false);axs_wasm_state->current=&axs_wasm_state->scratch;'+
+  out.push('extern "C" __attribute__((noinline,optnone)) uint32_t axs_owned_call_inner_'+sanitize(m.name)+'(uint32_t len){'+
+   'if(!axs_wasm_state||axs_wasm_state->busy||len>sizeof(axs_wasm_in)){axs_wasm_status=2;return 0;}axs_wasm_status=0;axs_wasm_state->busy=true;try{axs_wasm_state->scratch=Arena(false);axs_wasm_state->current=&axs_wasm_state->scratch;'+
    'AXSRead rd{axs_wasm_in,axs_wasm_in+len};V av=axs_decode(axs_wasm_state,rd);if(rd.p!=rd.e||av.k!=K::Arr)axs_fail();Arr*a=as_arr(av);if(a->a.size()<'+m.min+'u||a->a.size()>'+m.argc+'u)axs_fail();a->a.resize('+m.argc+'u);'+
    'V r=m_'+sanitize(m.name)+'(axs_wasm_state,0'+(args?','+args:'')+');'+(m.reset?'axs_owner_reset(axs_wasm_state,0);':'')+
-   'AXSWrite wr{axs_wasm_out,axs_wasm_out+sizeof(axs_wasm_out)};axs_encode(wr,r);uint32_t n=(uint32_t)(wr.p-axs_wasm_out);axs_wasm_state->scratch=Arena(false);axs_wasm_state->current=&axs_wasm_state->scratch;axs_wasm_state->busy=false;axs_wasm_status=0;return n;}');
+   'AXSWrite wr{axs_wasm_out,axs_wasm_out+sizeof(axs_wasm_out)};axs_encode(wr,r);uint32_t n=(uint32_t)(wr.p-axs_wasm_out);axs_wasm_state->scratch=Arena(false);axs_wasm_state->current=&axs_wasm_state->scratch;axs_wasm_state->busy=false;axs_wasm_status=0;return n;}catch(...){axs_fail_cleanup();return 0;}}');
  }
  out.push('#endif');
+ return out.join('\n')+'\n';
+}
+
+// Preserve the raw trap ABI only *after* the inner call has unwound and
+// restored its stack. The assembly entry has no linear-memory stack frame.
+function wasmTrapEntries(methods){
+ const out=['.text','.functype axs_owned_status () -> (i32)'];
+ for(const m of methods){
+  const name=m.name.text,sym='axs_owned_call_'+sanitize(name),inner='axs_owned_call_inner_'+sanitize(name);
+  out.push('.functype '+inner+' (i32) -> (i32)','.globl '+sym,'.type '+sym+',@function','.export_name '+sym+', __axs_owned_call_'+name,sym+':','.functype '+sym+' (i32) -> (i32)','block','local.get 0','call '+inner,'local.tee 0','br_if 0','call axs_owned_status','i32.const 1','i32.ne','br_if 0','unreachable','end_block','local.get 0','end_function','.no_dead_strip '+sym);
+ }
  return out.join('\n')+'\n';
 }
 
@@ -795,8 +902,8 @@ function makeRuntime(){
  const imports={env};instance=new WebAssembly.Instance(module,imports);
  instance.exports.__wasm_call_ctors?.();
  if(instance.exports.__axs_owned_create()!==1||instance.exports.__axs_owned_status())throw new Error("AXS WASM owner create");
- const call=(spec,args)=>{if(busy)throw new Error("AXS owned reentrant call");if(args.length<spec.min||args.length>spec.argc)throw new TypeError("AXS owned method arity");busy=true;callbacks=[];callbackError=null;try{let mem=new Uint8Array(instance.exports.memory.buffer),ptr=instance.exports.__axs_owned_input(),cap=instance.exports.__axs_owned_input_capacity(),w=new Writer(mem,ptr,cap,callbacks);w.value(args);let n;try{n=instance.exports["__axs_owned_call_"+spec.name](w.p-ptr);}catch(e){if(callbackError)throw callbackError;const status=instance.exports.__axs_owned_status();throw new Error("AXS WASM owned trap "+status,{cause:e});}if(callbackError)throw callbackError;const status=instance.exports.__axs_owned_status();if(status||!n)throw new Error("AXS WASM owned state error "+status);mem=new Uint8Array(instance.exports.memory.buffer);const r=new Reader(mem,instance.exports.__axs_owned_output(),n),value=r.value();if(r.p!==r.e)throw new Error("AXS WASM ABI trailing");return value;}finally{busy=false;callbacks=[];}};
- return {instance,call,get busy(){return busy;},dispose(){if(busy)throw new Error("AXS owned reentrant dispose");if(instance){const ok=instance.exports.__axs_owned_dispose();if(!ok||instance.exports.__axs_owned_status())throw new Error("AXS WASM owned dispose");instance=null;}}};
+ const call=(spec,args)=>{if(!instance)throw new Error("AXS WASM owner unavailable");if(busy)throw new Error("AXS owned reentrant call");if(args.length<spec.min||args.length>spec.argc)throw new TypeError("AXS owned method arity");busy=true;callbacks=[];callbackError=null;try{let mem=new Uint8Array(instance.exports.memory.buffer),ptr=instance.exports.__axs_owned_input(),cap=instance.exports.__axs_owned_input_capacity(),w=new Writer(mem,ptr,cap,callbacks);w.value(args);let n;try{n=instance.exports["__axs_owned_call_"+spec.name](w.p-ptr);}catch(e){const status=instance.exports.__axs_owned_status();if(status!==1||instance.exports.__axs_owned_busy())instance=null;if(callbackError)throw callbackError;throw new Error("AXS WASM owned trap "+status,{cause:e});}if(callbackError)throw callbackError;const status=instance.exports.__axs_owned_status();if(status||!n)throw new Error("AXS WASM owned state error "+status);mem=new Uint8Array(instance.exports.memory.buffer);const r=new Reader(mem,instance.exports.__axs_owned_output(),n),value=r.value();if(r.p!==r.e)throw new Error("AXS WASM ABI trailing");return value;}finally{busy=false;callbacks=[];}};
+ return {get instance(){return instance;},call,get busy(){return busy;},dispose(){if(busy)throw new Error("AXS owned reentrant dispose");if(instance){const ok=instance.exports.__axs_owned_dispose();if(!ok||instance.exports.__axs_owned_status())throw new Error("AXS WASM owned dispose");instance=null;}}};
 }
 export class ${className}{
  #rt;constructor(){if(arguments.length)throw new TypeError("AXS owned constructor arity");this.#rt=makeRuntime();}
@@ -809,14 +916,15 @@ export class ${className}{
 export function compileOwnedClassWasm(file,{className,methods,out,opt='2',sysroot=process.env.AXS_WASI_SYSROOT}={}){
  if(!ident(className)||!Array.isArray(methods)||!methods.length||new Set(methods).size!==methods.length||methods.some(x=>!ident(x)))throw Error('invalid owned class selection');
  if(!/^[0-3]$/.test(String(opt)))throw Error('invalid opt');
- const {lowered,proof,gen,units}=generateOwnedGraph(file,className,methods);
+ const {lowered,proof,gen,units,cUnits}=generateOwnedGraph(file,className,methods);
  out=path.resolve(out);if(!out.endsWith('.wasm'))throw Error('owned WASM output must be .wasm');if(!sysroot)throw Error('AXS WASI sysroot required');sysroot=path.resolve(sysroot);
- const cpp=out+'.cpp';fs.mkdirSync(path.dirname(out),{recursive:true});let wasmCore=gen.cpp.replace(/throw std::runtime_error\([^;]*\);/g,'axs_fail();');fs.writeFileSync(cpp,wasmCore+'\n'+wasmWrapper(gen.methods,proof.resetMethods));
+ const cpp=out+'.cpp',entryAsm=out+'.entry.s';fs.mkdirSync(path.dirname(out),{recursive:true});fs.writeFileSync(entryAsm,wasmTrapEntries(gen.methods));let wasmCore=gen.cpp.replace(/throw std::runtime_error\([^;]*\);/g,'axs_fail();');fs.writeFileSync(cpp,wasmCore+'\n'+wasmWrapper(gen.methods,proof.resetMethods));
  const cxxInclude=path.join(sysroot,'lib/llvm-18/include/wasm32-wasi/c++/v1'),libCxx=path.join(sysroot,'lib/llvm-18/lib/wasm32-wasi'),libC=path.join(sysroot,'lib/wasm32-wasi');
- const args=['--target=wasm32-wasi','--sysroot='+sysroot,'-std=c++20','-stdlib=libc++','-DAXS_WASM','-O'+opt,'-fno-fast-math','-ffp-contract=off','-fno-exceptions','-nostdinc','-isystem',cxxInclude,'-isystem','/usr/lib/llvm-18/lib/clang/18/include','-isystem',path.join(sysroot,'include/wasm32-wasi'),cpp,'-nostdlib','-Wl,--no-entry','-Wl,--export-memory','-Wl,--export=__wasm_call_ctors','-Wl,--allow-undefined-file='+out+'.allowed','-L',libCxx,'-L',libC,'-lc++','-lc++abi','-lc','-lm',path.join(sysroot,'lib/llvm-18/lib/clang/18/lib/wasi/libclang_rt.builtins-wasm32.a'),'-o',out];
+ const childObjects=compileChildObjects(cUnits,out,opt,['--target=wasm32-wasi','--sysroot='+sysroot,'-isystem',path.join(sysroot,'include/wasm32-wasi')]);
+ const args=['--target=wasm32-wasi','--sysroot='+sysroot,'-std=c++20','-stdlib=libc++','-DAXS_WASM','-O'+opt,'-fno-fast-math','-ffp-contract=off','-fwasm-exceptions','-fexceptions','-D_LIBCPP_HAS_NO_EXCEPTIONS','-nostdinc','-isystem',cxxInclude,'-isystem','/usr/lib/llvm-18/lib/clang/18/include','-isystem',path.join(sysroot,'include/wasm32-wasi'),cpp,entryAsm,...childObjects,'-nostdlib','-Wl,--no-entry','-Wl,--export-memory','-Wl,--export=__wasm_call_ctors','-Wl,--allow-undefined-file='+out+'.allowed','-L',libCxx,'-L',libC,'-lc++','-lc++abi','-lc','-lm',path.join(sysroot,'lib/llvm-18/lib/clang/18/lib/wasi/libclang_rt.builtins-wasm32.a'),'-o',out];
  fs.writeFileSync(out+'.allowed','axs_callback\n');const r=spawnSync(process.env.CXX||'clang++',args,{encoding:'utf8',timeout:120000});if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'owned wasm clang failed');
  const mod=new WebAssembly.Module(fs.readFileSync(out)),imports=WebAssembly.Module.imports(mod),exports=new Set(WebAssembly.Module.exports(mod).map(x=>x.name));if(imports.some(x=>x.module!=='env'||x.name!=='axs_callback'||x.kind!=='function'))throw Error('owned WASM unexpected import '+JSON.stringify(imports));
- for(const name of ['memory','__axs_owned_create','__axs_owned_dispose','__axs_owned_status','__axs_owned_input','__axs_owned_output',...methods.map(x=>'__axs_owned_call_'+x)])if(!exports.has(name))throw Error('owned WASM missing export '+name);
+ for(const name of ['memory','__axs_owned_create','__axs_owned_dispose','__axs_owned_status','__axs_owned_busy','__axs_owned_input','__axs_owned_output',...methods.map(x=>'__axs_owned_call_'+x)])if(!exports.has(name))throw Error('owned WASM missing export '+name);
  fs.writeFileSync(out+'.mjs',wasmFacade(className,gen.methods,out));
  fs.writeFileSync(out+'.owned.json',JSON.stringify({className,methods,source:path.resolve(file),sourceSha256:lowered.hir.sourceSha256,hirDigest:proof.digest,units,backend:'aot-wasm-owned-arena',gc:false,rc:false,resetMethods:[...proof.resetMethods],imports},null,2)+'\n');
  return out;

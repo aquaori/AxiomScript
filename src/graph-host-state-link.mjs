@@ -28,7 +28,7 @@ function stateSpec(result){
  return state;
 }
 
-function projectionC(state){
+export function projectionC(state){
  const out=[];
  if(state.methods.some(m=>m.projection?.kind==='grid_for_each'))out.push('extern int axs_host_visit(uintptr_t,double);');
  for(const [i,m] of state.methods.entries()){

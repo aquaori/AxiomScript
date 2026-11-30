@@ -6,6 +6,8 @@ on:
       - 'src/**'
       - 'crates/**'
       - 'tests/g26-*.mjs'
+      - 'tests/g26-*.ts'
+      - 'tests/fixtures/g26-fsum/**'
       - 'benchmarks/aevia/scene-sequence/**'
       - 'benchmarks/aevia/g26-render-ir-*.mjs'
       - 'benchmarks/aevia/g26-erase-merge.mjs'
@@ -75,7 +77,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p build/g26
-          for t in tests/g26-*.mjs; do case "$t" in tests/g26-render-original.mjs|tests/g26-render-host-verify.mjs|tests/g26-render-hardening.mjs|tests/g26-spatial-owned.mjs|tests/g26-spatial-wasm-owned.mjs|tests/g26-owned-lifetime.mjs|tests/g26-owned-wasm-adversarial.mjs|tests/g26-owned-transfer.mjs|tests/g26-owned-collections.mjs|tests/g26-owned-module-graph.mjs|tests/g26-scene-stroke-projection.mjs) continue;; esac; node "$t" || exit $?; done | tee build/g26/semantic.log
+          for t in tests/g26-*.mjs; do case "$t" in tests/g26-render-original.mjs|tests/g26-render-host-verify.mjs|tests/g26-render-hardening.mjs|tests/g26-spatial-owned.mjs|tests/g26-spatial-wasm-owned.mjs|tests/g26-owned-lifetime.mjs|tests/g26-owned-wasm-adversarial.mjs|tests/g26-owned-transfer.mjs|tests/g26-owned-collections.mjs|tests/g26-owned-module-graph.mjs|tests/g26-owned-graph-child.mjs|tests/g26-scene-stroke-projection.mjs) continue;; esac; node "$t" || exit $?; done | tee build/g26/semantic.log
           node benchmarks/aevia/scene-sequence/run.test.mjs | tee build/g26/oracle.log
       - uses: actions/upload-artifact@v4
         if: always()
@@ -121,6 +123,7 @@ jobs:
           git -C build/aevia-project fetch --depth=1 origin 8e2f00bab647c07805552da520f13e227a0a7707
           git -C build/aevia-project checkout --detach FETCH_HEAD
           npm ci --prefix build/aevia-project --ignore-scripts --no-audit --no-fund
+          cargo build --locked --release --bins
           sudo apt-get install -y clang-18 lld-18 wasi-libc libc++-18-dev-wasm32 libc++abi-18-dev-wasm32 libclang-rt-18-dev-wasm32
           echo "AXS_WASI_SYSROOT=/usr" >> "$GITHUB_ENV"
           echo "CXX=clang++-18" >> "$GITHUB_ENV"
@@ -139,6 +142,10 @@ jobs:
           node tests/g26-render-original.mjs | tee build/g26/render-integrated/original.log
           node tests/g26-render-host-verify.mjs | tee build/g26/render-integrated/verifier.log
           node tests/g26-render-hardening.mjs | tee build/g26/render-integrated/hardening.log
+      - name: Original stroke compilation and state differential
+        run: |
+          set -o pipefail
+          node --experimental-strip-types tests/g26-stroke-production.ts | tee build/g26/stroke-production.log
       - name: Original spatial ownership and lifetime differential
         run: |
           set -o pipefail
@@ -148,6 +155,7 @@ jobs:
           node tests/g26-owned-transfer.mjs
           node tests/g26-owned-collections.mjs
           node tests/g26-owned-module-graph.mjs
+          node tests/g26-owned-graph-child.mjs
           for opt in 0 3; do AXS_OWNED_OPT=$opt node tests/g26-scene-stroke-projection.mjs; done
       - uses: actions/upload-artifact@v4
         if: always()
@@ -160,4 +168,5 @@ jobs:
             build/g26/erase-cut/
             build/g26/render-integrated/
             build/g26/spatial-integrated.log
+            build/g26/stroke-production.log
             build/spatial*.owned.json

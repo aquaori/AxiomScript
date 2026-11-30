@@ -32,4 +32,10 @@ function walk(x){if(!x||typeof x!=="object"||forged)return;if(x.op==="call"&&x.f
 for(const f of [...wrongReceiver.functions,...wrongReceiver.inline_functions])walk(f);assert(forged);
 assert.throws(()=>verifyTypedOwnership(wrongReceiver),/receiver provenance mismatch/);
 
-console.log("G26_TYPED_OWNER_VERIFY "+JSON.stringify({proof,negatives:5}));fs.rmSync(tmp,{recursive:true,force:true});
+const joined=structuredClone(hir),jf=joined.inline_functions.find(f=>f.name===numeric.helper);
+jf.body[jf.body.length-1]={span:"forged",op:"return",value:{op:"conditional",cond:{op:"bool",value:true},yes:{op:"var",id:alias},no:{op:"num",bits:"0000000000000000"}}};
+assert.throws(()=>verifyTypedOwnership(joined),/incompatible reference provenance/);
+const wrongSelf=structuredClone(hir),sf=wrongSelf.inline_functions.find(f=>f.name===self.helper);
+sf.body[sf.body.length-1]={span:"forged",op:"return",value:{op:"call",function:cls.constructor,args:[]}};
+assert.throws(()=>verifyTypedOwnership(wrongSelf),/method returns wrong owner/);
+console.log("G26_TYPED_OWNER_VERIFY "+JSON.stringify({proof,negatives:7}));fs.rmSync(tmp,{recursive:true,force:true});

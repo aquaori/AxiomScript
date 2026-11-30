@@ -5,7 +5,7 @@ import {types as utilTypes} from 'node:util';
 const MAX_BYTES=16*1024*1024,MAX_NODES=262144;
 const fail=m=>{throw new TypeError('AXS read-only graph: '+m);};
 const objectProtoKeys=new Set(['constructor','__defineGetter__','__defineSetter__','hasOwnProperty','__lookupGetter__','__lookupSetter__','isPrototypeOf','propertyIsEnumerable','toString','valueOf','__proto__','toLocaleString']);
-export function encodeReadOnlySnapshot(args,withObjects=false){
+export function encodeReadOnlySnapshot(args,withObjects=false,mutableObjects=false){
  if(!Array.isArray(args)||args.length>64)fail('invalid arguments');
  if(Reflect.ownKeys(Object.prototype).some(k=>typeof k!=='string'||!objectProtoKeys.has(k)))fail('modified object prototype');
  if(Reflect.ownKeys(Array.prototype).some(k=>typeof k==='string'&&/^(0|[1-9][0-9]*)$/.test(k)))fail('modified array prototype');
@@ -49,10 +49,11 @@ export function encodeReadOnlySnapshot(args,withObjects=false){
   }else{
    const keys=Reflect.ownKeys(v);
    if(keys.length>1024||keys.some(k=>typeof k!=='string'||k.length>1024))fail('record property limit or symbol property');
+   if(mutableObjects&&!Object.isExtensible(v))fail('inout record must be extensible');
    const data=Buffer.alloc(keys.length*12);
    for(let j=0;j<keys.length;j++){
     const key=keys[j],d=Object.getOwnPropertyDescriptor(v,key);
-    if(!d||!Object.hasOwn(d,'value')||withObjects&&!d.enumerable)fail('record accessors or nonenumerable fields unsupported');
+    if(!d||!Object.hasOwn(d,'value')||withObjects&&!d.enumerable||mutableObjects&&!d.writable)fail('record accessors, nonenumerable or readonly fields unsupported');
     data.writeUInt32LE(str(key),j*12);data.writeUInt32LE(key.length,j*12+4);data.writeUInt32LE(intern(d.value),j*12+8);
    }
    // Record keys are offsets within the payload; patch them once the
@@ -81,7 +82,7 @@ export function encodeReadOnlySnapshot(args,withObjects=false){
 // Decode the checked result packet; imported identities are never copied.
 // Fresh result containers are allocated before their children to permit
 // backreferences and cyclic clone results. Only transport is done in JS.
-export function decodeRegionResult(input,objects){
+export function decodeRegionResult(input,objects,allowMutation=false){
  const b=Buffer.from(input);let pos=0;const owned=new Map();
  function need(n){if(!Number.isSafeInteger(n)||n<0||n>b.length-pos)fail('invalid result packet');}
  function u8(){need(1);return b[pos++];}
@@ -103,5 +104,29 @@ export function decodeRegionResult(input,objects){
    else {const k=str();if(Object.hasOwn(v,k))fail('duplicate result property');Object.defineProperty(v,k,{value:read(depth+1),enumerable:true,writable:true,configurable:true});}
   }return v;
  }
- const result=read(0);if(pos!==b.length)fail('trailing result data');return result;
+ const result=read(0),patches=[];
+ if(pos<b.length){
+  if(!allowMutation)fail('unexpected mutation packet');
+  if(u8()!==9)fail('invalid mutation packet');
+  const count=u32();if(count>MAX_NODES)fail('mutation count');
+  const seen=new Set();
+  for(let i=0;i<count;i++){const id=u32();if(!Object.hasOwn(objects,id)||seen.has(id))fail('invalid or duplicate mutation target');seen.add(id);if(b[pos]!==6)fail('mutation requires fresh record');const patch=read(0);if(!patch||Array.isArray(patch)||typeof patch!=='object')fail('invalid mutation record');patches.push([objects[id],patch]);}
+ }
+ if(pos!==b.length)fail('trailing result data');
+ // Validate all targets and properties before any copy-out. No setters,
+ // inherited property mutation, or target-dependent partial writeback.
+ const writes=[];
+ for(const [target,patch] of patches){
+  if(!target||Array.isArray(target)||typeof target!=='object'||utilTypes.isProxy(target)||!Object.isExtensible(target))fail('invalid inout target');
+  const proto=Object.getPrototypeOf(target);if(proto!==null&&proto!==Object.prototype)fail('invalid inout prototype');
+  for(const key of Reflect.ownKeys(patch)){
+   if(typeof key!=='string')fail('mutation symbol');
+   const old=Object.getOwnPropertyDescriptor(target,key);
+   if(old){if(!Object.hasOwn(old,'value')||!old.writable||!old.enumerable)fail('inout writeback rejected');}
+   else if(proto&&Object.hasOwn(proto,key))fail('inout inherited property write unsupported');
+   writes.push({target,key,value:patch[key],existing:!!old});
+  }
+ }
+ for(const w of writes)Object.defineProperty(w.target,w.key,w.existing?{value:w.value}:{value:w.value,writable:true,enumerable:true,configurable:true});
+ return result;
 }

@@ -1,0 +1,119 @@
+{
+  "source": "GitHub Actions job logs and artifact metadata, with separate local integration logs",
+  "commit": "059a833b74c395cbf5f87296b9a73e24e003a653",
+  "run": 46501927646,
+  "jobs": {
+    "frozen": {
+      "id": 142141932840,
+      "conclusion": "success",
+      "correct": 26,
+      "total": 36,
+      "primary": 19,
+      "primaryTotal": 24,
+      "holdout": 7,
+      "holdoutTotal": 12,
+      "ids": [
+        "external-date-fns-2",
+        "external-date-fns-3",
+        "external-date-fns-4",
+        "external-date-fns-5",
+        "external-umbrella-0",
+        "external-umbrella-1",
+        "external-umbrella-2",
+        "external-umbrella-3",
+        "external-umbrella-4",
+        "external-umbrella-5",
+        "external-umbrella-6",
+        "external-umbrella-7",
+        "external-d3-array-0",
+        "external-d3-array-1",
+        "external-d3-array-3",
+        "external-d3-array-4",
+        "external-d3-array-5",
+        "external-d3-array-6",
+        "external-d3-array-7",
+        "holdout-umbrella-0",
+        "holdout-umbrella-1",
+        "holdout-umbrella-2",
+        "holdout-umbrella-3",
+        "holdout-d3-array-0",
+        "holdout-d3-array-2",
+        "holdout-d3-array-3"
+      ],
+      "milestone": true
+    },
+    "nativeKernel": {
+      "id": 142141933383,
+      "conclusion": "success",
+      "correct": 18,
+      "total": 27,
+      "realCorrect": 0,
+      "realTotal": 3
+    },
+    "graph": {
+      "id": 142141933420,
+      "conclusion": "success"
+    },
+    "scene": {
+      "id": 142141933634,
+      "conclusion": "failure",
+      "reason": "missing target/release/axs-compile in Scene job"
+    }
+  },
+  "artifacts": {
+    "frozen": {
+      "id": 15417108665,
+      "sha256": "c83c6d19cc93dc41b2329878e5d0e8980653ffb88d8164aac820c440ae01fd71"
+    },
+    "nativeKernel": {
+      "id": 15418207323,
+      "sha256": "a0e59ce6fffd4a7fb38092b7455dfcb4f2271267b244218633a24841b7ccab00"
+    },
+    "graph": {
+      "id": 15418987388,
+      "sha256": "d9f428b7409e156e7a11cc2d19d2b2649ee1a8df5f02ca07cc380991a99164"
+    },
+    "scenePartial": {
+      "id": 15418456636,
+      "sha256": "dc29eaef359a5dede5ca1681ff2744691ca776c71a4dbb893e2da5e823d3fdf8"
+    }
+  },
+  "localIntegrationLogs": {
+    "fsum-hardened.log": {
+      "sha256": "3c0490a11cf29da8e75a0a25b4458a4c2babedceb49e5eb2bfa1e5b5846f9b96",
+      "bytes": 912
+    },
+    "typed-owner-hardened.log": {
+      "sha256": "b095b445434d361bd55a7468b25c27bb14fd2000998de42b03b9a83895aa9205",
+      "bytes": 319
+    },
+    "generator.log": {
+      "sha256": "c26a9738949f14c3142af5be8c53005520b8d98e8211bf17ea9dba6ca84c3ef6",
+      "bytes": 230
+    },
+    "graph-child-final.log": {
+      "sha256": "de120a12ae82deaf591399ea50b92bb099b2e1ec26dda6794fc61852fc82a286",
+      "bytes": 103
+    },
+    "graph-child-sanitizer.log": {
+      "sha256": "687fcc37110b58e3e1d2639f06abd7be80e931985e6089fedebb90d74fb28701",
+      "bytes": 79
+    },
+    "stroke-production.log": {
+      "sha256": "6e6564d4e17d97b013a10936f676f6859c49baa5c628bcbbc431629180269426",
+      "bytes": 270
+    },
+    "wasm-adversarial.log": {
+      "sha256": "d0c8da24f7409386f3ba7a97c858487696f58e22534f99ebeae698df6b62edd9",
+      "bytes": 289
+    },
+    "owner-lifetime.log": {
+      "sha256": "470305e7c51b9370eb988de5fdc568e97043dbbf239bb97e5843cc23c8b64240",
+      "bytes": 135
+    },
+    "call-region-regression.log": {
+      "sha256": "be80a803019e1acc562e0709d57d056da2d204e7af819c8a8d18cf131486cbd1",
+      "bytes": 226
+    }
+  }
+}

@@ -121,3 +121,25 @@ export function graphStateC(state){
  c.push('return s;oom:*status=2;axs_state_destroy(s);return NULL;}');
  return c.join('\n')+'\n';
 }
+
+// A graph child reset certificate follows from the exact verified state HIR.
+// Only complete clears of initially empty grid fields are admitted here;
+// scalar state and constructor callback bindings are preserved unchanged.
+export function graphResetSlots(hir,method){
+ const state=validateGraphState(hir);
+ if(!state||method.projection||method.params.length||method.ret!=='void')return null;
+ const f=hir.functions.find(x=>x.name===method.exportName);
+ if(!f||f.params.length||f.ret!=='num'||!Array.isArray(f.body))return null;
+ const grids=state.fields.flatMap((x,i)=>x.kind==='grid'&&x.initial.length===0?[i]:[]);
+ if(!grids.length||state.fields.some(x=>!['num','bool','grid'].includes(x.kind)||x.kind==='grid'&&x.initial.length!==0))return null;
+ if(f.body.length!==grids.length+1)return null;
+ const ret=f.body.at(-1);
+ if(ret.op!=='return'||ret.value?.op!=='num'||ret.value.bits!=='0000000000000000')return null;
+ const slots=[];
+ for(const st of f.body.slice(0,-1)){
+  const b=f.stateBindings.find(x=>x.id===st.id);
+  if(st.op!=='grid_clear'||!b||!grids.includes(b.slot)||slots.includes(b.slot))return null;
+  slots.push(b.slot);
+ }
+ return slots.sort((a,b)=>a-b);
+}

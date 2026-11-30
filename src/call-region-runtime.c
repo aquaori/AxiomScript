@@ -18,6 +18,28 @@ static RN *owned_node(RC*c,RV v){
  if(!(v.id&OWNED_ID)||i>=c->count||!c->owned[i]||c->owned[i]->tag!=v.tag){fault(c,RO_TYPE);return NULL;}
  return c->owned[i];
 }
+static RV template_append(RC*c,RV prefix,RV value,int numeric,const unsigned char*tail,uint32_t tail_len){
+ if(prefix.tag!=STR)return fault(c,RO_TYPE);
+ unsigned char digits[48];uint32_t dn=0;
+ if(numeric){
+  if(value.tag!=NUM||!(value.num>=-9007199254740991.0&&value.num<=9007199254740991.0))return fault(c,RO_TYPE);
+  int64_t q=(int64_t)value.num;if((double)q!=value.num)return fault(c,RO_TYPE);
+  uint64_t mag;if(q<0){digits[dn++]='-';mag=(uint64_t)(-(q+1))+1u;}else mag=(uint64_t)q;
+  unsigned char rev[32];uint32_t rn=0;do{rev[rn++]=(unsigned char)('0'+mag%10u);mag/=10u;}while(mag);
+  while(rn)digits[dn++]=rev[--rn];
+ }else{
+  if(value.tag!=STR)return fault(c,RO_TYPE);
+ }
+ uint32_t middle=numeric?dn:value.len;
+ uint64_t total=(uint64_t)prefix.len+middle+tail_len;if(total>RO_MAX_BYTES/2u)return fault(c,RO_OOM);
+ unsigned char*out=region_alloc(c,(size_t)total*2u);if(!out)return undef();
+ uint32_t pos=0;
+ for(uint32_t i=0;i<prefix.len;i++){out[2u*pos]=prefix.text[2u*i];out[2u*pos+1]=prefix.text[2u*i+1];pos++;}
+ if(numeric)for(uint32_t i=0;i<dn;i++){out[2u*pos]=digits[i];out[2u*pos+1]=0;pos++;}
+ else for(uint32_t i=0;i<value.len;i++){out[2u*pos]=value.text[2u*i];out[2u*pos+1]=value.text[2u*i+1];pos++;}
+ for(uint32_t i=0;i<tail_len;i++){out[2u*pos]=tail[2u*i];out[2u*pos+1]=tail[2u*i+1];pos++;}
+ return string(out,(uint32_t)total);
+}
 static RV allocate_node(RC*c,uint32_t tag){
  if(c->count>=RO_MAX_NODES)return fault(c,RO_OOM);
  if(c->count==c->slots){
@@ -39,7 +61,26 @@ static int reserve_node(RC*c,RN*n,uint32_t count){
  }
  n->values=v;n->keys=k;n->cap=cap;return 1;
 }
+static int append(RC*c,RV owner,RV key,RV value);
+static RV borrowed_shadow_value(RC*c,RV a,int create){
+ if(a.tag!=OBJ||a.id&OWNED_ID||a.id>=c->nodes)return fault(c,RO_TYPE);
+ if(!c->borrowed_shadow){
+  if(!create)return undef();
+  c->borrowed_shadow=region_alloc(c,(size_t)c->nodes*sizeof(uint32_t));if(!c->borrowed_shadow)return undef();
+  for(uint32_t i=0;i<c->nodes;i++)c->borrowed_shadow[i]=0;
+ }
+ if(c->borrowed_shadow[a.id])return (RV){.tag=OBJ,.id=OWNED_ID|(c->borrowed_shadow[a.id]-1u)};
+ if(!create)return undef();
+ RV out=allocate_node(c,OBJ);if(c->status)return undef();
+ const unsigned char*e=entry(c,a.id),*p=c->data+u32(e+8);
+ for(uint32_t i=0;i<a.len;i++){
+  const unsigned char*f=p+12u*i;RV k=string(c->data+u32(f),u32(f+4)),v=node(c,u32(f+8));
+  if(c->status||!append(c,out,k,v))return undef();
+ }
+ c->borrowed_shadow[a.id]=(out.id&~OWNED_ID)+1u;return out;
+}
 static uint32_t length(RC*c,RV a){
+ if(a.tag==OBJ&&!(a.id&OWNED_ID)&&c->borrowed_shadow&&a.id<c->nodes&&c->borrowed_shadow[a.id])a=borrowed_shadow_value(c,a,0);
  if(a.id&OWNED_ID){RN*n=owned_node(c,a);return n?n->len:0;}return a.len;
 }
 static RV owned_index(RC*c,RV a,uint32_t i){
@@ -109,12 +150,14 @@ static RV minmax(RC*c,RV a,int ismax){
 }
 static RV object_key(RC*c,RV a,uint32_t i){
  if(a.tag!=OBJ)return fault(c,RO_TYPE);
+ if(!(a.id&OWNED_ID)&&c->borrowed_shadow&&a.id<c->nodes&&c->borrowed_shadow[a.id])a=borrowed_shadow_value(c,a,0);
  if(a.id&OWNED_ID){RN*n=owned_node(c,a);if(!n||i>=n->len)return fault(c,RO_ACCESS);return n->keys[i];}
  if(i>=a.len)return fault(c,RO_ACCESS);
  const unsigned char*f=c->data+u32(entry(c,a.id)+8)+12u*i;return string(c->data+u32(f),u32(f+4));
 }
 static RV object_value(RC*c,RV a,uint32_t i){
  if(a.tag!=OBJ)return fault(c,RO_TYPE);
+ if(!(a.id&OWNED_ID)&&c->borrowed_shadow&&a.id<c->nodes&&c->borrowed_shadow[a.id])a=borrowed_shadow_value(c,a,0);
  if(a.id&OWNED_ID){RN*n=owned_node(c,a);if(!n||i>=n->len)return fault(c,RO_ACCESS);return n->values[i];}
  if(i>=a.len)return fault(c,RO_ACCESS);
  return node(c,u32(c->data+u32(entry(c,a.id)+8)+12u*i+8));
@@ -178,9 +221,27 @@ static int materialize(RC*c,Packet*p,RV a,uint32_t depth){
  return 1;
 }
 static int record_write(RC*c,RV owner,RV key,RV v){
+ if(owner.tag==OBJ&&!(owner.id&OWNED_ID)){
+#ifdef AXS_CALL_REGION_INOUT
+  owner=borrowed_shadow_value(c,owner,1);
+#else
+  fault(c,RO_TYPE);return 0;
+#endif
+ }
  RN*n=owned_node(c,owner);if(!n||n->tag!=OBJ||key.tag!=STR){fault(c,RO_TYPE);return 0;}
  for(uint32_t i=0;i<n->len;i++)if(equal(n->keys[i],key)){n->values[i]=v;return 1;}
  return append(c,owner,key,v);
+}
+static int materialize_mutations(RC*c,Packet*p){
+ if(!c->borrowed_shadow)return 1;
+ uint32_t count=0;for(uint32_t i=0;i<c->nodes;i++)if(c->borrowed_shadow[i])count++;
+ if(!count)return 1;
+ if(!put8(c,p,9)||!put32(c,p,count))return 0;
+ for(uint32_t i=0;i<c->nodes;i++)if(c->borrowed_shadow[i]){
+  RV shadow=(RV){.tag=OBJ,.id=OWNED_ID|(c->borrowed_shadow[i]-1u)};
+  if(!put32(c,p,i)||!materialize(c,p,shadow,0))return 0;
+ }
+ return 1;
 }
 static int record_spread(RC*c,RV dst,RV src){
  if(nullish(src))return 1;

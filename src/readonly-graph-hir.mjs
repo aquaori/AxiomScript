@@ -9,9 +9,17 @@ const exact=(x,keys)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).
 const id=x=>Number.isSafeInteger(x)&&x>=0&&x<=0x7fffffff;
 const binary=new Set(['===','!==','<','<=','>','>=','+','-','*','/','&&','||','??']);
 const numeric=new Set(['<','<=','>','>=','+','-','*','/']);
-const kind=(ts,t)=>t.flags&ts.TypeFlags.NumberLike?'num':t.flags&ts.TypeFlags.BooleanLike||t.isUnion()&&t.types.every(x=>x.flags&ts.TypeFlags.BooleanLike)?'bool':null;
-export function lowerReadOnlyGraph({ts,checker,rows,funcs,resolve,constants,staticValues,builtin,fail:bad,owned=false}){
+const kind=(ts,t)=>t.flags&ts.TypeFlags.NumberLike||t.isUnion()&&t.types.length&&t.types.every(x=>x.flags&ts.TypeFlags.NumberLike)?'num':t.flags&ts.TypeFlags.BooleanLike||t.isUnion()&&t.types.every(x=>x.flags&ts.TypeFlags.BooleanLike)?'bool':null;
+export function lowerReadOnlyGraph({ts,checker,rows,funcs,resolve,constants,staticValues,builtin,fail:bad,owned=false,inout=false}){
  const functions=[];let seq=0;
+ const rowByName=new Map(rows.map(row=>[row.functionName,row]));
+ const numericArrayParameter=p=>{
+  if(!p.dotDotDotToken||!ts.isIdentifier(p.name))return false;
+  const t=checker.getTypeAtLocation(p.name);
+  if(!checker.isArrayType(t))return false;
+  const e=checker.getTypeArguments(t)[0];
+  return !!e&&!!(e.flags&ts.TypeFlags.NumberLike);
+ };
  for(const row of rows){
   const {n,functionName,exported}=row;
   if(n.typeParameters||n.asteriskToken||n.modifiers?.some(m=>![ts.SyntaxKind.ExportKeyword,ts.SyntaxKind.DefaultKeyword].includes(m.kind)))bad(n,'read-only graph requires synchronous monomorphic code');
@@ -24,8 +32,24 @@ export function lowerReadOnlyGraph({ts,checker,rows,funcs,resolve,constants,stat
    const s=resolve(p.name);if(!s||locals.has(s))bad(p,'duplicate lexical binding');
    const i=seq++;locals.set(s,{id:i,mutable});return i;
   }
+  const paramPrelude=[];
   const params=n.parameters.map((p,slot)=>{
    if(p.initializer&&!owned)bad(p,'read-only graph default parameter unsupported');
+   if(p.dotDotDotToken){
+    if(slot!==n.parameters.length-1||p.initializer||p.questionToken||p.modifiers?.length||!numericArrayParameter(p))bad(p,'owned call graph rest parameter requires final number[]');
+    const sym=resolve(p.name);if(!sym||locals.has(sym))bad(p,'duplicate rest binding');
+    const i=seq++;locals.set(sym,{id:i,mutable:true});return i;
+   }
+   if(ts.isObjectBindingPattern(p.name)){
+    if(p.initializer||p.questionToken||p.modifiers?.length)bad(p,'object parameter binding must be required and plain');
+    const root=seq++;
+    for(const e of p.name.elements){
+     if(e.dotDotDotToken||e.initializer||!ts.isIdentifier(e.name)||e.propertyName&&!ts.isIdentifier(e.propertyName)&&!ts.isStringLiteral(e.propertyName))bad(e,'object parameter binding requires fixed identifier fields');
+     const id=declare(e,true),key=e.propertyName?e.propertyName.text:e.name.text;
+     paramPrelude.push({op:'let',id,mutable:true,value:{op:'get',object:{op:'var',id:root},field:key,optional:false}});
+    }
+    return root;
+   }
    const i=declare(p,true);
    if(owned&&p.initializer&&ts.isArrowFunction(p.initializer)){
     const s=resolve(p.name),sig=checker.getSignaturesOfType(checker.getTypeAtLocation(p.name),ts.SignatureKind.Call);
@@ -50,6 +74,16 @@ export function lowerReadOnlyGraph({ts,checker,rows,funcs,resolve,constants,stat
    if(ts.isParenthesizedExpression(x)||ts.isAsExpression(x)||ts.isTypeAssertionExpression(x)||ts.isNonNullExpression(x)||ts.isSatisfiesExpression(x))return expr(x.expression);
    if(ts.isNumericLiteral(x)){const v=Number(x.text.replaceAll('_',''));if(!Number.isFinite(v))bad(x,'numeric literal out of range');const b=Buffer.alloc(8);b.writeDoubleBE(v);return {op:'num',bits:b.toString('hex')};}
    if(ts.isStringLiteral(x)||ts.isNoSubstitutionTemplateLiteral(x))return {op:'str',value:x.text};
+   if(owned&&ts.isTemplateExpression(x)){
+    const spans=x.templateSpans.map(span=>{
+     const t=checker.getTypeAtLocation(span.expression);
+     const mode=t.flags&ts.TypeFlags.StringLike||t.isUnion()&&t.types.length&&t.types.every(q=>q.flags&ts.TypeFlags.StringLike)?'string':
+      kind(ts,t)==='num'?'safe_int':null;
+     if(!mode)bad(span.expression,'template interpolation requires string or numeric value');
+     return {mode,value:expr(span.expression),tail:span.literal.text};
+    });
+    return {op:'template',head:x.head.text,spans};
+   }
    if(x.kind===ts.SyntaxKind.TrueKeyword||x.kind===ts.SyntaxKind.FalseKeyword)return {op:'bool',value:x.kind===ts.SyntaxKind.TrueKeyword};
    if(x.kind===ts.SyntaxKind.NullKeyword)return {op:'null'};
    if(ts.isIdentifier(x)){
@@ -120,8 +154,15 @@ export function lowerReadOnlyGraph({ts,checker,rows,funcs,resolve,constants,stat
      }
     }
    }
-   if(ts.isCallExpression(x)&&ts.isIdentifier(x.expression)&&!x.questionDotToken&&!x.typeArguments&&!x.arguments.some(ts.isSpreadElement)){
+   if(ts.isCallExpression(x)&&ts.isIdentifier(x.expression)&&!x.questionDotToken&&!x.typeArguments){
     const name=funcs.get(resolve(x.expression));if(!name)bad(x,'unverified call target');
+    const target=rowByName.get(name),ps=target?.n.parameters??[],rest=ps.length&&ps.at(-1).dotDotDotToken?ps.at(-1):null;
+    if(rest){
+     if(!numericArrayParameter(rest)||x.arguments.some(ts.isSpreadElement)||x.arguments.length<ps.length-1)bad(x,'invalid internal numeric rest call');
+     const fixed=x.arguments.slice(0,ps.length-1).map(expr),tail=x.arguments.slice(ps.length-1).map(expr);
+     return {op:'call',name,args:[...fixed,{op:'array',items:tail}]};
+    }
+    if(x.arguments.some(ts.isSpreadElement))bad(x,'spread call requires a verified rest target');
     return {op:'call',name,args:x.arguments.map(expr)};
    }
    bad(x,'unsupported read-only graph expression '+ts.SyntaxKind[x.kind]);
@@ -131,7 +172,14 @@ export function lowerReadOnlyGraph({ts,checker,rows,funcs,resolve,constants,stat
    return list.declarations.map(d=>{if(!d.initializer)bad(d,'initializer required');if(owned&&ts.isArrowFunction(d.initializer)&&list.flags&ts.NodeFlags.Const){if(!ts.isIdentifier(d.name))bad(d,'closure binding must be an identifier');closures.set(resolve(d.name),d.initializer);return null;}const value=expr(d.initializer),mutable=!(list.flags&ts.NodeFlags.Const),id=declare(d,mutable);return {op:'let',id,mutable,value};}).filter(Boolean);
   }
   function update(x){
-   if(owned&&ts.isBinaryExpression(x)&&x.operatorToken.kind===ts.SyntaxKind.EqualsToken&&ts.isPropertyAccessExpression(x.left)&&!ts.isOptionalChain(x.left)&&field(x.left.name.text))return {op:'record_set',object:expr(x.left.expression),key:x.left.name.text,value:expr(x.right)};
+   if(owned&&ts.isBinaryExpression(x)&&ts.isPropertyAccessExpression(x.left)&&!ts.isOptionalChain(x.left)&&field(x.left.name.text)){
+    const op=x.operatorToken.getText();
+    if(op==='=')return {op:'record_set',object:expr(x.left.expression),key:x.left.name.text,value:expr(x.right)};
+    if(['+=','-=','*=','/='].includes(op)){
+     if(kind(ts,checker.getTypeAtLocation(x.left))!=='num'||kind(ts,checker.getTypeAtLocation(x.right))!=='num')bad(x,'compound record assignment requires numeric operands');
+     return {op:'record_set',object:expr(x.left.expression),key:x.left.name.text,value:{op:'bin',operator:op[0],left:expr(x.left),right:expr(x.right)}};
+    }
+   }
 
    if(owned&&ts.isCallExpression(x)&&ts.isPropertyAccessExpression(x.expression)&&ts.isIdentifier(x.expression.expression)&&!x.questionDotToken&&!x.expression.questionDotToken&&!x.typeArguments&&!x.arguments.some(ts.isSpreadElement)){
     const l=locals.get(resolve(x.expression.expression)),mode=x.expression.name.text;
@@ -172,20 +220,21 @@ export function lowerReadOnlyGraph({ts,checker,rows,funcs,resolve,constants,stat
    }
    bad(x,'unsupported read-only graph statement '+ts.SyntaxKind[x.kind]);
   }
-  const body=ts.isBlock(n.body)?n.body.statements.flatMap(stmts):[{op:'return',value:expr(n.body)}];
+  const sourceBody=ts.isBlock(n.body)?n.body.statements.flatMap(stmts):[{op:'return',value:expr(n.body)}];
+  const body=[...paramPrelude,...sourceBody];
   if(owned){
    let optional=false;const defaults=n.parameters.map(p=>{if(!p.initializer){if(optional)bad(p,'default parameters must form a suffix');return null;}optional=true;if(ts.isArrowFunction(p.initializer))return {op:'default_closure',...hostClosures.get(resolve(p.name)).schema};const v=expr(p.initializer);if(!['num','bool','str','null','undef'].includes(v.op))bad(p,'default must be a literal');return v;});
    functions.push({name:functionName,exported,params,defaults,ret,body});
   }else functions.push({name:functionName,exported,params,ret,body});
  }
- return {version:1,kind:owned?'owned-call-graph':'readonly-graph',functions};
+ return {version:1,kind:owned?(inout?'owned-call-graph-inout':'owned-call-graph'):'readonly-graph',functions};
 }
 // Independent HIR verifier: lexical definite initialization, read-only heap,
 // call arity and acyclic calls. All reference values are borrowed from one
 // immutable invocation snapshot. Exported return tags are checked in C.
 export function verifyReadOnlyHIR(hir){
- const owned=hir?.kind==='owned-call-graph';
- if(!exact(hir,['version','kind','functions'])||hir.version!==1||!['readonly-graph','owned-call-graph'].includes(hir.kind)||!Array.isArray(hir.functions)||!hir.functions.length||hir.functions.length>1024)fail('invalid HIR header');
+ const owned=hir?.kind==='owned-call-graph'||hir?.kind==='owned-call-graph-inout',inout=hir?.kind==='owned-call-graph-inout';
+ if(!exact(hir,['version','kind','functions'])||hir.version!==1||!['readonly-graph','owned-call-graph','owned-call-graph-inout'].includes(hir.kind)||!Array.isArray(hir.functions)||!hir.functions.length||hir.functions.length>1024)fail('invalid HIR header');
  const defs=new Map(),edges=new Map(),allIds=new Set();let nodes=0;
  for(const f of hir.functions){
   if(!exact(f,owned?['name','exported','params','defaults','ret','body']:['name','exported','params','ret','body'])||!ident(f.name)||defs.has(f.name)||typeof f.exported!=='boolean'||!(scalar(f.ret)||owned&&f.ret==='value')||!Array.isArray(f.params)||f.params.length>64||!Array.isArray(f.body))fail('invalid function signature');
@@ -210,6 +259,9 @@ export function verifyReadOnlyHIR(hir){
     for(const p of x.fields){if(exact(p,['spread'])){sub(p.spread);continue;}if(!exact(p,['key','value'])||!field(p.key)||seen.has(p.key))fail('record field');seen.add(p.key);sub(p.value);}return;
    }
    case 'clone':if(!exact(x,['op','value']))fail('clone schema');sub(x.value);return;
+   case 'template':
+    if(!exact(x,['op','head','spans'])||typeof x.head!=='string'||x.head.length>65536||!Array.isArray(x.spans)||x.spans.length>64)fail('template schema');
+    for(const span of x.spans){if(!exact(span,['mode','value','tail'])||!['string','safe_int'].includes(span.mode)||typeof span.tail!=='string'||span.tail.length>65536)fail('template span');sub(span.value);}return;
    case 'minmax':if(!exact(x,['op','mode','value'])||!['min','max'].includes(x.mode))fail('minmax schema');sub(x.value);return;
    case 'lookup':if(!exact(x,['op','mode','object','key'])||!['get','has'].includes(x.mode))fail('lookup schema');sub(x.object);sub(x.key);return;
    case 'host_inline':case 'inline':{
@@ -288,5 +340,5 @@ export function verifyReadOnlyHIR(hir){
  for(const f of hir.functions){const env=new Map();for(const [slot,i] of f.params.entries())bind(env,i,owned&&f.defaults[slot]?.op==='default_closure'?'host_callback':true);if(owned)for(const d of f.defaults)if(d!==null){if(d.op==='default_closure'){if(!exact(d,['op','arity','fields'])||!Number.isInteger(d.arity)||d.arity<0||d.arity>4||!Array.isArray(d.fields)||!d.fields.length||d.fields.length>16||d.fields.some(k=>!field(k))||new Set(d.fields).size!==d.fields.length)fail('default closure schema');}else expression(d,new Map(),f);}block(f.body,env,f);}
  const seen=new Set(),active=new Set();function visit(n){if(seen.has(n))return;if(active.has(n))fail('recursive call graph');active.add(n);for(const to of edges.get(n))visit(to);active.delete(n);seen.add(n);}
  for(const n of defs.keys())visit(n);
- return {functions:hir.functions.length,nodes,ownership:owned?'one bounded call region; mutation only of direct local collections or runtime-checked owned records; result materialization':'one immutable call region; no heap writes or reference escapes'};
+ return {functions:hir.functions.length,nodes,ownership:owned?(inout?'one bounded call region; explicit borrowed-record shadow/writeback plus owned local mutation; result materialization':'one bounded call region; mutation only of direct local collections or runtime-checked owned records; result materialization'):'one immutable call region; no heap writes or reference escapes'};
 }
