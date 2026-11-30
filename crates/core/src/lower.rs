@@ -37,6 +37,7 @@ fn collect_expr(e:&Expr,s:&mut BTreeSet<u32>){
         Expr::Object{fields}=>for f in fields{collect_expr(&f.value,s)},
         Expr::OwnedArray{length}=>collect_expr(length,s),
         Expr::Array{items}|Expr::TypedArray{items,..}=>for e in items{collect_expr(e,s)},
+        Expr::RecordLoad{buffer,index,..}=>{collect_expr(buffer,s);collect_expr(index,s);}
         Expr::IndexOr{object,index,fallback}=>{collect_expr(object,s);collect_expr(index,s);collect_expr(fallback,s);}
         Expr::GetIndex{object,..}=>collect_expr(object,s),
         Expr::Get{object,..}=>collect_expr(object,s),
@@ -300,6 +301,13 @@ impl Lower<'_>{
                 self.array_info(s,object,false)?;
                 s.heap.get_mut(&object).unwrap().insert("$axs$typed64".into(),Value::Null);
                 out.push(Inst::Store{object,field:"$axs$typed64".into(),value:Value::Null});Ok(v)
+            }
+            Expr::RecordLoad{buffer,index,stride,field}=>{
+                let buffer=scalar(self.expr(buffer,s,out)?)?;
+                let index=scalar(self.expr(index,s,out)?)?;
+                if buffer.kind!=Kind::Buffer||index.kind!=Kind::Num||!(1..=32).contains(stride)||field>=stride{return err("invalid packed record load");}
+                let dst=self.new_reg(Kind::Num);
+                out.push(Inst::RecordLoad{buffer,index,stride:*stride,field:*field,dst});Ok(Value::from_scalar(dst))
             }
             Expr::IndexOr{object,index,fallback}=>{
                 let target=self.expr(object,s,out)?;
