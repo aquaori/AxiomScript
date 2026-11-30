@@ -36,7 +36,7 @@ export function extractHIR(file,{entries}={}) {
   const bufferType=n=>!!n&&ts.isTypeReferenceNode(n)&&ts.isIdentifier(n.typeName)&&n.typeName.text==='Float64Array'&&!n.typeArguments&&builtin(n.typeName);
   const primitive=n=>[ts.SyntaxKind.NumberKeyword,ts.SyntaxKind.BooleanKeyword].includes(n?.kind)||bufferType(n);
   const modules=[],seen=new Set(),imports=[],rows=[],constants=new Map(),valueFns=new Set(),valueAbi=[];
-  let recordBindings=new Map();
+  let recordBindings=new Map(),recordArrays=new Map(),recordViews=new Map();
   function visit(src){
     if(seen.has(src))return;seen.add(src);modules.push(src);
     for(const n of src.statements)if(ts.isImportDeclaration(n)){
@@ -114,12 +114,22 @@ export function extractHIR(file,{entries}={}) {
     if(t.flags&ts.TypeFlags.BooleanLike)return 'bool';
     return null;
   }
+  function unassert(n){while(ts.isParenthesizedExpression(n)||ts.isNonNullExpression(n))n=n.expression;return n;}
+  function recordView(n){
+    n=unassert(n);
+    if(ts.isIdentifier(n))return recordViews.get(resolve(n))||null;
+    if(ts.isElementAccessExpression(n)&&!n.questionDotToken&&ts.isIdentifier(n.expression)){
+      const a=recordArrays.get(resolve(n.expression));
+      if(a)return {array:a,index:expr(n.argumentExpression)};
+    }
+    return null;
+  }
   function expr(n){
     if(ts.isParenthesizedExpression(n))return expr(n.expression);
     if(ts.isNumericLiteral(n))return num(Number(n.text.replaceAll('_','')));
     if(n.kind===ts.SyntaxKind.TrueKeyword||n.kind===ts.SyntaxKind.FalseKeyword)return {op:'bool',value:n.kind===ts.SyntaxKind.TrueKeyword};
     if(n.kind===ts.SyntaxKind.NullKeyword)return {op:'null'};
-    if(ts.isIdentifier(n)){const sym=resolve(n);if(recordBindings.has(sym))fail(n,'value ABI record may only be read through scalar fields');const c=constants.get(sym);return c?structuredClone(c):{op:'var',id:id(n)};}
+    if(ts.isIdentifier(n)){const sym=resolve(n);if(recordBindings.has(sym)||recordViews.has(sym)||recordArrays.has(sym))fail(n,'value ABI record may only be read through scalar fields');const c=constants.get(sym);return c?structuredClone(c):{op:'var',id:id(n)};}
     if(ts.isNewExpression(n)&&ts.isIdentifier(n.expression)&&n.expression.text==='Float64Array'&&builtin(n.expression)&&!n.typeArguments&&n.arguments?.length===1){
       const arg=n.arguments[0];
       if(fixedIndex(arg))return {op:'typed_array',items:[],length:Number(arg.text)};
@@ -137,6 +147,17 @@ export function extractHIR(file,{entries}={}) {
       })};
     }
     if(ts.isPropertyAccessExpression(n)&&!n.questionDotToken){
+      const array=ts.isIdentifier(n.expression)?recordArrays.get(resolve(n.expression)):null;
+      if(array){
+        if(n.name.text!=='length')fail(n,'record array supports only length and indexed scalar fields');
+        return {op:'binary',operator:'/',left:{op:'get',object:{op:'var',id:array.id},field:'length'},right:num(array.fields.length)};
+      }
+      const view=recordView(n.expression);
+      if(view){
+        const field=view.array.fields.findIndex(f=>f.name===n.name.text);
+        if(field<0)fail(n,'unknown packed record field');
+        return {op:'record_load',buffer:{op:'var',id:view.array.id},index:view.index,stride:view.array.fields.length,field};
+      }
       const record=ts.isIdentifier(n.expression)?recordBindings.get(resolve(n.expression)):null;
       if(record){
         const field=record.get(n.name.text);if(!field)fail(n,'unknown scalar value ABI field');
@@ -176,6 +197,13 @@ export function extractHIR(file,{entries}={}) {
     if(!(n.flags&(ts.NodeFlags.Let|ts.NodeFlags.Const)))fail(n,'var is unsupported');
     return n.declarations.map(d=>{
       if(!ts.isIdentifier(d.name)||!d.initializer)fail(d,'initialized local identifier required');
+      const view=recordView(d.initializer);
+      if(view){
+        if(!(n.flags&ts.NodeFlags.Const))fail(d,'record view binding must be const');
+        const index=next++;
+        recordViews.set(resolve(d.name),{array:view.array,index:{op:'var',id:index}});
+        return node(d,{op:'let',id:index,mutable:false,value:view.index});
+      }
       return node(d,{op:'let',id:id(d.name),mutable:!!(n.flags&ts.NodeFlags.Let),value:expr(d.initializer)});
     });
   }
@@ -243,7 +271,7 @@ export function extractHIR(file,{entries}={}) {
   const functions=[],inline_functions=[];
   const body=n=>ts.isBlock(n.body)?stmts(n.body):[node(n.body,{op:'return',value:expr(n.body)})];
   for(const {n,source,functionName,exported,valueABI} of activeRows){
-    sf=source;recordBindings=new Map();
+    sf=source;recordBindings=new Map();recordArrays=new Map();recordViews=new Map();
     const ret=returnKind(n);
     if(!exported&&(!ret||n.parameters.some(p=>!primitive(p.type)))){
       const params=n.parameters.map(p=>{if(!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken)fail(p,'unsupported inline parameter');return id(p.name);});
@@ -256,15 +284,23 @@ export function extractHIR(file,{entries}={}) {
         const k=kind(p.type);logical.push({kind:k});return [{id:id(p.name),kind:k}];
       }
       if(!valueABI||!p.type)fail(p,'object boundary requires explicit @axsValue scalar-record ABI');
-      const t=checker.getTypeAtLocation(p.name);
+      let t=checker.getTypeAtLocation(p.name);
+      const isArray=checker.isArrayType(t);
+      if(isArray){t=checker.getTypeArguments(t)[0];if(!t)fail(p,'unknown record array element type');}
       const props=checker.getPropertiesOfType(t);
       if(!(t.flags&ts.TypeFlags.Object)||checker.getSignaturesOfType(t,ts.SignatureKind.Call).length||checker.getIndexInfosOfType(t).length||!props.length||props.length>32)fail(p,'value ABI requires a fixed scalar record of 1..32 fields');
       const fields=new Map();
       for(const f of props){
         const key=f.getName(),ft=checker.getTypeOfSymbolAtLocation(f,p);
         const k=ft.flags===ts.TypeFlags.Number?'num':(ft.flags&ts.TypeFlags.BooleanLike)||ft.isUnion()&&ft.types.every(x=>x.flags&ts.TypeFlags.BooleanLike)?'bool':null;
-        if(!k||f.flags&ts.SymbolFlags.Optional||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(key)||key==='__proto__')fail(p,'value ABI fields must be required number or boolean data');
+        if(!k||isArray&&k!=='num'||f.flags&ts.SymbolFlags.Optional||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(key)||key==='__proto__')fail(p,'value ABI fields must be required number or boolean data');
         fields.set(key,{id:next++,kind:k});
+      }
+      if(isArray){
+        const layout=[...fields].map(([name,v])=>({name,kind:v.kind}));
+        const array={id:id(p.name),fields:layout};
+        recordArrays.set(resolve(p.name),array);logical.push({kind:'record_array',fields:layout});
+        return [{id:array.id,kind:'buffer'}];
       }
       recordBindings.set(resolve(p.name),fields);
       logical.push({kind:'record',fields:[...fields].map(([name,v])=>({name,kind:v.kind}))});
