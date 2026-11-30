@@ -385,3 +385,49 @@ theorem layout_read_equivalent {F A : Type}
     (h : Handle) (f : F) : aos h f = soa h f :=
   (ha h f).trans (hs h f).symm
 end DynamicRegion
+
+
+namespace BoundedAge
+/- A zero-based physical slot is a function of the newest row and its
+   logical age. The checked compiler must separately establish the age
+   invariant over all roots. These lemmas do not establish that invariant. -/
+def slot (cap newest age : Nat) : Nat :=
+  if age ≤ newest then newest - age else cap + newest - age
+
+def advance (cap newest : Nat) : Nat :=
+  if newest + 1 = cap then 0 else newest + 1
+
+theorem slot_bound (cap newest age : Nat)
+    (hn : newest < cap) (ha : age < cap) :
+    slot cap newest age < cap := by
+  unfold slot
+  split <;> omega
+
+theorem slot_injective (cap newest a b : Nat)
+    (hn : newest < cap) (ha : a < cap) (hb : b < cap)
+    (eq : slot cap newest a = slot cap newest b) : a = b := by
+  unfold slot at eq
+  split at eq <;> split at eq <;> omega
+
+theorem advance_bound (cap newest : Nat) (hn : newest < cap) :
+    advance cap newest < cap := by
+  unfold advance
+  split <;> omega
+
+theorem surviving_row (cap newest age : Nat)
+    (hn : newest < cap) (ha : age + 1 < cap) :
+    slot cap (advance cap newest) (age + 1) = slot cap newest age := by
+  unfold advance slot
+  split <;> split <;> split <;> omega
+
+theorem overwrite_excludes_survivor (cap newest age : Nat)
+    (hn : newest < cap) (ha : age + 1 < cap) :
+    slot cap newest age ≠ advance cap newest := by
+  have h := surviving_row cap newest age hn ha
+  intro he
+  have hzero : slot cap (advance cap newest) 0 = advance cap newest := by simp [slot]
+  have eq : slot cap (advance cap newest) (age + 1) = slot cap (advance cap newest) 0 :=
+    h.trans (he.trans hzero.symm)
+  have bad := slot_injective cap (advance cap newest) (age + 1) 0 (advance_bound cap newest hn) ha (by omega) eq
+  omega
+end BoundedAge
