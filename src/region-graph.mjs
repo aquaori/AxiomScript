@@ -171,22 +171,28 @@ function audit(f,a){
  const env=new Map();for(const p of f.params)decl(p.id,p.kind,env);block(f.body,env,new Set(),0);
  if(defs.size!==a.bindings.size)fail('audit: incomplete binding certificate');
 }
-function planFor(a,mode){
+function planFor(a,mode,prune){
  if(!['auto','aos','soa'].includes(mode))fail('invalid layout');
  return a.schema.map(s=>{
-  const total=s.fields.reduce((n,f)=>n+f.reads,0),active=s.fields.filter(f=>f.reads>0).length;
-  // Read concentration is a static heuristic, not a measured cost model.
-  // Wide objects with a narrow working set use column storage; otherwise
-  // keep fields together for pointer chasing. Forced modes enable ablations.
-  const layout=mode==='auto'?(s.fields.length>=4&&active*2<=s.fields.length&&total>0?'soa':'aos'):mode;
-  return {id:s.id,layout,fields:s.fields.map(f=>({...f})),activeFields:active};
+  const fields=s.fields.map(f=>({...f,stored:!prune||f.reads>0}));
+  const active=fields.filter(f=>f.reads>0).length,stored=fields.filter(f=>f.stored).length;
+  const followsReference=fields.some(f=>f.reads>0&&isRef(f.kind));
+  // A read of a reference is a dependency for a later dereference. Favor
+  // colocating hot fields along that chain. Eliminate write-only fields
+  // first; do not pay for physical columns no observation can distinguish.
+  const layout=mode==='auto'?(stored>=4&&active*2<=stored&&!followsReference&&active>0?'soa':'aos'):mode;
+  return {id:s.id,layout,fields,activeFields:active,storedFields:stored,referenceRead:followsReference};
  });
 }
 function verifyPlan(a,p){
  if(!Array.isArray(p)||p.length!==a.schema.length)fail('layout schema count mismatch');
  for(let i=0;i<p.length;i++){
   const s=a.schema[i],q=p[i];if(q.id!==i||!['aos','soa'].includes(q.layout)||!Array.isArray(q.fields)||q.fields.length!==s.fields.length)fail('invalid layout');
-  for(let j=0;j<s.fields.length;j++)if(q.fields[j].name!==s.fields[j].name||q.fields[j].kind!==s.fields[j].kind)fail('layout field mapping mismatch');
+  for(let j=0;j<s.fields.length;j++){
+   const logical=s.fields[j],physical=q.fields[j];
+   if(physical.name!==logical.name||physical.kind!==logical.kind||typeof physical.stored!=='boolean')fail('layout field mapping mismatch');
+   if(!physical.stored&&logical.reads>0)fail('layout erases an observable field');
+  }
  }
 }
 // Separate checked emitter: all handles are one-based, zero is null,
@@ -210,8 +216,8 @@ function emitFunction(f,a,p,instrument){
       for(const f of e.fields)v.set(f.name,expr(f.value));
       line('if(!grow'+i+'(&r'+i+')){*status=2;goto done;}');
       const h=temp(k,'++r'+i+'.len');
-      if(instrument){line('stats->objects++;');line('axs_graph_peak(stats,'+p.map(s=>'r'+s.id+'.len').join('+')+','+p.map(s=>'r'+s.id+'.cap*'+(s.layout==='aos'?'sizeof(Row'+s.id+')':s.fields.map(f=>'sizeof('+ct(f.kind)+')').join('+')).replace(/^/,'(')+')').join('+')+');');}
-      for(let j=0;j<s.fields.length;j++)line(cell(i,j,h)+' = '+v.get(s.fields[j].name)+';');
+      if(instrument){line('stats->objects++;');line('axs_graph_peak(stats,'+p.map(s=>'r'+s.id+'.len').join('+')+','+p.map(s=>'r'+s.id+'.cap*'+(s.layout==='aos'?'sizeof(Row'+s.id+')':(s.fields.filter(f=>f.stored).map(f=>'sizeof('+ct(f.kind)+')').join('+')||'0')).replace(/^/,'(')+')').join('+')+');');}
+      for(let j=0;j<s.fields.length;j++)if(s.fields[j].stored)line(cell(i,j,h)+' = '+v.get(s.fields[j].name)+';');
       return h;
     }
     case 'get':{const v=expr(e.object),[i,j]=field(e.object,e.field);guard(i,v);return temp(k,cell(i,j,v));}
@@ -235,7 +241,7 @@ function emitFunction(f,a,p,instrument){
    case 'assign':{const v=expr(x.value);line('v'+x.id+' = '+v+';');break;}
    case 'set':case 'update_field':{const v=expr(x.object),[i,j]=field(x.object,x.field);guard(i,v);
      const old=x.op==='update_field'?temp('num',cell(i,j,v)):null;
-     const rhs=expr(x.value);line(cell(i,j,v)+' = '+(old!==null?old+' '+x.operator+' '+rhs:rhs)+';');break;}
+     const rhs=expr(x.value);if(p[i].fields[j].stored)line(cell(i,j,v)+' = '+(old!==null?old+' '+x.operator+' '+rhs:rhs)+';');break;}
    case 'if':{const c=expr(x.cond);line('if('+c+'){');block(x.yes,mark);line('}else{');block(x.no,mark);line('}');break;}
    case 'block':line('{');block(x.body,mark);line('}');break;
    case 'while':{line('for(;;){');const c=expr(x.cond);line('if(!'+c+')break;');const m=a.marks.has(x)?seq++:null;
@@ -253,29 +259,29 @@ function emitFunction(f,a,p,instrument){
  line('*status=0; '+ret+' result=0;');if(instrument)line('*stats=(AXSGraphStats){0};');
  for(const s of p)line('Region'+s.id+' r'+s.id+'={0};');
  block(f.body);line('*status=4;');line('done:');
- for(const s of p){if(s.layout==='aos')line('free(r'+s.id+'.rows);');else for(let j=0;j<s.fields.length;j++)line('free(r'+s.id+'.f'+j+');');}
+ for(const s of p){if(s.layout==='aos')line('free(r'+s.id+'.rows);');else for(let j=0;j<s.fields.length;j++)if(s.fields[j].stored)line('free(r'+s.id+'.f'+j+');');}
  line('return result; }');
  line(ret+' axs_graph_'+name+'('+ (params.join(', ')||'void') +'){int status=0; '+(instrument?'AXSGraphStats stats; ':'')+ret+' v=axs_graph_checked_'+name+'(&status'+(instrument?', &stats':'')+(params.length?', '+f.params.map(x=>'v'+x.id).join(', '):'')+');if(status)abort();return v;}');
  return lines.join('\n');
 }
 function declarations(p){
  const l=[];
- for(const s of p){const i=s.id;
-  if(s.layout==='aos')l.push('typedef struct {'+s.fields.map((f,j)=>ct(f.kind)+' f'+j+';').join('')+'} Row'+i+';');
-  l.push('typedef struct {size_t len,cap;'+(s.layout==='aos'?'Row'+i+' *rows;':s.fields.map((f,j)=>ct(f.kind)+' *f'+j+';').join(''))+'} Region'+i+';');
+ for(const s of p){const i=s.id,stored=s.fields.map((f,j)=>({...f,j})).filter(f=>f.stored);
+  if(s.layout==='aos')l.push('typedef struct {'+(stored.map(f=>ct(f.kind)+' f'+f.j+';').join('')||'unsigned char unused;')+'} Row'+i+';');
+  l.push('typedef struct {size_t len,cap;'+(s.layout==='aos'?'Row'+i+' *rows;':stored.map(f=>ct(f.kind)+' *f'+f.j+';').join(''))+'} Region'+i+';');
   l.push('static int grow'+i+'(Region'+i+' *r){if(r->len<r->cap)return 1;if(r->cap>SIZE_MAX/2)return 0;size_t n=r->cap?r->cap*2:32;');
-  const cols=s.layout==='aos'?[['rows','Row'+i]]:s.fields.map((f,j)=>['f'+j,ct(f.kind)]);
+  const cols=s.layout==='aos'?[['rows','Row'+i]]:stored.map(f=>['f'+f.j,ct(f.kind)]);
   for(const [name,t] of cols)l.push('if(n>SIZE_MAX/sizeof('+t+'))return 0;'+t+' *p_'+name+'=realloc(r->'+name+',n*sizeof('+t+'));if(!p_'+name+')return 0;r->'+name+'=p_'+name+';');
   l.push('r->cap=n;return 1;}');
  }
  return l.join('\n');
 }
-export function compileGraphHIR(hir,{layout='auto',plan,instrument=false}={}){
+export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=true}={}){
  if(hir.version!==1||hir.inline_functions?.length||!Array.isArray(hir.functions)||!hir.functions.length)fail('unsupported HIR module or reference-valued call');
  if(hir.value_abi?.length)fail('value ABI is not supported by graph backend');
  const functions=[],chunks=[];
  for(const f of hir.functions){
-  const a=infer(f);audit(f,a);const p=plan?plan.find(x=>x.name===f.name)?.schemas:planFor(a,layout);
+  const a=infer(f);audit(f,a);const p=plan?plan.find(x=>x.name===f.name)?.schemas:planFor(a,layout,prune);
   verifyPlan(a,p);
   functions.push({name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size});
   // Different functions may use different schemas; scope generated helpers
