@@ -58,7 +58,7 @@ function expandReferenceHelpers(hir,inlineScalar,hotCalls=null,referenceLoops=fa
    return {op:'inline',callee:h.name,params:h.params.map(id=>locals.get(id)),args,body:expanded,result,paramKinds:h.paramKinds,retKind:h.retKind};
   }
   const y=Object.fromEntries(Object.entries(x).map(([k,v])=>[k,clone(v,map,stack)]));
-  if(map&&['let','declare','assign','var','map_init','map_set','map_delete','map_get','map_size','map_has','map_remove','map_clear','vec_init','vec_push','vec_size','vec_get','vec_pop','vec_reduce'].includes(x.op)){
+  if(map&&['let','declare','assign','var','map_init','map_set','map_delete','map_get','map_size','map_has','map_remove','map_clear','vec_init','vec_push','vec_sort','vec_size','vec_get','vec_pop','vec_reduce'].includes(x.op)){
    if(!map.has(x.id))fail('reference helper uses external local');
    y.id=map.get(x.id);
   }
@@ -174,6 +174,7 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks){
      switch(x.op){
       case 'let':declare(x.id,sub(x.value),!!x.mutable,env);break;
       case 'vec_init':if(!Array.isArray(x.items))fail('invalid vector initializer');for(const v of x.items)bind(sub(v),'num');declare(x.id,bind(tv(),'vector'),false,env);break;
+      case 'vec_sort':if(!env.has(x.id)||root(vars.get(x.id).t).k!=='vector'||typeof x.descending!=='boolean')fail('invalid vector sort');break;
       case 'vec_push':if(!env.has(x.id)||root(vars.get(x.id).t).k!=='vector')fail('vector not in scope');bind(sub(x.value),'num');break;
       case 'map_init':declare(x.id,bind(tv(),'map'),false,env);break;
       case 'map_set':case 'map_delete':case 'map_clear':if(!env.has(x.id)||root(vars.get(x.id).t).k!=='map')fail('map not in scope');if(x.op!=='map_clear')bind(sub(x.key),'num');if(x.op==='map_set')bind(sub(x.value),'num');break;
@@ -290,6 +291,7 @@ function audit(f,a,signatures){
    switch(x.op){
     case 'let':decl(x.id,sub(x.value),env);break;
     case 'vec_init':for(const v of x.items)same(sub(v),'num');decl(x.id,'vector',env);break;
+    case 'vec_sort':same(env.get(x.id),'vector');if(typeof x.descending!=='boolean')fail('audit: invalid sort direction');break;
     case 'vec_push':same(env.get(x.id),'vector');same(sub(x.value),'num');break;
     case 'map_init':decl(x.id,'map',env);break;
     case 'map_set':case 'map_delete':case 'map_clear':same(env.get(x.id),'map');if(x.op!=='map_clear')same(sub(x.key),'num');if(x.op==='map_set')same(sub(x.value),'num');break;
@@ -717,6 +719,7 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
   const scope=new Set(outerScope);
   for(const x of xs)switch(x.op){
    case 'vec_init':{line('vec'+x.id+'.len=0;');for(const item of x.items){const v=expr(item);line('if(!axs_vec_push(&vec'+x.id+','+nv(item,v)+')){*status=2;goto done;}');}scope.add(x.id);break;}
+   case 'vec_sort':line('if(!axs_vec_sort(&vec'+x.id+','+(x.descending?1:0)+',status))goto done;');break;
    case 'vec_push':{const v=expr(x.value);line('if(!axs_vec_push(&vec'+x.id+','+nv(x.value,v)+')){*status=2;goto done;}');break;}
    case 'map_init':case 'map_clear':line('axs_map_reset(&map'+x.id+');');if(x.op==='map_init')scope.add(x.id);break;
    case 'map_set':{const key=expr(x.key),v=expr(x.value);line('if(!axs_map_set(&map'+x.id+','+nv(x.key,key)+','+nv(x.value,v)+')){*status=2;goto done;}');break;}

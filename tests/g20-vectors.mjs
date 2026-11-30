@@ -23,6 +23,23 @@ try{
  for(const s of ['export function run(n:number):number{const a:number[]=[];a.push(n);const b=a;return b.length;}','export function run(n:number):number{const a:number[]=[];a.push(n);return a.reduce((x,y)=>x+y+n,0);}','export function run(n:number):number{const a:number[]=[];a.push(n);a[n]=2;return a.length;}']){
   fs.writeFileSync(file,s);assert.throws(()=>compileRegionGraph(file,{entries:['run'],nativeVectors:true}));checks++;
  }
+ // Numeric sort: ascending, descending, stable signed-zero ties, large
+ // vectors (merge path), NaN rejection and unsupported comparator rejection.
+ const sorts=[
+ 'export function run(n:number):number{const a=[n,3,-2,0];a.sort((a,b)=>a-b);return a[0]*3+a[3];}',
+ 'export function run(n:number):number{const a=[n,3,-2,0];a.sort((a,b)=>b-a);return a[0]*3+a[3];}',
+ 'export function run(n:number):number{const a=[n,0,-0,1,-1];a.sort((a,b)=>a-b);return 1/a[2];}',
+ 'export function run(n:number):number{const a:number[]=[];for(let i=0;i<n;i++)a.push((i*7)%19-9);a.sort((a,b)=>a-b);let s=0;let j=0;for(const x of a){s+=x*j;j++;}return s;}'
+ ];
+ for(const [i,s] of sorts.entries()){
+  fs.writeFileSync(file,s);const ref=(await import('data:text/javascript;base64,'+Buffer.from(ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText).toString('base64'))).run;
+  const r=compileRegionGraph(file,{entries:['run'],nativeVectors:true,semanticAudit:true}),bin=linkRegionGraph(r,path.join(dir,'sort'+i),{entry:'run'}),san=bin+'-san';run(process.env.CLANG||'clang',['-O1','-fsanitize=address,undefined',bin+'.c','-lm','-o',san]);
+  for(const n of [0,1,7,65,1024,-3,0.5,-0])for(const exe of [bin,san]){assert(Object.is(decode(run(exe,[n])),ref(n)),i+' sort '+arg(n));checks++;}
+  if(i<3){const bad=spawnSync(bin,['NaN'],{encoding:'utf8'});assert.notEqual(bad.status,0);assert.match(bad.stderr,/error 4/);checks++;}
+ }
+ for(const body of ['a.sort((a,b)=>a+b);return 0;','const b=a.sort((a,b)=>a-b);return b[0];','a.sort((a,b)=>a-b);a[0]=1;return a[0];','a.sort((a,b)=>a-b);a.pop();return a[0];']){
+  fs.writeFileSync(file,'export function run(n:number):number{const a=[n,3];'+body+'}');assert.throws(()=>compileRegionGraph(file,{entries:['run'],nativeVectors:true}));checks++;
+ }
  // Direct forged HIR: reducer edges are real calls, including cycles.
  const bits={op:'num',bits:'0000000000000000'};
  const forged={version:1,functions:[{name:'f',exported:true,params:[{id:0,kind:'num'},{id:1,kind:'num'}],ret:'num',body:[{op:'vec_init',id:2,items:[bits]},{op:'return',value:{op:'vec_reduce',id:2,function:'f',initial:bits}}]}]};
@@ -34,5 +51,5 @@ try{
  const report=JSON.parse(run(process.execPath,[cli,'semantic',file,'--backend','graph','--native-vectors','on']));
  assert(report.functions.some(f=>f.direct.reads.includes('vector')));checks++;
  const no=spawnSync(process.execPath,[cli,'semantic',file,'--native-vectors','on'],{encoding:'utf8'});assert.notEqual(no.status,0);checks++;
- console.log('G20_VECTOR '+JSON.stringify({checks,negative:4,asanUbsan:true,scope:'dense nonescaping numeric vectors with live-length iteration, ordered variadic push, pure scalar reducer and function-scope release'}));
+ console.log('G20_VECTOR '+JSON.stringify({checks,negative:11,sortCases:4,asanUbsan:true,scope:'dense nonescaping numeric vectors with live-length iteration, ordered variadic push, pure scalar reducer and function-scope release'}));
 }finally{fs.rmSync(dir,{recursive:true,force:true});}

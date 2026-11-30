@@ -26,7 +26,7 @@ const stmtSpec={
  let:['id','mutable','value'],declare:['id'],assign:['id','value'],set:['object','field','value'],
  set_index:['object','index','value'],set_dynamic_index:['object','index','value'],update_field:['object','field','operator','value'],
  if:['cond','yes','no'],while:['cond','body'],block:['body'],return:['value'],eval:['value'],break:[],continue:[],
- vec_init:['id','items'],vec_push:['id','value'],map_init:['id'],map_set:['id','key','value'],map_delete:['id','key'],map_clear:['id'],delete_optional:['object','field']
+ vec_init:['id','items'],vec_push:['id','value'],vec_sort:['id','descending'],map_init:['id'],map_set:['id','key','value'],map_delete:['id','key'],map_clear:['id'],delete_optional:['object','field']
 };
 const unary=new Set(['-','!','~','to_u8','to_u16','to_u32','to_i8','to_i16','to_i32','to_f32']),binary=new Set(['+','-','*','/','%','<','<=','>','>=','===','!==','&&','||','&','|','^','<<','>>','>>>','**','min','max','==','!=']);
 const flags=['mayAllocate','mayFail','mayLoop','mayReturnReference','mayMutateReference'];
@@ -113,6 +113,7 @@ export function analyzeSemanticHIR(hir){
      case 'declare':declare(env,x.id,'value',loc);mutable.set(x.id,true);t.kill=x.id;break;
      case 'assign':lookup(env,x.id,'value',loc);if(!mutable.get(x.id))fail(loc,'assignment to immutable binding '+x.id);sub(x.value,'value');t.gen=x.id;break;
      case 'vec_init':array(x.items,loc).forEach((v,i)=>sub(v,'items.'+i));declare(env,x.id,'vector',loc);t.gen=x.id;e.mayAllocate=e.mayFail=true;break;
+     case 'vec_sort':lookup(env,x.id,'vector',loc);if(typeof x.descending!=='boolean')fail(loc,'invalid vector sort direction');e.localReads.add(x.id);e.reads.add('vector');e.writes.add('vector');e.mayAllocate=e.mayFail=e.mayLoop=e.mayMutateReference=true;break;
      case 'vec_push':lookup(env,x.id,'vector',loc);e.localReads.add(x.id);sub(x.value,'value');e.writes.add('vector');e.mayAllocate=e.mayFail=e.mayMutateReference=true;break;
      case 'map_init':declare(env,x.id,'map',loc);t.gen=x.id;e.mayAllocate=e.mayFail=true;break;
      case 'map_set':case 'map_delete':case 'map_clear':lookup(env,x.id,'map',loc);e.localReads.add(x.id);if(x.op!=='map_clear')sub(x.key,'key');if(x.op==='map_set'){sub(x.value,'value');e.mayAllocate=e.mayFail=true;}e.writes.add('collection');e.mayMutateReference=true;break;

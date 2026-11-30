@@ -77,6 +77,7 @@ export function summarizeHeapEffects(hir,report){
     case 'let':case 'assign':env.set(s.id,sub(s.value,'value'));break;
     case 'declare':env.set(s.id,new Set([unknown]));break;
     case 'vec_init':{const site='a:'+f.name+':'+at;out.allocations.add(site);env.set(s.id,new Set([site]));for(const [i,v] of s.items.entries())store(new Set([site]),'vector',sub(v,'items.'+i));break;}
+    case 'vec_sort':{const t=env.get(s.id)??new Set([unknown]);emit(out.reads,t,'vector');emit(out.writes,t,'vector');break;}
     case 'vec_push':{const t=env.get(s.id)??new Set([unknown]);store(t,'vector',sub(s.value,'value'));emit(out.writes,t,'vector');break;}
     case 'map_init':{const site='a:'+f.name+':'+at;out.allocations.add(site);env.set(s.id,new Set([site]));break;}
     case 'map_set':case 'map_delete':case 'map_clear':{const t=env.get(s.id)??new Set([unknown]);if(s.key)sub(s.key,'key');if(s.value)store(t,'collection',sub(s.value,'value'));emit(out.writes,t,'collection');break;}

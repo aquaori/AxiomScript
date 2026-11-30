@@ -535,12 +535,12 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       if(n!==owner&&ts.isFunctionLike(n))return;
       if(ts.isVariableDeclaration(n)&&ts.isIdentifier(n.name)&&n.initializer&&ts.isArrayLiteralExpression(n.initializer)&&(n.parent.flags&ts.NodeFlags.Const)){
         const t=checker.getTypeAtLocation(n.name);const element=checker.isArrayType(t)?checker.getTypeArguments(t)[0]:null;
-        if(element&&(element.flags&ts.TypeFlags.Number)&&!n.initializer.elements.some(e=>ts.isOmittedExpression(e)||ts.isSpreadElement(e)))out.set(resolve(n.name),{decl:n,id:id(n.name),used:false});
+        if(element&&(element.flags&ts.TypeFlags.Number)&&!n.initializer.elements.some(e=>ts.isOmittedExpression(e)||ts.isSpreadElement(e)))out.set(resolve(n.name),{decl:n,id:id(n.name),used:false,fixedLen:n.initializer.elements.length});
       }ts.forEachChild(n,scan);
     }scan(owner.body);
     // Opt into dynamic storage only when a supported dynamic method is used.
     function mark(n){if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)){
-      const v=out.get(resolve(n.expression.expression));if(v&&['push','pop','reduce'].includes(n.expression.name.text))v.used=true;
+      const v=out.get(resolve(n.expression.expression));if(v&&['push','pop','reduce','sort'].includes(n.expression.name.text)){v.used=true;if(['push','pop'].includes(n.expression.name.text))v.fixedLen=null;}
     }if(ts.isForOfStatement(n)&&ts.isIdentifier(n.expression)){const v=out.get(resolve(n.expression));if(v)v.used=true;}ts.forEachChild(n,mark);}mark(owner.body);
     for(const [k,v] of out)if(!v.used)out.delete(k);
     function uses(n){
@@ -549,17 +549,20 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
           const p=n.parent;
           if(ts.isForOfStatement(p)&&p.expression===n&&!p.awaitModifier){/* local dense iterator */}
           else if(ts.isElementAccessExpression(p)&&p.expression===n&&!p.questionDotToken){
-            const q=p.parent;if(!ts.isBinaryExpression(q)||q.left!==p||q.operatorToken.kind!==ts.SyntaxKind.QuestionQuestionToken)fail(p,'vector indexed read needs explicit nullish fallback');
+            const q=p.parent;
+            if(ts.isBinaryExpression(q)&&q.left===p&&q.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&q.operatorToken.kind<=ts.SyntaxKind.LastAssignment||ts.isDeleteExpression(q)||(ts.isPrefixUnaryExpression(q)||ts.isPostfixUnaryExpression(q))&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(q.operator))fail(p,'vector indexed writes unsupported');
+            if(!(a.fixedLen!==null&&fixedIndex(p.argumentExpression)&&Number(p.argumentExpression.text)<a.fixedLen)&&(!ts.isBinaryExpression(q)||q.left!==p||q.operatorToken.kind!==ts.SyntaxKind.QuestionQuestionToken))fail(p,'vector indexed read needs explicit nullish fallback or proven fixed index');
           }else if(ts.isPropertyAccessExpression(p)&&p.expression===n&&!p.questionDotToken){
             const q=p.parent,method=p.name.text;
             if(method==='length'){
               if(ts.isBinaryExpression(q)&&q.left===p&&q.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&q.operatorToken.kind<=ts.SyntaxKind.LastAssignment)fail(p,'vector length write unsupported');
               if((ts.isPostfixUnaryExpression(q)||ts.isPrefixUnaryExpression(q))&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(q.operator))fail(p,'vector length update unsupported');
             }else{
-              if(!ts.isCallExpression(q)||q.expression!==p||q.questionDotToken||q.typeArguments||q.arguments.some(ts.isSpreadElement)||!['push','pop','reduce'].includes(method))fail(p,'unsupported vector method');
+              if(!ts.isCallExpression(q)||q.expression!==p||q.questionDotToken||q.typeArguments||q.arguments.some(ts.isSpreadElement)||!['push','pop','reduce','sort'].includes(method))fail(p,'unsupported vector method');
               if(method==='push'&&!ts.isExpressionStatement(q.parent))fail(q,'vector push currently requires statement call');
               if(method==='pop'&&(q.arguments.length!==0||!ts.isExpressionStatement(q.parent)&&(!ts.isBinaryExpression(q.parent)||q.parent.left!==q||q.parent.operatorToken.kind!==ts.SyntaxKind.QuestionQuestionToken)))fail(q,'vector pop needs explicit nullish fallback or discarded result');
               if(method==='reduce'&&(q.arguments.length!==2||!ts.isArrowFunction(q.arguments[0])))fail(q,'vector reduce requires scalar arrow and explicit initial value');
+              if(method==='sort'&&(!ts.isExpressionStatement(q.parent)||q.arguments.length!==1||!ts.isArrowFunction(q.arguments[0])))fail(q,'vector sort requires discarded result and numeric comparator');
             }
           }else fail(n,'dynamic vector alias, escape or iteration unsupported');
           for(let q=n.parent;q&&q!==owner;q=q.parent)if(ts.isFunctionLike(q))fail(n,'dynamic vector cannot escape into closure');
@@ -568,6 +571,15 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     }uses(owner.body);return out;
   }
   const vectorCall=n=>ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)?vectors.get(resolve(n.expression.expression)):null;
+  function sortDirection(n){
+    if(n.modifiers?.length||n.typeParameters||n.parameters.length!==2||n.parameters.some(p=>!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken||paramKind(p)!=='num'))fail(n,'sort requires two numeric comparator parameters');
+    let b=ts.isBlock(n.body)?n.body.statements.length===1&&ts.isReturnStatement(n.body.statements[0])?n.body.statements[0].expression:null:n.body;
+    while(b&&ts.isParenthesizedExpression(b))b=b.expression;
+    if(!b||!ts.isBinaryExpression(b)||b.operatorToken.kind!==ts.SyntaxKind.MinusToken||!ts.isIdentifier(b.left)||!ts.isIdentifier(b.right))fail(n,'sort only supports a-b or b-a comparator');
+    const a=resolve(n.parameters[0].name),z=resolve(n.parameters[1].name),l=resolve(b.left),r=resolve(b.right);
+    if(l===a&&r===z)return false;if(l===z&&r===a)return true;
+    fail(n,'sort only supports a-b or b-a comparator');
+  }
   function reduceCallback(n){
     if(n.modifiers?.length||n.typeParameters||n.parameters.length!==2||n.parameters.some(p=>!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken||paramKind(p)!=='num'))fail(n,'reduce callback requires two numeric parameters');
     const b=ts.isBlock(n.body)?n.body.statements.length===1&&ts.isReturnStatement(n.body.statements[0])?n.body.statements[0].expression:null:n.body;
@@ -611,7 +623,11 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       fail(n,'Float64Array requires a numeric length or dense literal initializer');
     }
     if(ts.isArrayLiteralExpression(n)){if(n.elements.length>4096||n.elements.some(e=>ts.isOmittedExpression(e)||ts.isSpreadElement(e)))fail(n,'only dense fixed arrays');return {op:'array',items:n.elements.map(expr)};}
-    if(ts.isElementAccessExpression(n)&&!n.questionDotToken)return {op:'get_index',object:expr(n.expression),index:index(n.argumentExpression)};
+    if(ts.isElementAccessExpression(n)&&!n.questionDotToken){
+      const v=ts.isIdentifier(n.expression)?vectors.get(resolve(n.expression)):null;
+      if(v){if(v.fixedLen===null||!fixedIndex(n.argumentExpression)||Number(n.argumentExpression.text)>=v.fixedLen)fail(n,'vector read requires proven fixed index');return {op:'vec_get',id:v.id,index:num(Number(n.argumentExpression.text)),fallback:num(0)};}
+      return {op:'get_index',object:expr(n.expression),index:index(n.argumentExpression)};
+    }
     if(ts.isObjectLiteralExpression(n)){
       const fields=n.properties.map(p=>{
         if(ts.isPropertyAssignment(p))return {name:name(p.name),value:expr(p.initializer)};
@@ -727,6 +743,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         const args=n.arguments.map(a=>({id:next++,value:expr(a)}));
         return node(n,{op:'block',body:[...args.map(a=>node(n,{op:'let',id:a.id,mutable:false,value:a.value})),...args.map(a=>node(n,{op:'vec_push',id:vec.id,value:variable(a.id)}))]});
       }
+      if(n.expression.name.text==='sort')return node(n,{op:'vec_sort',id:vec.id,descending:sortDirection(n.arguments[0])});
       if(n.expression.name.text==='pop')return node(n,{op:'let',id:next++,mutable:false,value:{op:'vec_pop',id:vec.id,fallback:num(0)}});
       if(n.expression.name.text==='reduce')return node(n,{op:'let',id:next++,mutable:false,value:expr(n)});
       fail(n,'unsupported vector statement');
