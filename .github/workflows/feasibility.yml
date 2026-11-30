@@ -31,7 +31,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/axs-comparators" --no-audit --no-fund node@24
           export PATH="$RUNNER_TEMP/axs-comparators/node_modules/.bin:$PATH"
           node --version
-          npm install --prefix "$RUNNER_TEMP/axs-comparators" --no-audit --no-fund scriptc
+          npm install --prefix "$RUNNER_TEMP/axs-comparators" --no-audit --no-fund scriptc@0.4.17
           scriptc --version
           # Remove the Node 24 shim from comparator PATH; use setup-node Node 22 for V8.
           rm "$RUNNER_TEMP/axs-comparators/node_modules/.bin/node"
