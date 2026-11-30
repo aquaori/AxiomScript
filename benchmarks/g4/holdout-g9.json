@@ -1,0 +1,1473 @@
+{
+  "version": 2,
+  "compilerCheckpoint": "8fd18e55962a0f110df8833e93d32957f7f2677f",
+  "selectionSeed": 2788923362,
+  "selectionMethod": "Disjoint metadata-only draw from G4 sampling frames after removing all G4 selected paths; no compiler results or source contents inspected before commit. Generated templates shared with G4, new seed; no claim of independent template distribution.",
+  "frames": [
+    {
+      "repository": "date-fns/date-fns",
+      "ref": "a9739fb3e5384a810e90d7376446f6d84ecc5029",
+      "eligible": 245,
+      "paths": [
+        {
+          "path": "pkgs/core/src/add/index.ts",
+          "blob": "6c43d1c559030da5f745bf61fedd923340d775d1"
+        },
+        {
+          "path": "pkgs/core/src/addBusinessDays/index.ts",
+          "blob": "5199659960a152c310456b8de0e465fb015ece43"
+        },
+        {
+          "path": "pkgs/core/src/addDays/index.ts",
+          "blob": "0b623dbff124a9f59d7cfab1c1117d1ac8e04e84"
+        },
+        {
+          "path": "pkgs/core/src/addHours/index.ts",
+          "blob": "42da67e7510c7dc51181e40d086b542b7a583d85"
+        },
+        {
+          "path": "pkgs/core/src/addISOWeekYears/index.ts",
+          "blob": "db37eb906b6d9230d2cd297d1004e67ccbd18360"
+        },
+        {
+          "path": "pkgs/core/src/addMilliseconds/index.ts",
+          "blob": "b185b42c615fb0f666e93f82e5224f601644a5e5"
+        },
+        {
+          "path": "pkgs/core/src/addMinutes/index.ts",
+          "blob": "60bd0a1299c884d8dcb8b6f5d63601a209444d0b"
+        },
+        {
+          "path": "pkgs/core/src/addMonths/index.ts",
+          "blob": "48ec06c3797018cb348c1d3eda339c5f780ea7d3"
+        },
+        {
+          "path": "pkgs/core/src/addQuarters/index.ts",
+          "blob": "9155359c8a00dffd44aca78ba9cf26824ac0c967"
+        },
+        {
+          "path": "pkgs/core/src/addSeconds/index.ts",
+          "blob": "c3e04348447e96af64a17d43c25098b035b0a4dd"
+        },
+        {
+          "path": "pkgs/core/src/addWeeks/index.ts",
+          "blob": "65b03c7ac61f248718e10ee0006fee1568f046d5"
+        },
+        {
+          "path": "pkgs/core/src/addYears/index.ts",
+          "blob": "ba8f6d987d1372b23dfc3b4dfa468c5827118e72"
+        },
+        {
+          "path": "pkgs/core/src/areIntervalsOverlapping/index.ts",
+          "blob": "6315b9145fea2f1841a15aa63a69de54282cea30"
+        },
+        {
+          "path": "pkgs/core/src/clamp/index.ts",
+          "blob": "52f99a1d5f34915078e1ce55ff6c0ef2da072bd4"
+        },
+        {
+          "path": "pkgs/core/src/closestIndexTo/index.ts",
+          "blob": "6e1b561d6bff32b4bdec4e17348b4d4a84b9271f"
+        },
+        {
+          "path": "pkgs/core/src/closestTo/index.ts",
+          "blob": "1ac328107751b88e5b8d8531966f360b3232f604"
+        },
+        {
+          "path": "pkgs/core/src/compareAsc/index.ts",
+          "blob": "b697730437f967debc3c7da4b723a304395c4465"
+        },
+        {
+          "path": "pkgs/core/src/compareDesc/index.ts",
+          "blob": "ec99665a295318a421123e527ca67d9e22d16f5e"
+        },
+        {
+          "path": "pkgs/core/src/constants/index.ts",
+          "blob": "1d007f3778217fc959845f25e9b5bc513a30de0c"
+        },
+        {
+          "path": "pkgs/core/src/constructFrom/index.ts",
+          "blob": "023ea54d4be261a71f1f37b1b1f0ac790225c650"
+        },
+        {
+          "path": "pkgs/core/src/constructNow/index.ts",
+          "blob": "5d3afaba304868932974df3581263b205a685401"
+        },
+        {
+          "path": "pkgs/core/src/daysToWeeks/index.ts",
+          "blob": "c3eb3c27c24c108a8448588046d5a01f80cb6ad4"
+        },
+        {
+          "path": "pkgs/core/src/differenceInBusinessDays/index.ts",
+          "blob": "1a4366871adbf635e160a2df5230bc42fe9a0fbd"
+        },
+        {
+          "path": "pkgs/core/src/differenceInCalendarDays/index.ts",
+          "blob": "6f7702dc71bbdce61678ab59c5314483989a206c"
+        },
+        {
+          "path": "pkgs/core/src/differenceInCalendarISOWeekYears/index.ts",
+          "blob": "138f59ead4334c77d97f03c8aadbb4563372c9fc"
+        },
+        {
+          "path": "pkgs/core/src/differenceInCalendarISOWeeks/index.ts",
+          "blob": "c1043819d36169b8b15b23b0ab67862116116b0b"
+        },
+        {
+          "path": "pkgs/core/src/differenceInCalendarMonths/index.ts",
+          "blob": "63d4519b471debbef4d3c3fc8bf945263e9d2006"
+        },
+        {
+          "path": "pkgs/core/src/differenceInCalendarQuarters/index.ts",
+          "blob": "eda5ce078fc2b53f48e5ca251853c952e963ea05"
+        },
+        {
+          "path": "pkgs/core/src/differenceInCalendarWeeks/index.ts",
+          "blob": "4c1c53e4afd99c4e16810003081e180d332ea5f0"
+        },
+        {
+          "path": "pkgs/core/src/differenceInCalendarYears/index.ts",
+          "blob": "d99dd18490680b6e4d56352bd80b2a23f2c978f9"
+        },
+        {
+          "path": "pkgs/core/src/differenceInDays/index.ts",
+          "blob": "cd0e88774f62cfd8e3b813dca253f9d6d270e2eb"
+        },
+        {
+          "path": "pkgs/core/src/differenceInHours/index.ts",
+          "blob": "afb46323a5e2df78c4167afa867dfeff4f453f75"
+        },
+        {
+          "path": "pkgs/core/src/differenceInISOWeekYears/index.ts",
+          "blob": "3596703d004dc15f6c9c3824a21f4976cc0e0a7f"
+        },
+        {
+          "path": "pkgs/core/src/differenceInMilliseconds/index.ts",
+          "blob": "53543fcbc17654e6d05e4ed2a4622e46ecb3e0ce"
+        },
+        {
+          "path": "pkgs/core/src/differenceInMinutes/index.ts",
+          "blob": "29025f1e80efe07e560a882adae616efba660016"
+        },
+        {
+          "path": "pkgs/core/src/differenceInMonths/index.ts",
+          "blob": "0eb9d1aec1a201e709a485287483dea129c2d6c2"
+        },
+        {
+          "path": "pkgs/core/src/differenceInQuarters/index.ts",
+          "blob": "d6fe393059f5f6a5f5a7603f7b27fa3ff3f8dd63"
+        },
+        {
+          "path": "pkgs/core/src/differenceInSeconds/index.ts",
+          "blob": "1f05430cfea3995078184aaa2b492b3cafaaad95"
+        },
+        {
+          "path": "pkgs/core/src/differenceInWeeks/index.ts",
+          "blob": "cc3cc49ce6018a018422b21bbe72d62bca7b8e54"
+        },
+        {
+          "path": "pkgs/core/src/differenceInYears/index.ts",
+          "blob": "1ce524872a7501c0327253338676cb429007a51e"
+        },
+        {
+          "path": "pkgs/core/src/eachDayOfInterval/index.ts",
+          "blob": "1ebe9f14eb8e5ce77b78c2a4b79449c7d4b66fd2"
+        },
+        {
+          "path": "pkgs/core/src/eachHourOfInterval/index.ts",
+          "blob": "2556cc04d7cbdb58def37280be615abfc58e8515"
+        },
+        {
+          "path": "pkgs/core/src/eachMinuteOfInterval/index.ts",
+          "blob": "7444ba5be0ac156b599d4d004acd2ad1fe06e36a"
+        },
+        {
+          "path": "pkgs/core/src/eachMonthOfInterval/index.ts",
+          "blob": "a2ca1a1d9a2f96998d44dd97482854d2e2707512"
+        },
+        {
+          "path": "pkgs/core/src/eachQuarterOfInterval/index.ts",
+          "blob": "7a243ba27978ee909ea0532f879880bb77fd5752"
+        },
+        {
+          "path": "pkgs/core/src/eachWeekOfInterval/index.ts",
+          "blob": "6de09a0ecd928bd412f473de3dc93df7da883589"
+        },
+        {
+          "path": "pkgs/core/src/eachWeekendOfInterval/index.ts",
+          "blob": "19dcd36abb2f4f08b440248a32c5cb57ca295174"
+        },
+        {
+          "path": "pkgs/core/src/eachWeekendOfMonth/index.ts",
+          "blob": "2f41876e23649de483fc11839b6f1b58c703749d"
+        },
+        {
+          "path": "pkgs/core/src/eachWeekendOfYear/index.ts",
+          "blob": "3ac52ec57884b6535a588f421f3131e3bf7464d4"
+        },
+        {
+          "path": "pkgs/core/src/eachYearOfInterval/index.ts",
+          "blob": "3e6b7d3574b19366e72549fc60ef0e48915ef133"
+        },
+        {
+          "path": "pkgs/core/src/endOfDay/index.ts",
+          "blob": "f2d5d1a3b64acb253c0b5cdde0a550eab392689e"
+        },
+        {
+          "path": "pkgs/core/src/endOfDecade/index.ts",
+          "blob": "91fb224063d56bbc72d3ab7adbaab12663fa9ee7"
+        },
+        {
+          "path": "pkgs/core/src/endOfHour/index.ts",
+          "blob": "2d55c7e4e039e5afe86ca5c68b34f774be0c7187"
+        },
+        {
+          "path": "pkgs/core/src/endOfISOWeek/index.ts",
+          "blob": "4a5acdb01bcb231cd52dde4bfdd6b92f77fcc7bd"
+        },
+        {
+          "path": "pkgs/core/src/endOfISOWeekYear/index.ts",
+          "blob": "28e712f7d4410cab61dde8817d11fc50fe2c0a06"
+        },
+        {
+          "path": "pkgs/core/src/endOfMinute/index.ts",
+          "blob": "bb94e49c9164498b6d1b0227bab163a55a2d7232"
+        },
+        {
+          "path": "pkgs/core/src/endOfMonth/index.ts",
+          "blob": "34d8dc2b1e28b6afcd3f36b666aff1acd5a9d2c9"
+        },
+        {
+          "path": "pkgs/core/src/endOfQuarter/index.ts",
+          "blob": "5e0a731e42c064d8b0b7629af6afd0ce3a44d04d"
+        },
+        {
+          "path": "pkgs/core/src/endOfSecond/index.ts",
+          "blob": "d0acb20353223188cbb99d108f674c596aae51e0"
+        },
+        {
+          "path": "pkgs/core/src/endOfToday/index.ts",
+          "blob": "8dc8729f6056cd81b77c8816d287802e9bcc3ece"
+        },
+        {
+          "path": "pkgs/core/src/endOfTomorrow/index.ts",
+          "blob": "4964788007ccaad92a7090115d4640073c6981cd"
+        },
+        {
+          "path": "pkgs/core/src/endOfWeek/index.ts",
+          "blob": "a04a6e9a728282f8579d8e896359bd1703372609"
+        },
+        {
+          "path": "pkgs/core/src/endOfYear/index.ts",
+          "blob": "602f45a40d429b6fa9ca0c832540b78ee91bffd1"
+        },
+        {
+          "path": "pkgs/core/src/endOfYesterday/index.ts",
+          "blob": "a2c96a8e7d1561a284183fe7bd64bad1d2f55f8e"
+        },
+        {
+          "path": "pkgs/core/src/format/index.ts",
+          "blob": "2f0d7b74d08a895329ea77c1cf691b56fd498adc"
+        },
+        {
+          "path": "pkgs/core/src/formatDistance/index.ts",
+          "blob": "9aaa428888a65a6479b015a0cce2bc7f1b344c1e"
+        },
+        {
+          "path": "pkgs/core/src/formatDistanceStrict/index.ts",
+          "blob": "f38c9c3c6a68f81302d1807c45fb594112807264"
+        },
+        {
+          "path": "pkgs/core/src/formatDistanceToNow/index.ts",
+          "blob": "f7c21516898c8c75df394b50fab12c847f1541a0"
+        },
+        {
+          "path": "pkgs/core/src/formatDistanceToNowStrict/index.ts",
+          "blob": "cecc3d4d30b720cd3c52ade25f3e6abf57a1c91b"
+        },
+        {
+          "path": "pkgs/core/src/formatDuration/index.ts",
+          "blob": "602c3b855c4b3e7ee7b354849eeb82ccf0a53de4"
+        },
+        {
+          "path": "pkgs/core/src/formatISO/index.ts",
+          "blob": "1801353386afbd4b9ad02220920ef95213a8c7fd"
+        },
+        {
+          "path": "pkgs/core/src/formatISO9075/index.ts",
+          "blob": "6573a216dcb1137c9d9daa29e40b055a9ca928b6"
+        },
+        {
+          "path": "pkgs/core/src/formatISODuration/index.ts",
+          "blob": "24f5406dfe350404d5545c1b85d36516fc3738b6"
+        },
+        {
+          "path": "pkgs/core/src/formatRFC3339/index.ts",
+          "blob": "b1e3b48a2783b45c78aae7cbe4bac06dace7536f"
+        },
+        {
+          "path": "pkgs/core/src/formatRFC7231/index.ts",
+          "blob": "982618aa567e33693fe5d158f85380af63ec8994"
+        },
+        {
+          "path": "pkgs/core/src/formatRelative/index.ts",
+          "blob": "4901ef7a3d92edef54c12f5c6c8259200b26ded5"
+        },
+        {
+          "path": "pkgs/core/src/fp/index.ts",
+          "blob": "0a31225bfb7f84fb8ff25d0ede1b15f4e4622993"
+        },
+        {
+          "path": "pkgs/core/src/fromUnixTime/index.ts",
+          "blob": "39924b015c384325ca302b3253d8a4888fa2e0ca"
+        },
+        {
+          "path": "pkgs/core/src/getDate/index.ts",
+          "blob": "7776f315328fb3305aced7c9ee1195028d45926f"
+        },
+        {
+          "path": "pkgs/core/src/getDay/index.ts",
+          "blob": "5206b050b54f12905e5e0aa93b0e3c4472353504"
+        },
+        {
+          "path": "pkgs/core/src/getDayOfYear/index.ts",
+          "blob": "2a296d58e8b0fb45315cb0edc994fd2b7835f6b7"
+        },
+        {
+          "path": "pkgs/core/src/getDaysInMonth/index.ts",
+          "blob": "ceaa5ed8e38ebd560ad0776bca07207d43713b91"
+        },
+        {
+          "path": "pkgs/core/src/getDaysInYear/index.ts",
+          "blob": "19812d2fdeb203a8a9c746a1e4e8f9deeab6a705"
+        },
+        {
+          "path": "pkgs/core/src/getDecade/index.ts",
+          "blob": "f08ccec58fe4deda3a31edac6559fac9a9b5b64d"
+        },
+        {
+          "path": "pkgs/core/src/getDefaultOptions/index.ts",
+          "blob": "75c5c5720d828c2ae6ce047c0c6da41963f46468"
+        },
+        {
+          "path": "pkgs/core/src/getHours/index.ts",
+          "blob": "e7a10fbb2f5d914b4004adf1c24d1e53c295e7ef"
+        },
+        {
+          "path": "pkgs/core/src/getISODay/index.ts",
+          "blob": "a807265a75d03d143643370245200264f3ffd8e7"
+        },
+        {
+          "path": "pkgs/core/src/getISOWeek/index.ts",
+          "blob": "f1a4492ccd8486c6eca2d402804f7993808bf709"
+        },
+        {
+          "path": "pkgs/core/src/getISOWeekYear/index.ts",
+          "blob": "675222b3ef1ea7aedad6101e953d8116049013b6"
+        },
+        {
+          "path": "pkgs/core/src/getISOWeeksInYear/index.ts",
+          "blob": "81d46c3a1aaa0dc443b1e50c6d0681915f9f7fb4"
+        },
+        {
+          "path": "pkgs/core/src/getMilliseconds/index.ts",
+          "blob": "60871621cc6c082ad1572b33e528e4f29345922c"
+        },
+        {
+          "path": "pkgs/core/src/getMinutes/index.ts",
+          "blob": "1a65acb95def5666840cd778fd233672e84a9fa3"
+        },
+        {
+          "path": "pkgs/core/src/getMonth/index.ts",
+          "blob": "3a5ca29c4505410ac798955c650192f9e9c17658"
+        },
+        {
+          "path": "pkgs/core/src/getOverlappingDaysInIntervals/index.ts",
+          "blob": "e4219ed77245c9478cd0daea8332f2d4021c0326"
+        },
+        {
+          "path": "pkgs/core/src/getQuarter/index.ts",
+          "blob": "c4f9ee773efae62ebf6c977ee814a5c7512068bf"
+        },
+        {
+          "path": "pkgs/core/src/getSeconds/index.ts",
+          "blob": "5b40e43e7a901bc63d00a9ef3d5b0f2729a82e5d"
+        },
+        {
+          "path": "pkgs/core/src/getTime/index.ts",
+          "blob": "141beb251c71f0bcbecb35e86d4de625173672b5"
+        },
+        {
+          "path": "pkgs/core/src/getUnixTime/index.ts",
+          "blob": "4376cd11e82d920f1c9535982ceeb303e67e223e"
+        },
+        {
+          "path": "pkgs/core/src/getWeek/index.ts",
+          "blob": "c4e99c34041b5a40c8a84eb99b42e2ea7aadd26b"
+        },
+        {
+          "path": "pkgs/core/src/getWeekOfMonth/index.ts",
+          "blob": "40d2e1bf57eaee7211c78cc01b04aecada3ffb0d"
+        },
+        {
+          "path": "pkgs/core/src/getWeekYear/index.ts",
+          "blob": "7c54734d6e06472ccb16ba46cfee679f13124008"
+        },
+        {
+          "path": "pkgs/core/src/getWeeksInMonth/index.ts",
+          "blob": "8741c801334467e441d11b0bb2e88f7279fa0579"
+        },
+        {
+          "path": "pkgs/core/src/getYear/index.ts",
+          "blob": "025a6a2ba129c53102e01bfedde760596accdf4c"
+        },
+        {
+          "path": "pkgs/core/src/hoursToMilliseconds/index.ts",
+          "blob": "43248d667b57a92593abad0aa7a3d5866842699e"
+        },
+        {
+          "path": "pkgs/core/src/hoursToMinutes/index.ts",
+          "blob": "1a40990944d063739bf537d83584297c18023cc1"
+        },
+        {
+          "path": "pkgs/core/src/hoursToSeconds/index.ts",
+          "blob": "47675aa887a35e4a65cf804be39d2cfbbfca5f8c"
+        },
+        {
+          "path": "pkgs/core/src/interval/index.ts",
+          "blob": "423fae39510765be185a1c2d97e51022f9f6e320"
+        },
+        {
+          "path": "pkgs/core/src/intervalToDuration/index.ts",
+          "blob": "c0dd9ec13afe006d7e9df97740913e5ab81a09c8"
+        },
+        {
+          "path": "pkgs/core/src/intlFormat/index.ts",
+          "blob": "54b79cbe03b7c43c3067e3ac59319ff1a2c08803"
+        },
+        {
+          "path": "pkgs/core/src/intlFormatDistance/index.ts",
+          "blob": "38636e86584b3234287f19bde5c21d60e261825f"
+        },
+        {
+          "path": "pkgs/core/src/isAfter/index.ts",
+          "blob": "e1296a49c3ac8a46ad58fd28b9f7f20d1470e6e0"
+        },
+        {
+          "path": "pkgs/core/src/isBefore/index.ts",
+          "blob": "3714a9b805bda81ee39b75ee1763ec21fb254d74"
+        },
+        {
+          "path": "pkgs/core/src/isDate/index.ts",
+          "blob": "dd5aa78834a09fce707d83ba5739bbde0e731785"
+        },
+        {
+          "path": "pkgs/core/src/isEqual/index.ts",
+          "blob": "a36513c79e0e94d5be4137b7c70e733d5f5f9380"
+        },
+        {
+          "path": "pkgs/core/src/isExists/index.ts",
+          "blob": "03dc5175bc7687e32a6fb21287bb431cf8498319"
+        },
+        {
+          "path": "pkgs/core/src/isFirstDayOfMonth/index.ts",
+          "blob": "0b13bdc77785bb4c4deffcd17879acc14a7147cb"
+        },
+        {
+          "path": "pkgs/core/src/isFriday/index.ts",
+          "blob": "dafd4cb2c8e1c1957d3c3ed0a754cde26b44f271"
+        },
+        {
+          "path": "pkgs/core/src/isFuture/index.ts",
+          "blob": "2bb6ab807ea552a9f5e5d4b357c343ac1195458d"
+        },
+        {
+          "path": "pkgs/core/src/isLastDayOfMonth/index.ts",
+          "blob": "aa0ab3e5d2f9016b64b6674a647a8c5c1fb77f31"
+        },
+        {
+          "path": "pkgs/core/src/isLeapYear/index.ts",
+          "blob": "6f4c08c6fa5010ca64196646e414db2a025cd623"
+        },
+        {
+          "path": "pkgs/core/src/isMatch/index.ts",
+          "blob": "d1cee854a3767511263b1a560d61a1f7fb0d5d45"
+        },
+        {
+          "path": "pkgs/core/src/isMonday/index.ts",
+          "blob": "6bc0ba6cb2b430459577a960dc68f35643e43f1c"
+        },
+        {
+          "path": "pkgs/core/src/isPast/index.ts",
+          "blob": "36da90e382cd271fc29f6f2b183d62385cba36b2"
+        },
+        {
+          "path": "pkgs/core/src/isSameDay/index.ts",
+          "blob": "db26fce416567b76a851f6c1c0d032d6f89c2767"
+        },
+        {
+          "path": "pkgs/core/src/isSameHour/index.ts",
+          "blob": "999125232e066ca62efc766f14a673b9320cfc76"
+        },
+        {
+          "path": "pkgs/core/src/isSameISOWeek/index.ts",
+          "blob": "aff5e9fe214ae4cf2516f1345da1c0bfb25a9e3b"
+        },
+        {
+          "path": "pkgs/core/src/isSameISOWeekYear/index.ts",
+          "blob": "f50f1078c8243587ccf4e73962f2a1ef66eef02d"
+        },
+        {
+          "path": "pkgs/core/src/isSameMinute/index.ts",
+          "blob": "e40616f9112158ff2c421c375d58144d5ed76a1a"
+        },
+        {
+          "path": "pkgs/core/src/isSameMonth/index.ts",
+          "blob": "1494afb4f153d548548a6f1009c58faa7461fa5e"
+        },
+        {
+          "path": "pkgs/core/src/isSameQuarter/index.ts",
+          "blob": "47e55c7dd4f22216180a4657b71ad51a6d6f8309"
+        },
+        {
+          "path": "pkgs/core/src/isSameSecond/index.ts",
+          "blob": "5a135980a04217831d8b406ca1b4f2d4ea8bc158"
+        },
+        {
+          "path": "pkgs/core/src/isSameWeek/index.ts",
+          "blob": "a6e677d9b0cae531b4b21c5c6ecf0e5e3a99bacb"
+        },
+        {
+          "path": "pkgs/core/src/isSameYear/index.ts",
+          "blob": "b435c0fa88c823dd2fc4ba6a2c1e086a20224f7a"
+        },
+        {
+          "path": "pkgs/core/src/isSaturday/index.ts",
+          "blob": "1f8aaf84b80e0ff7ff8b67d4fc7da82f338bf0d8"
+        },
+        {
+          "path": "pkgs/core/src/isSunday/index.ts",
+          "blob": "cce9ab93f1d772af0af16055b063c4eae7a528d0"
+        },
+        {
+          "path": "pkgs/core/src/isThisHour/index.ts",
+          "blob": "1a937cdbee3bdc981a1c279e9a46641770ea8413"
+        },
+        {
+          "path": "pkgs/core/src/isThisISOWeek/index.ts",
+          "blob": "1963abf0242894eb6e9826ba839ddea9518130dd"
+        },
+        {
+          "path": "pkgs/core/src/isThisMinute/index.ts",
+          "blob": "8de36935c33a539175f4082c30c3138133ba0989"
+        },
+        {
+          "path": "pkgs/core/src/isThisMonth/index.ts",
+          "blob": "135c6deca5d113efcc2ac3e5af71293e32f1ae73"
+        },
+        {
+          "path": "pkgs/core/src/isThisQuarter/index.ts",
+          "blob": "28e0479b89563b9eb7478cf09d206831b6e4105d"
+        },
+        {
+          "path": "pkgs/core/src/isThisSecond/index.ts",
+          "blob": "eff101a1fe0758ba0c741699ca523548c3be03a1"
+        },
+        {
+          "path": "pkgs/core/src/isThisWeek/index.ts",
+          "blob": "d371d8568e532848c9b08d2d456b08dfad4e7155"
+        },
+        {
+          "path": "pkgs/core/src/isThisYear/index.ts",
+          "blob": "cb5b03e7dc2d0e27c766ebd145ca043cd501a5ad"
+        },
+        {
+          "path": "pkgs/core/src/isThursday/index.ts",
+          "blob": "f6d968fc9630a6c09c74dd860edb58a5836f58b8"
+        },
+        {
+          "path": "pkgs/core/src/isToday/index.ts",
+          "blob": "7f8f2fd092c5651ec8b017d44d17f5d0eaddcaaa"
+        },
+        {
+          "path": "pkgs/core/src/isTomorrow/index.ts",
+          "blob": "24ef7a9a06674ff053b2a329d39b4152bd12340c"
+        },
+        {
+          "path": "pkgs/core/src/isTuesday/index.ts",
+          "blob": "11d5f1cf883c518a8b047f734253c98f8f5013ff"
+        },
+        {
+          "path": "pkgs/core/src/isValid/index.ts",
+          "blob": "b88f88d1c50822d86ba570a4522cb2735e6eb904"
+        },
+        {
+          "path": "pkgs/core/src/isWednesday/index.ts",
+          "blob": "6007ca661842bcf2d47c3ff26316241941c0e3aa"
+        },
+        {
+          "path": "pkgs/core/src/isWeekend/index.ts",
+          "blob": "7b6e8e143134b40cb5d29e3afe57c70d78e3862f"
+        },
+        {
+          "path": "pkgs/core/src/isWithinInterval/index.ts",
+          "blob": "55a41d60f8f08bae858e0a6380c278b9250b16e9"
+        },
+        {
+          "path": "pkgs/core/src/isYesterday/index.ts",
+          "blob": "fa77f0b76cc7b2baaa0cac70351f5bdb67dad79e"
+        },
+        {
+          "path": "pkgs/core/src/lastDayOfDecade/index.ts",
+          "blob": "7c8f700bdab2a652ad3dd9a8921e72a5865e0f1a"
+        },
+        {
+          "path": "pkgs/core/src/lastDayOfISOWeek/index.ts",
+          "blob": "7cc23098c0edb94bf666858d23ca9a20742a0a4b"
+        },
+        {
+          "path": "pkgs/core/src/lastDayOfISOWeekYear/index.ts",
+          "blob": "fe9616ee08f4694ec74427895755776052838895"
+        },
+        {
+          "path": "pkgs/core/src/lastDayOfMonth/index.ts",
+          "blob": "0f423bc65bdcd01d869be2706794f00b782f9c76"
+        },
+        {
+          "path": "pkgs/core/src/lastDayOfQuarter/index.ts",
+          "blob": "3aa8897d86f2f3991d3ff0d4480da5b6dbca7313"
+        },
+        {
+          "path": "pkgs/core/src/lastDayOfWeek/index.ts",
+          "blob": "1fd306602c4d357ae076515fb97a642471a7a73f"
+        },
+        {
+          "path": "pkgs/core/src/lastDayOfYear/index.ts",
+          "blob": "08d46b11c5dbfc1e1a80d81f13cf467e0bb1cd0c"
+        },
+        {
+          "path": "pkgs/core/src/lightFormat/index.ts",
+          "blob": "812003a171690db380c949721adcc7cef926d272"
+        },
+        {
+          "path": "pkgs/core/src/locale/index.ts",
+          "blob": "b2cac57828e4520621a7c51084eb30d049974805"
+        },
+        {
+          "path": "pkgs/core/src/max/index.ts",
+          "blob": "b3f775a7812f5cc87f21b4d6f99c85f5e26af413"
+        },
+        {
+          "path": "pkgs/core/src/milliseconds/index.ts",
+          "blob": "6c6a708a4f955c0fe1af7c317a301fdda965f0a8"
+        },
+        {
+          "path": "pkgs/core/src/millisecondsToHours/index.ts",
+          "blob": "830707d7482442abe1c774225bcbb998bfc3ede7"
+        },
+        {
+          "path": "pkgs/core/src/millisecondsToMinutes/index.ts",
+          "blob": "2f4f8db671e3d59b1d81b9442926be842b2b1762"
+        },
+        {
+          "path": "pkgs/core/src/millisecondsToSeconds/index.ts",
+          "blob": "99c35c2403fbd7009f2a54c5a49dbb41dd4db66d"
+        },
+        {
+          "path": "pkgs/core/src/min/index.ts",
+          "blob": "04c35ca48fd336c16654ede0f00cbed6f587b80e"
+        },
+        {
+          "path": "pkgs/core/src/monthsToQuarters/index.ts",
+          "blob": "86f2fd4af057867dc23eb5c16b2e65fe0859b1b2"
+        },
+        {
+          "path": "pkgs/core/src/monthsToYears/index.ts",
+          "blob": "fa2edbc445ebf4df6283abac573a1e3ac3411ec4"
+        },
+        {
+          "path": "pkgs/core/src/nextDay/index.ts",
+          "blob": "c5ec399b1cddcbf6f38cefffddb2f19aa868eb8e"
+        },
+        {
+          "path": "pkgs/core/src/nextFriday/index.ts",
+          "blob": "1b233356321e91b10db4ecadd5623bb1df6d8fb4"
+        },
+        {
+          "path": "pkgs/core/src/nextMonday/index.ts",
+          "blob": "2b15c6de28ff3895fb6621e17e1dc8c281ad3872"
+        },
+        {
+          "path": "pkgs/core/src/nextSaturday/index.ts",
+          "blob": "b068929003cce0955248532bd60c15c93d0643a0"
+        },
+        {
+          "path": "pkgs/core/src/nextSunday/index.ts",
+          "blob": "988b2917c7671af61b6bd7d28ff6a30d70fe417d"
+        },
+        {
+          "path": "pkgs/core/src/nextThursday/index.ts",
+          "blob": "27fa3de5d21963017e649d13af0a05293d61d659"
+        },
+        {
+          "path": "pkgs/core/src/nextTuesday/index.ts",
+          "blob": "cbb1b22db712751f9cde793447d210c8e280b170"
+        },
+        {
+          "path": "pkgs/core/src/nextWednesday/index.ts",
+          "blob": "2326a3d2167631321ea471fdd020457eb09263e5"
+        },
+        {
+          "path": "pkgs/core/src/parse/index.ts",
+          "blob": "0368ec695dd55ff496ec6db333d34566cb30f008"
+        },
+        {
+          "path": "pkgs/core/src/parseISO/index.ts",
+          "blob": "6e14711977b124450b98e326dcda94d14cda6994"
+        },
+        {
+          "path": "pkgs/core/src/parseJSON/index.ts",
+          "blob": "de7f04af611d0ca2afed5f796431406d835e802c"
+        },
+        {
+          "path": "pkgs/core/src/previousDay/index.ts",
+          "blob": "150a437a2043d189e832ce4ce33bfbd630c96a45"
+        },
+        {
+          "path": "pkgs/core/src/previousFriday/index.ts",
+          "blob": "25498129933a8d4669d174acc205cb0fa94842a1"
+        },
+        {
+          "path": "pkgs/core/src/previousMonday/index.ts",
+          "blob": "d00f9cae5f5b157d0589e4ed977ef4df68fd512d"
+        },
+        {
+          "path": "pkgs/core/src/previousSaturday/index.ts",
+          "blob": "8dc4f2b0bb5a0ba621698de70b89786d7a583786"
+        },
+        {
+          "path": "pkgs/core/src/previousSunday/index.ts",
+          "blob": "91aa09df2ce863eeb107f5986c1d64a1060cd0ce"
+        },
+        {
+          "path": "pkgs/core/src/previousThursday/index.ts",
+          "blob": "77d3b4907fade81ccb07ee43d7351c9567b785c2"
+        },
+        {
+          "path": "pkgs/core/src/previousTuesday/index.ts",
+          "blob": "591bfbda8ebc14f2a5f76ebe57f8a8ffab51c091"
+        },
+        {
+          "path": "pkgs/core/src/previousWednesday/index.ts",
+          "blob": "3fa6e83081b4b909ace05b6639ce14ddd1826356"
+        },
+        {
+          "path": "pkgs/core/src/quartersToMonths/index.ts",
+          "blob": "c81341e95631de3a9b4baa7ea14325991552b9a1"
+        },
+        {
+          "path": "pkgs/core/src/quartersToYears/index.ts",
+          "blob": "e4a2e05c222f063c1d216565a3b57b324c1fc5a0"
+        },
+        {
+          "path": "pkgs/core/src/roundToNearestHours/index.ts",
+          "blob": "0f99490f418361df414bf55e61885eeb5b793ac1"
+        },
+        {
+          "path": "pkgs/core/src/roundToNearestMinutes/index.ts",
+          "blob": "737db63ffa60897206d50899c2280d690b248312"
+        },
+        {
+          "path": "pkgs/core/src/secondsToHours/index.ts",
+          "blob": "51701accd55c8de1e89ca452eea2147e0bd87920"
+        },
+        {
+          "path": "pkgs/core/src/secondsToMilliseconds/index.ts",
+          "blob": "4dede9bf95f918d5903d5146ca90d4da8c54a5d5"
+        },
+        {
+          "path": "pkgs/core/src/secondsToMinutes/index.ts",
+          "blob": "7b9f1de21c0c4bd8e4e441fab415d741e9f82df1"
+        },
+        {
+          "path": "pkgs/core/src/set/index.ts",
+          "blob": "80f6676a71a0a21b19fab28621c2dbc90784c619"
+        },
+        {
+          "path": "pkgs/core/src/setDate/index.ts",
+          "blob": "b72b2f18008116971db292f1a23fd13f073047ba"
+        },
+        {
+          "path": "pkgs/core/src/setDay/index.ts",
+          "blob": "90d15b3ec8da3a09adb630004c7b0d05d118abd6"
+        },
+        {
+          "path": "pkgs/core/src/setDayOfYear/index.ts",
+          "blob": "adb7159b21b5a3c9f6d6cdc834ed3a15661ddb49"
+        },
+        {
+          "path": "pkgs/core/src/setDefaultOptions/index.ts",
+          "blob": "454e36d8eb91e029fec91411ba48da4286dd4406"
+        },
+        {
+          "path": "pkgs/core/src/setHours/index.ts",
+          "blob": "8b832c052741ee7b186075ac236550edb24b1029"
+        },
+        {
+          "path": "pkgs/core/src/setISODay/index.ts",
+          "blob": "a55bec0410b3b5efc222c6099fc6322946d86a46"
+        },
+        {
+          "path": "pkgs/core/src/setISOWeek/index.ts",
+          "blob": "ed66f2c4a8e30e6d7c1be6717e06af693b374f44"
+        },
+        {
+          "path": "pkgs/core/src/setISOWeekYear/index.ts",
+          "blob": "e2860a25c5ef226c85fff773c486e3c073fc3478"
+        },
+        {
+          "path": "pkgs/core/src/setMilliseconds/index.ts",
+          "blob": "436e028df61dfce37d4c05739f57f92c3cbf6d41"
+        },
+        {
+          "path": "pkgs/core/src/setMinutes/index.ts",
+          "blob": "1263e533cec296fa502143c5ad2f36762f77ffa6"
+        },
+        {
+          "path": "pkgs/core/src/setMonth/index.ts",
+          "blob": "64b4024d27b6cc52c6b55b912bf41ca0583fbd17"
+        },
+        {
+          "path": "pkgs/core/src/setQuarter/index.ts",
+          "blob": "3a5c6168428a748dbecbb7a7d91e96ac41d071be"
+        },
+        {
+          "path": "pkgs/core/src/setSeconds/index.ts",
+          "blob": "5edea5a6261548675c64ea438a529b86a91431ce"
+        },
+        {
+          "path": "pkgs/core/src/setWeek/index.ts",
+          "blob": "ab9661a283049291b2ae5cd3bdb558fbf7d8b98c"
+        },
+        {
+          "path": "pkgs/core/src/setWeekYear/index.ts",
+          "blob": "6e5119d823a7a984d5dff90c379b23416cecca84"
+        },
+        {
+          "path": "pkgs/core/src/setYear/index.ts",
+          "blob": "cea8009b28e54ca60fcbb87fe1c59a1c6a00256e"
+        },
+        {
+          "path": "pkgs/core/src/startOfDay/index.ts",
+          "blob": "3b6c67e21c5bb90f63cf6e10c10fd2eeecb510fe"
+        },
+        {
+          "path": "pkgs/core/src/startOfDecade/index.ts",
+          "blob": "0ad9fd0b1e3f926e81b8134131626db9a156358b"
+        },
+        {
+          "path": "pkgs/core/src/startOfHour/index.ts",
+          "blob": "4e3cdc5964ce21d3db175ad2ac404bfb60654612"
+        },
+        {
+          "path": "pkgs/core/src/startOfISOWeek/index.ts",
+          "blob": "0886074c4b0bbe8233cebe91b12d20dc935eae61"
+        },
+        {
+          "path": "pkgs/core/src/startOfISOWeekYear/index.ts",
+          "blob": "89da85f180053d0428c78a4344408ca3678061d3"
+        },
+        {
+          "path": "pkgs/core/src/startOfMinute/index.ts",
+          "blob": "fd115dc26ae6d2c10458f22af958f5cf600076af"
+        },
+        {
+          "path": "pkgs/core/src/startOfMonth/index.ts",
+          "blob": "3b9fa678e24e45f86a615c45b6e1d98491e93ec2"
+        },
+        {
+          "path": "pkgs/core/src/startOfQuarter/index.ts",
+          "blob": "fd48c0d293e1b683a0a7a7bc377ee72c7a96328a"
+        },
+        {
+          "path": "pkgs/core/src/startOfSecond/index.ts",
+          "blob": "13c8b0b7967315df3a2c60451224adcae7cb91b6"
+        },
+        {
+          "path": "pkgs/core/src/startOfToday/index.ts",
+          "blob": "6a36465a2bfa50aedb1fdb8832b71d03f0d02c55"
+        },
+        {
+          "path": "pkgs/core/src/startOfTomorrow/index.ts",
+          "blob": "4c415ea11bb356edbf4be44d50671fc276f86029"
+        },
+        {
+          "path": "pkgs/core/src/startOfWeek/index.ts",
+          "blob": "33ad167f9a64be56c0285a62421829d93e158528"
+        },
+        {
+          "path": "pkgs/core/src/startOfWeekYear/index.ts",
+          "blob": "d9a2470bd7337633164598a1a2ae1281810bc7aa"
+        },
+        {
+          "path": "pkgs/core/src/startOfYear/index.ts",
+          "blob": "09bd579a9bc960ea5d1573a1cadd613bce18b001"
+        },
+        {
+          "path": "pkgs/core/src/startOfYesterday/index.ts",
+          "blob": "e5b9c5d04fe7e543186eec3d6104355b2cf564b3"
+        },
+        {
+          "path": "pkgs/core/src/sub/index.ts",
+          "blob": "07ef6a2a2facec54cd9f452af8bcae21031d44ec"
+        },
+        {
+          "path": "pkgs/core/src/subBusinessDays/index.ts",
+          "blob": "4cbc5aad2c68ae3e181bac50fafe72537f806af8"
+        },
+        {
+          "path": "pkgs/core/src/subDays/index.ts",
+          "blob": "c5312cff3f24efd60e14aa13d846a5e9be33bde6"
+        },
+        {
+          "path": "pkgs/core/src/subHours/index.ts",
+          "blob": "80d8cd096a866c8ec523b544174b010ad9f67c21"
+        },
+        {
+          "path": "pkgs/core/src/subISOWeekYears/index.ts",
+          "blob": "1448245d04efa6c5b362cf2a7af4b572575e7960"
+        },
+        {
+          "path": "pkgs/core/src/subMilliseconds/index.ts",
+          "blob": "917bff9d7ee5f6c37a21a2fc8d429e6e758a834e"
+        },
+        {
+          "path": "pkgs/core/src/subMinutes/index.ts",
+          "blob": "7b74fbdae44104f9d50bbfc600cbb5222eb55ba7"
+        },
+        {
+          "path": "pkgs/core/src/subMonths/index.ts",
+          "blob": "6a68b833f1bc15133f16d4a73cba13bfba0cbe8e"
+        },
+        {
+          "path": "pkgs/core/src/subQuarters/index.ts",
+          "blob": "b0fb1a99218f420d10ee17dfc8587ccd44ea5ea2"
+        },
+        {
+          "path": "pkgs/core/src/subSeconds/index.ts",
+          "blob": "714b60779bc63191296b17ea7369c8152c36e1c6"
+        },
+        {
+          "path": "pkgs/core/src/subWeeks/index.ts",
+          "blob": "56996f72235f33d67aebdab89e97d567b12c8344"
+        },
+        {
+          "path": "pkgs/core/src/subYears/index.ts",
+          "blob": "93039138bc9f2587f90b572ca246c90c608b33ae"
+        },
+        {
+          "path": "pkgs/core/src/toDate/index.ts",
+          "blob": "6b6e60289dce2a7e6cccef1fd056551d76b81f7e"
+        },
+        {
+          "path": "pkgs/core/src/transpose/index.ts",
+          "blob": "a047e13b3cf7de3a8ee4d85a21940a13bb0985c2"
+        },
+        {
+          "path": "pkgs/core/src/weeksToDays/index.ts",
+          "blob": "81e960ab27a0064203e6d0dccb702b06a44b31ac"
+        },
+        {
+          "path": "pkgs/core/src/yearsToDays/index.ts",
+          "blob": "8dafb002d7e069baa9b7498d0573efa107d0b47f"
+        },
+        {
+          "path": "pkgs/core/src/yearsToMonths/index.ts",
+          "blob": "c2a464041bfc0e792abb6ce039908ad408e9108d"
+        },
+        {
+          "path": "pkgs/core/src/yearsToQuarters/index.ts",
+          "blob": "7a5ae48c98c779a10ca30c47eb0f59cb46c96452"
+        }
+      ]
+    },
+    {
+      "repository": "thi-ng/umbrella",
+      "ref": "926cde29285ab2264c424ebf5f64968aa5b09fc5",
+      "eligible": 23,
+      "paths": [
+        {
+          "path": "packages/math/src/abs.ts",
+          "blob": "996004ee76dfe3956cda6e683e17a8208258d9f5"
+        },
+        {
+          "path": "packages/math/src/angle.ts",
+          "blob": "387046aa263e18046336bedfe0958c47dced0f5a"
+        },
+        {
+          "path": "packages/math/src/api.ts",
+          "blob": "1ee67ab457017a5abb444154a1fde4fe14a854e3"
+        },
+        {
+          "path": "packages/math/src/crossing.ts",
+          "blob": "0cf32dd26ed918f38881c95bdb6209bdf92bb2f0"
+        },
+        {
+          "path": "packages/math/src/easing.ts",
+          "blob": "cdbbf354ad87a2ca7e6eb9d10cc45ec7ffec3a7a"
+        },
+        {
+          "path": "packages/math/src/eqdelta.ts",
+          "blob": "532b6c7519c70ded1ff422fba72249cb00bd471f"
+        },
+        {
+          "path": "packages/math/src/extrema.ts",
+          "blob": "fb1a1eb63d9f60f7084bb7ac4fb9fa2ac8fc54d8"
+        },
+        {
+          "path": "packages/math/src/fit.ts",
+          "blob": "726286373ae5e2b71cb623603c30d405d909527e"
+        },
+        {
+          "path": "packages/math/src/fraction.ts",
+          "blob": "6f0d355c8ff1dffba5578e80860f8b794d1698b4"
+        },
+        {
+          "path": "packages/math/src/index.ts",
+          "blob": "7842ea8e81a8bb0b254fe9e8bb2b9cf687286236"
+        },
+        {
+          "path": "packages/math/src/int.ts",
+          "blob": "b4faee3eefeb38cd0dba66a6f440996a07ca6594"
+        },
+        {
+          "path": "packages/math/src/interval.ts",
+          "blob": "3f7cb58923e397005c54f4954174ef5bb00a6274"
+        },
+        {
+          "path": "packages/math/src/libc.ts",
+          "blob": "27843b30179d8599da6741adb38601902344b0d5"
+        },
+        {
+          "path": "packages/math/src/min-error.ts",
+          "blob": "2778887f3ca52ce64dd0e914bddb25d5b649944f"
+        },
+        {
+          "path": "packages/math/src/mix.ts",
+          "blob": "9bc1ff4d53026e357630bff238b6afeeeb9d182e"
+        },
+        {
+          "path": "packages/math/src/permutations.ts",
+          "blob": "41fe83df096ad72e090a37bbf64b0e33ad2c5949"
+        },
+        {
+          "path": "packages/math/src/polynomial.ts",
+          "blob": "13a63a3a94a456ff7b8e8954c15c37f6289b9e0e"
+        },
+        {
+          "path": "packages/math/src/prec.ts",
+          "blob": "f332e1eaca2ccc1c1d4191369375e968759a1c48"
+        },
+        {
+          "path": "packages/math/src/prime.ts",
+          "blob": "edc0ae9299b18b69a5fc374fbac4d5a8840db392"
+        },
+        {
+          "path": "packages/math/src/ratio.ts",
+          "blob": "617487867d879906fc8312f6d0f721d3f51eed61"
+        },
+        {
+          "path": "packages/math/src/safe-div.ts",
+          "blob": "7c21aa573466aa1c60beef2c4553115cdbd30914"
+        },
+        {
+          "path": "packages/math/src/solve.ts",
+          "blob": "9903b88a9172b95be93f3ae3332cb6ab607479b5"
+        },
+        {
+          "path": "packages/math/src/step.ts",
+          "blob": "667d28d4e74df35f8cc643a9567a5fa989a45bcb"
+        }
+      ]
+    },
+    {
+      "repository": "d3/d3-array",
+      "ref": "24c015e4d894ee44af6cf6a2cc9e300b1885b0d9",
+      "eligible": 58,
+      "paths": [
+        {
+          "path": "src/array.js",
+          "blob": "80084030e57eea14e15c90d72598f8443fd42f7b"
+        },
+        {
+          "path": "src/ascending.js",
+          "blob": "7527ea79703483bb2c94615882089b83808886cf"
+        },
+        {
+          "path": "src/bin.js",
+          "blob": "4557e104bcbe8597bc3b920d2d3a3a278f2c554c"
+        },
+        {
+          "path": "src/bisect.js",
+          "blob": "333a7e431589dbde04f0717d81177a1b6110c174"
+        },
+        {
+          "path": "src/bisector.js",
+          "blob": "07e4c342b7d16442cb06768f42593763216127d3"
+        },
+        {
+          "path": "src/blur.js",
+          "blob": "7021cbf3dcad811256178278fcd0384b9fb93375"
+        },
+        {
+          "path": "src/constant.js",
+          "blob": "bb0ec8605c4d2257b0af885ae7494266a0fb5e5e"
+        },
+        {
+          "path": "src/count.js",
+          "blob": "b8783f08b2f39adcb29a76f69787eb6dab6d997c"
+        },
+        {
+          "path": "src/cross.js",
+          "blob": "7efdbe3cd033a71cd37a6256d81873e30ca7122c"
+        },
+        {
+          "path": "src/cumsum.js",
+          "blob": "86fb0522cc6e1e260c987635c616802775fe2372"
+        },
+        {
+          "path": "src/descending.js",
+          "blob": "215f81ea26c8a333aa6d960953b857178fda93c0"
+        },
+        {
+          "path": "src/deviation.js",
+          "blob": "d5dbe7a9839485d1f311bf059ec1d828d2d9dfa0"
+        },
+        {
+          "path": "src/difference.js",
+          "blob": "c19ba7882ca34371e0b4927bf9a308241f199e40"
+        },
+        {
+          "path": "src/disjoint.js",
+          "blob": "d62a67010310dfa71b6f1b2d088621e1fdf4fc71"
+        },
+        {
+          "path": "src/every.js",
+          "blob": "484cac23efffd1253b68164cb4efada62c0c2fcd"
+        },
+        {
+          "path": "src/extent.js",
+          "blob": "580171fd3554af31b42558576f0e4bf54e96cb5e"
+        },
+        {
+          "path": "src/filter.js",
+          "blob": "d653392f25e93b7c73de3d0feb9655ba063c52f2"
+        },
+        {
+          "path": "src/fsum.js",
+          "blob": "4a8e1cfc1fd2628e9d5c5e15c898bfdb717d44ea"
+        },
+        {
+          "path": "src/greatest.js",
+          "blob": "521f4f5c037e8bbad4a56c2961072c0bb56b1ea2"
+        },
+        {
+          "path": "src/greatestIndex.js",
+          "blob": "2f390e5b42b8e04958a108026eea7bfbb785f74c"
+        },
+        {
+          "path": "src/group.js",
+          "blob": "0c30d7e9622d8dea3b7f8c72eb90f19941a8230c"
+        },
+        {
+          "path": "src/groupSort.js",
+          "blob": "2d56ccf0d00380a24e70718082de3928bdfc251c"
+        },
+        {
+          "path": "src/identity.js",
+          "blob": "0c86fdf011dbdde1fb19fd34fb4cdbbc3fe01c98"
+        },
+        {
+          "path": "src/index.js",
+          "blob": "7759f6dbb8b93af5c7f45f2db59ce4faa3e54411"
+        },
+        {
+          "path": "src/intersection.js",
+          "blob": "43aff3994156d27f77d71389bd44559517652f15"
+        },
+        {
+          "path": "src/least.js",
+          "blob": "a756abf4c757d18f408de40ec421246b06c74d73"
+        },
+        {
+          "path": "src/leastIndex.js",
+          "blob": "ee3542be8bd1ec4c6e88da86ccd7a1d7b8244bea"
+        },
+        {
+          "path": "src/map.js",
+          "blob": "4e5681907f95d6cf91cd54ebb72567d782233bd6"
+        },
+        {
+          "path": "src/max.js",
+          "blob": "ce287368eb4402d359f18ec1c6c81dde0c774cc5"
+        },
+        {
+          "path": "src/maxIndex.js",
+          "blob": "87da1a2c48b87096a44883ef7f72b3a8cdd2991a"
+        },
+        {
+          "path": "src/mean.js",
+          "blob": "ff6fc461f6c9c1023a6b2af20601df21b80de997"
+        },
+        {
+          "path": "src/median.js",
+          "blob": "2604df878b3e412f83b067d9babb3b81149b1339"
+        },
+        {
+          "path": "src/merge.js",
+          "blob": "a368002876bb4b47eb04acfbcedf120028fb0194"
+        },
+        {
+          "path": "src/min.js",
+          "blob": "df88bfb2676e32bec9e7ff3416aa3c5d65a585d3"
+        },
+        {
+          "path": "src/minIndex.js",
+          "blob": "5c07d1ead978be18312c5fd4cdb22852d452a56e"
+        },
+        {
+          "path": "src/mode.js",
+          "blob": "386be57988a33dce5cfa70396573bfd8dfd48c5a"
+        },
+        {
+          "path": "src/nice.js",
+          "blob": "1ef2de74a2f1ecd73ecf28384ebe9b84bb128e67"
+        },
+        {
+          "path": "src/number.js",
+          "blob": "f282cdfb7b697a6e95bb79500fc31e6dd4680336"
+        },
+        {
+          "path": "src/pairs.js",
+          "blob": "bfaafece59c7e059ebf471d4db6da5c6b7fb5a03"
+        },
+        {
+          "path": "src/permute.js",
+          "blob": "f050865cbdb4b1205c34c255348b0c843793c56e"
+        },
+        {
+          "path": "src/quantile.js",
+          "blob": "75d97268e92a23478021df6a7697218fea8e25d9"
+        },
+        {
+          "path": "src/quickselect.js",
+          "blob": "19dbb4670eff563fc8a4514f5e94990091897d68"
+        },
+        {
+          "path": "src/range.js",
+          "blob": "5b86b561d771889456b63d7c70e7c591856a392f"
+        },
+        {
+          "path": "src/rank.js",
+          "blob": "44fb675bafa56bffba3df9ff0dc28c9c96de1cb8"
+        },
+        {
+          "path": "src/reduce.js",
+          "blob": "3b49cf56b2823f7ecb4964d75eb5a7ca0b884aa8"
+        },
+        {
+          "path": "src/reverse.js",
+          "blob": "da6742cf276c9dc0a896a8828d76e3ec080fc354"
+        },
+        {
+          "path": "src/scan.js",
+          "blob": "9c538f8a1894f9d3697dcf387d5c299ebf1ee30e"
+        },
+        {
+          "path": "src/shuffle.js",
+          "blob": "426cdac065a9b3a40aade00bcac4780aa718690e"
+        },
+        {
+          "path": "src/some.js",
+          "blob": "0b8f98b914d815854a04b04bbd43a85599131d22"
+        },
+        {
+          "path": "src/sort.js",
+          "blob": "14541beb75344728acaae85e545bbf292c7f9895"
+        },
+        {
+          "path": "src/subset.js",
+          "blob": "8a1c56407ef3d476e67af176b82ac09b2d31f82e"
+        },
+        {
+          "path": "src/sum.js",
+          "blob": "0720e2a1f8d6a5e4e5995093a18394455598263d"
+        },
+        {
+          "path": "src/superset.js",
+          "blob": "d178e9c24acc926e3bc9b9da4dafe03df57d0ed0"
+        },
+        {
+          "path": "src/ticks.js",
+          "blob": "5868d8d20b312bd901fd3bc595d2ea9afdae2a37"
+        },
+        {
+          "path": "src/transpose.js",
+          "blob": "de6caebdee8087ef4de340d24d70314c62ce9fca"
+        },
+        {
+          "path": "src/union.js",
+          "blob": "57c20b108b0fb2aedb26c01c9d109416a5869698"
+        },
+        {
+          "path": "src/variance.js",
+          "blob": "2428bf85fbd3a79c2f1558b960171707a0b42386"
+        },
+        {
+          "path": "src/zip.js",
+          "blob": "48cfb425abd9ede84035a697124fb9433c6838ec"
+        }
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "id": "holdout-date-fns-0",
+      "group": "external-ts",
+      "repository": "date-fns/date-fns",
+      "ref": "a9739fb3e5384a810e90d7376446f6d84ecc5029",
+      "path": "pkgs/core/src/getDecade/index.ts",
+      "blob": "f08ccec58fe4deda3a31edac6559fac9a9b5b64d"
+    },
+    {
+      "id": "holdout-date-fns-1",
+      "group": "external-ts",
+      "repository": "date-fns/date-fns",
+      "ref": "a9739fb3e5384a810e90d7376446f6d84ecc5029",
+      "path": "pkgs/core/src/isMatch/index.ts",
+      "blob": "d1cee854a3767511263b1a560d61a1f7fb0d5d45"
+    },
+    {
+      "id": "holdout-date-fns-2",
+      "group": "external-ts",
+      "repository": "date-fns/date-fns",
+      "ref": "a9739fb3e5384a810e90d7376446f6d84ecc5029",
+      "path": "pkgs/core/src/eachWeekendOfInterval/index.ts",
+      "blob": "19dcd36abb2f4f08b440248a32c5cb57ca295174"
+    },
+    {
+      "id": "holdout-date-fns-3",
+      "group": "external-ts",
+      "repository": "date-fns/date-fns",
+      "ref": "a9739fb3e5384a810e90d7376446f6d84ecc5029",
+      "path": "pkgs/core/src/previousSunday/index.ts",
+      "blob": "91aa09df2ce863eeb107f5986c1d64a1060cd0ce"
+    },
+    {
+      "id": "holdout-umbrella-0",
+      "group": "external-ts",
+      "repository": "thi-ng/umbrella",
+      "ref": "926cde29285ab2264c424ebf5f64968aa5b09fc5",
+      "path": "packages/math/src/interval.ts",
+      "blob": "3f7cb58923e397005c54f4954174ef5bb00a6274"
+    },
+    {
+      "id": "holdout-umbrella-1",
+      "group": "external-ts",
+      "repository": "thi-ng/umbrella",
+      "ref": "926cde29285ab2264c424ebf5f64968aa5b09fc5",
+      "path": "packages/math/src/ratio.ts",
+      "blob": "617487867d879906fc8312f6d0f721d3f51eed61"
+    },
+    {
+      "id": "holdout-umbrella-2",
+      "group": "external-ts",
+      "repository": "thi-ng/umbrella",
+      "ref": "926cde29285ab2264c424ebf5f64968aa5b09fc5",
+      "path": "packages/math/src/step.ts",
+      "blob": "667d28d4e74df35f8cc643a9567a5fa989a45bcb"
+    },
+    {
+      "id": "holdout-umbrella-3",
+      "group": "external-ts",
+      "repository": "thi-ng/umbrella",
+      "ref": "926cde29285ab2264c424ebf5f64968aa5b09fc5",
+      "path": "packages/math/src/solve.ts",
+      "blob": "9903b88a9172b95be93f3ae3332cb6ab607479b5"
+    },
+    {
+      "id": "holdout-d3-array-0",
+      "group": "external-js",
+      "repository": "d3/d3-array",
+      "ref": "24c015e4d894ee44af6cf6a2cc9e300b1885b0d9",
+      "path": "src/fsum.js",
+      "blob": "4a8e1cfc1fd2628e9d5c5e15c898bfdb717d44ea"
+    },
+    {
+      "id": "holdout-d3-array-1",
+      "group": "external-js",
+      "repository": "d3/d3-array",
+      "ref": "24c015e4d894ee44af6cf6a2cc9e300b1885b0d9",
+      "path": "src/blur.js",
+      "blob": "7021cbf3dcad811256178278fcd0384b9fb93375"
+    },
+    {
+      "id": "holdout-d3-array-2",
+      "group": "external-js",
+      "repository": "d3/d3-array",
+      "ref": "24c015e4d894ee44af6cf6a2cc9e300b1885b0d9",
+      "path": "src/shuffle.js",
+      "blob": "426cdac065a9b3a40aade00bcac4780aa718690e"
+    },
+    {
+      "id": "holdout-d3-array-3",
+      "group": "external-js",
+      "repository": "d3/d3-array",
+      "ref": "24c015e4d894ee44af6cf6a2cc9e300b1885b0d9",
+      "path": "src/superset.js",
+      "blob": "d178e9c24acc926e3bc9b9da4dafe03df57d0ed0"
+    }
+  ],
+  "octane": {
+    "repository": "chromium/octane",
+    "ref": "570ad1ccfe86e3eecba0636c8f932ac08edec517",
+    "base": "9d6e3dee5da3fab948afab164154d24004835e08",
+    "suites": []
+  },
+  "generated": {
+    "seed": 1267830071,
+    "perFamily": 6,
+    "families": [
+      "numeric",
+      "bitwise",
+      "record",
+      "alias",
+      "owned-array",
+      "closure",
+      "cross-generation",
+      "collection",
+      "exception",
+      "control"
+    ]
+  },
+  "protocol": {
+    "primary": "CIR first, then Graph only if CIR compilation/link fails; never choose by observed speed or retry a wrong result",
+    "inputs": [
+      0,
+      1,
+      2,
+      7,
+      19,
+      37,
+      101,
+      257
+    ],
+    "warmups": 8,
+    "samples": 12,
+    "processes": 3,
+    "tieThreshold": 0.05,
+    "hotGeneratedInput": 26000,
+    "externalRepeats": 24000
+  },
+  "limits": "72 cases. Held-out source paths disjoint from G4; generated template families correlated with G4. Octane G4 is retained separately."
+}
