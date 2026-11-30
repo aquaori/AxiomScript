@@ -68,7 +68,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   const scalarParam=p=>paramKind(p)!==null;
   const modules=[],seen=new Set(),initializing=new Set(),initOrder=[],imports=[],rows=[],constants=new Map(),staticValues=new Map(),deferredClasses=new Map(),valueFns=new Set(),valueAbi=[];
   const classes=new Map(),methods=new Map(),stringKeys=new Map();let thisId=null;
-  let tupleBindings=new Map(),aggregateOutput=null;
+  let tupleBindings=new Map(),nullableRecords=new Map(),nullableReads=new WeakSet(),aggregateOutput=null;
   let recordBindings=new Map(),recordArrays=new Map(),recordViews=new Map(),closures=new Map(),maps=new Map(),narrow=new Map(),views=new Map(),unions=new Map(),vectors=new Map(),vectorCallbacks=[],hoistedVars=new Map();
   function visit(src){
     if(project&&initializing.has(src))fail(src,'cyclic runtime module initialization unsupported');
@@ -344,6 +344,47 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     }
     check(n.body);return {symbol:candidate,decl,length:next++};
   }
+  // A nullable snapshot is encoded as presence + scalar fields. Reading
+  // its fields requires a separate, syntactic must-present control-flow
+  // check; TypeScript assertions/narrowing alone are insufficient.
+  function nullTest(n){
+    while(ts.isParenthesizedExpression(n))n=n.expression;
+    if(ts.isIdentifier(n)&&nullableRecords.has(resolve(n)))return {sym:resolve(n),yes:true};
+    if(ts.isPrefixUnaryExpression(n)&&n.operator===ts.SyntaxKind.ExclamationToken){const x=nullTest(n.operand);return x?{...x,yes:!x.yes}:null;}
+    if(ts.isBinaryExpression(n)&&[ts.SyntaxKind.EqualsEqualsEqualsToken,ts.SyntaxKind.ExclamationEqualsEqualsToken].includes(n.operatorToken.kind)){
+      const x=n.left.kind===ts.SyntaxKind.NullKeyword?n.right:n.right.kind===ts.SyntaxKind.NullKeyword?n.left:null;
+      if(x&&ts.isIdentifier(x)&&nullableRecords.has(resolve(x)))return {sym:resolve(x),yes:n.operatorToken.kind===ts.SyntaxKind.ExclamationEqualsEqualsToken};
+    }
+    return null;
+  }
+  function branchFacts(facts,test,yes){
+    const result=new Set(facts);if(test){if(test.yes===yes)result.add(test.sym);else result.delete(test.sym);}return result;
+  }
+  function condition(n){const t=nullTest(n);if(!t)return expr(n);const v=variable(nullableRecords.get(t.sym));return t.yes?v:{op:'unary',operator:'!',value:v};}
+  function checkNullable(n){
+    function read(x,facts){
+      if(ts.isPropertyAccessExpression(x)&&ts.isIdentifier(x.expression)&&nullableRecords.has(resolve(x.expression))){
+        if(!facts.has(resolve(x.expression)))fail(x,'nullable snapshot read requires dominating presence test');nullableReads.add(x);
+      }
+      if(ts.isConditionalExpression(x)){
+        read(x.condition,facts);const t=nullTest(x.condition);read(x.whenTrue,branchFacts(facts,t,true));read(x.whenFalse,branchFacts(facts,t,false));return;
+      }
+      if(ts.isFunctionLike(x))fail(x,'nullable snapshot cannot enter nested function');
+      ts.forEachChild(x,c=>read(c,facts));
+    }
+    function statement(x,facts){
+      if(ts.isBlock(x)){let current=facts;for(const child of x.statements){if(current===null)break;current=statement(child,current);}return current;}
+      if(ts.isReturnStatement(x)){if(x.expression)read(x.expression,facts);return null;}
+      if(ts.isIfStatement(x)){
+        read(x.expression,facts);const t=nullTest(x.expression),a=statement(x.thenStatement,branchFacts(facts,t,true)),b=x.elseStatement?statement(x.elseStatement,branchFacts(facts,t,false)):branchFacts(facts,t,false);
+        return a===null?b:b===null?a:new Set([...a].filter(x=>b.has(x)));
+      }
+      if(ts.isWhileStatement(x)){read(x.expression,facts);statement(x.statement,facts);return facts;}
+      if(ts.isForStatement(x)){for(const e of [x.initializer,x.condition,x.incrementor])if(e)read(e,facts);statement(x.statement,facts);return facts;}
+      read(x,facts);return facts;
+    }
+    if(ts.isBlock(n.body))statement(n.body,new Set());else read(n.body,new Set());
+  }
   // Snapshot aggregates may be materialized for a statically resolved
   // helper only if its parameter has no identity/mutation/escape use.
   // Each materialization is local; no host object is reconstructed as a
@@ -352,6 +393,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     if(!ts.isIdentifier(e))return null;
     const sym=resolve(e),tuple=tupleBindings.get(sym),record=recordBindings.get(sym);
     if(!tuple&&!record)return null;
+    if(nullableRecords.has(sym))fail(e,'nullable snapshot helper forwarding unsupported');
     const row=rows.find(r=>r.functionName===target),p=row?.n.parameters[i];
     if(!p||!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken)fail(e,'snapshot helper requires a fixed plain parameter');
     const ps=resolve(p.name);
@@ -801,6 +843,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   }
   function expr(n){
     if(ts.isParenthesizedExpression(n))return expr(n.expression);
+    if((ts.isPrefixUnaryExpression(n)||ts.isBinaryExpression(n))&&nullTest(n))return condition(n);
     if(ts.isNumericLiteral(n))return num(Number(n.text.replaceAll('_','')));
     if(n.kind===ts.SyntaxKind.TrueKeyword||n.kind===ts.SyntaxKind.FalseKeyword)return {op:'bool',value:n.kind===ts.SyntaxKind.TrueKeyword};
     if(n.kind===ts.SyntaxKind.NullKeyword)return {op:'null'};
@@ -854,6 +897,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       }
       const record=ts.isIdentifier(n.expression)?recordBindings.get(resolve(n.expression)):null;
       if(record){
+        if(nullableRecords.has(resolve(n.expression))&&!nullableReads.has(n))fail(n,'nullable snapshot read requires dominating presence test');
         const field=record.get(n.name.text);if(!field)fail(n,'unknown scalar value ABI field');
         return {op:'var',id:field.id};
       }
@@ -862,7 +906,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     }
     if(ts.isPrefixUnaryExpression(n)&&([ts.SyntaxKind.MinusToken,ts.SyntaxKind.ExclamationToken].includes(n.operator)||graphNumeric&&n.operator===ts.SyntaxKind.TildeToken))
       return {op:'unary',operator:n.operator===ts.SyntaxKind.MinusToken?'-':n.operator===ts.SyntaxKind.TildeToken?'~':'!',value:expr(n.operand)};
-    if(ts.isConditionalExpression(n))return {op:'conditional',cond:expr(n.condition),yes:expr(n.whenTrue),no:expr(n.whenFalse)};
+    if(ts.isConditionalExpression(n))return {op:'conditional',cond:condition(n.condition),yes:expr(n.whenTrue),no:expr(n.whenFalse)};
     if(ts.isBinaryExpression(n)){
       const op=n.operatorToken.getText(sf);
       if(op==='==='||op==='!=='){const l=unionAccess(n.left),r=unionAccess(n.right);if(l&&n.left.name.text===l.tag&&stringLiteral(n.right))return arith(op,expr(n.left),stringId(n.right.text));if(r&&n.right.name.text===r.tag&&stringLiteral(n.left))return arith(op,stringId(n.left.text),expr(n.right));}
@@ -1055,7 +1099,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     const status=v=>spec.aliases?.length?num(v):{op:'bool',value:v!==0};
     if(value.kind===ts.SyntaxKind.NullKeyword&&spec.nullable)return [node(n,{op:'return',value:status(0)})];
     if(ts.isIdentifier(value)&&spec.aliasSymbols?.has(resolve(value)))return [node(n,{op:'return',value:status(2+spec.aliasSymbols.get(resolve(value)))})];
-    if(ts.isConditionalExpression(value))return [node(n,{op:'if',cond:expr(value.condition),yes:aggregateReturn(n,value.whenTrue),no:aggregateReturn(n,value.whenFalse)})];
+    if(ts.isConditionalExpression(value))return [node(n,{op:'if',cond:condition(value.condition),yes:aggregateReturn(n,value.whenTrue),no:aggregateReturn(n,value.whenFalse)})];
     let items=[];
     if(spec.kind==='tuple'&&ts.isArrayLiteralExpression(value)){
       for(const e of value.elements){
@@ -1069,6 +1113,11 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       }
     }else if(spec.kind==='record'&&ts.isObjectLiteralExpression(value)){
       for(const prop of value.properties){
+        if(ts.isSpreadAssignment(prop)&&ts.isIdentifier(prop.expression)){
+          const sym=resolve(prop.expression),fields=recordBindings.get(sym),logical=spec.logical[spec.paramSymbols.get(sym)];
+          if(!fields||logical?.kind!=='record')fail(prop,'record spread requires exact plain snapshot input');
+          logical.exactOwn=true;items.push(...[...fields].map(([name,f])=>({name,kind:f.kind,value:variable(f.id)})));continue;
+        }
         if(!ts.isPropertyAssignment(prop)&&!ts.isShorthandPropertyAssignment(prop))fail(prop,'aggregate return requires fresh plain data literal');
         const key=name(prop.name),e=ts.isPropertyAssignment(prop)?prop.initializer:prop.name;
         const t=checker.getTypeAtLocation(e),k=scalarType(t)??(t.flags&ts.TypeFlags.NumberLike?'num':null);
@@ -1098,7 +1147,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       if(loop&&early)return [node(n,{op:'assign',id:early.result,value:expr(n.expression)}),node(n,{op:'assign',id:early.flag,value:{op:'bool',value:true}}),node(n,{op:'break'})];
       return [node(n,{op:'return',value:expr(n.expression)})];
     }
-    if(ts.isIfStatement(n))return [node(n,{op:'if',cond:expr(n.expression),yes:stmts(n.thenStatement,loop),no:n.elseStatement?stmts(n.elseStatement,loop):[]})];
+    if(ts.isIfStatement(n))return [node(n,{op:'if',cond:condition(n.expression),yes:stmts(n.thenStatement,loop),no:n.elseStatement?stmts(n.elseStatement,loop):[]})];
     if(ts.isWhileStatement(n)){
       const c=n.expression;
       if(graphNumeric&&inferJS&&ts.isBinaryExpression(c)&&['<','>','<=','>=','===','!=='].includes(c.operatorToken.getText(sf))&&ts.isPrefixUnaryExpression(c.left)&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(c.left.operator)&&ts.isIdentifier(c.left.operand)){
@@ -1128,7 +1177,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   const functions=[],inline_functions=[];
   const body=n=>ts.isBlock(n.body)?[...[...hoistedVars.values()].map(v=>node(v.decl,{op:'declare',id:v.id})),...stmts(n.body)]:aggregateOutput?aggregateReturn(n.body,n.body):[node(n.body,{op:'return',value:expr(n.body)})];
   for(const {n,source,functionName,exported,valueABI} of activeRows){
-    sf=source;tupleBindings=new Map();aggregateOutput=null;recordBindings=new Map();recordArrays=new Map();recordViews=new Map();closures=new Map();
+    sf=source;tupleBindings=new Map();nullableRecords=new Map();nullableReads=new WeakSet();aggregateOutput=null;recordBindings=new Map();recordArrays=new Map();recordViews=new Map();closures=new Map();
     hoistedVars=prepareVar(n);maps=prepareMaps(n);narrow=prepareNarrow(n);views=prepareViews(n);unions=prepareUnions(n);vectors=prepareVectors(n);const local=prepareClosures(n);closures=local.local;
     if(local.rows.length&&(valueABI||n.parameters.some(p=>!scalarParam(p)||bufferType(paramType(p)))))fail(n,'local closures currently require a scalar enclosing ABI');
     for(const row of local.rows){
@@ -1148,11 +1197,15 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         const k=paramKind(p);logical.push({kind:k});return [{id:id(p.name),kind:k}];
       }
       if(!valueABI||!p.type)fail(p,'object boundary requires explicit @axsValue scalar-record ABI');
-      let t=checker.getTypeAtLocation(p.name);
+      let t=checker.getTypeAtLocation(p.name),nullable=false;
+      if(t.isUnion()){
+        const rest=t.types.filter(x=>!(x.flags&ts.TypeFlags.Null));
+        if(rest.length===1&&rest.length!==t.types.length){nullable=true;t=rest[0];}
+      }
       const tuple=tupleLayout(t);
-      if(tuple){const fields=tuple.map(f=>({...f,id:next++}));tupleBindings.set(resolve(p.name),fields);logical.push({kind:'tuple',fields:tuple});return fields.map(({id,kind})=>({id,kind}));}
+      if(tuple){if(nullable)fail(p,'nullable tuple snapshot unsupported');const fields=tuple.map(f=>({...f,id:next++}));tupleBindings.set(resolve(p.name),fields);logical.push({kind:'tuple',fields:tuple});return fields.map(({id,kind})=>({id,kind}));}
       const isArray=checker.isArrayType(t);
-      if(isArray){t=checker.getTypeArguments(t)[0];if(!t)fail(p,'unknown record array element type');}
+      if(isArray){if(nullable)fail(p,'nullable array snapshot unsupported');t=checker.getTypeArguments(t)[0];if(!t)fail(p,'unknown record array element type');}
       const props=checker.getPropertiesOfType(t);
       if(!(t.flags&ts.TypeFlags.Object)||checker.getSignaturesOfType(t,ts.SignatureKind.Call).length||checker.getIndexInfosOfType(t).length||!props.length||props.length>32)fail(p,'value ABI requires a fixed scalar record of 1..32 fields');
       const fields=new Map();
@@ -1168,10 +1221,13 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         recordArrays.set(resolve(p.name),array);logical.push({kind:'record_array',fields:layout});
         return [{id:array.id,kind:'buffer'}];
       }
-      recordBindings.set(resolve(p.name),fields);
-      logical.push({kind:'record',fields:[...fields].map(([name,v])=>({name,kind:v.kind}))});
+      const sym=resolve(p.name);recordBindings.set(sym,fields);
+      const layout=[...fields].map(([name,v])=>({name,kind:v.kind}));
+      if(nullable){const present=next++;nullableRecords.set(sym,present);logical.push({kind:'nullable_record',fields:layout});return [{id:present,kind:'bool'},...fields.values()];}
+      logical.push({kind:'record',fields:layout});
       return [...fields.values()];
     });
+    if(nullableRecords.size)checkNullable(n);
     if(output){
       if(output.kind==='numeric_array'&&params.some(p=>p.kind==='buffer'))fail(n,'dynamic result retry requires scalar or flat snapshot inputs only');
       const aliasSymbols=new Map();
@@ -1193,7 +1249,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         if(ts.isBlock(n.body))aliases(n.body);else inspect(n.body);
         if(aliasSymbols.size){output.aliases=[...aliasSymbols.values()];ret='num';}
       }
-      aggregateOutput={...output,id:next++,aliasSymbols,...(output.kind==='numeric_array'?{vector:resultVector(n)}:{})};params.push({id:aggregateOutput.id,kind:'buffer'});
+      aggregateOutput={...output,id:next++,aliasSymbols,logical,paramSymbols:new Map(n.parameters.map((p,i)=>[resolve(p.name),i])),...(output.kind==='numeric_array'?{vector:resultVector(n)}:{})};params.push({id:aggregateOutput.id,kind:'buffer'});
     }
     if(valueABI)valueAbi.push({name:functionName,params:logical,ret,...(output?{output}:{})});
     if(!ret)fail(n,'exported functions require number or boolean return');

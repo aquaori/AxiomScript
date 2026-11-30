@@ -5,7 +5,7 @@ import {aggregateBatchSpecs} from './aggregate-batch.mjs';
 const aggregateDecl=f=>'export function '+f.name+'_aggregate_batch(input: Float64Array, output: Float64Array, tags: Float64Array): void;';
 const batchDecl=f=>'export function '+f.name+'_batch(input: Float64Array, output: Float64Array'+Array.from({length:f.buffers||0},(_,i)=>', shared'+i+': Float64Array').join('')+'): void;';
 const type=k=>k==='num'?'number':k==='bool'?'boolean':'Float64Array';
-const paramType=p=>p.kind==='tuple'?'readonly ['+p.fields.map(f=>type(f.kind)).join(', ')+']':p.kind==='record_array'?'ReadonlyArray<'+paramType({...p,kind:'record'})+'>':p.kind==='record'?'{ '+p.fields.map(f=>'readonly '+JSON.stringify(f.name)+': '+type(f.kind)).join('; ')+' }':type(p.kind);
+const paramType=p=>p.kind==='tuple'?'readonly ['+p.fields.map(f=>type(f.kind)).join(', ')+']':p.kind==='record_array'?'ReadonlyArray<'+paramType({...p,kind:'record'})+'>':p.kind==='nullable_record'?paramType({...p,kind:'record'})+' | null':p.kind==='record'?'{ '+p.fields.map(f=>'readonly '+JSON.stringify(f.name)+': '+type(f.kind)).join('; ')+' }':type(p.kind);
 function writeValueFacade(result,out,valueABI){
   if(!valueABI.length)return;
   const logical=new Map(valueABI.map(f=>[f.name,f]));
@@ -15,13 +15,14 @@ function writeValueFacade(result,out,valueABI){
     "import {types} from 'node:util';",
     "const raw=createRequire(import.meta.url)("+JSON.stringify('./'+path.basename(out))+");",
     "const specs="+JSON.stringify(specs)+";",
-    "function recordValues(v,fields){",
+    "function recordValues(v,fields,exactOwn=false){",
     "  if(!v||typeof v!=='object'||types.isProxy(v))throw new TypeError('AXS value record requires a non-proxy plain data object');",
     "  const proto=Object.getPrototypeOf(v);",
     "  if(proto!==Object.prototype&&proto!==null)throw new TypeError('AXS value record prototype');",
+    "  if(exactOwn){const keys=Reflect.ownKeys(v);if(keys.length!==fields.length||keys.some((k,i)=>k!==fields[i].name))throw new TypeError('AXS record spread requires exact ordered own fields');}",
     "  return fields.map(f=>{",
     "    const d=Object.getOwnPropertyDescriptor(v,f.name);",
-    "    if(!d||!Object.hasOwn(d,'value')||typeof d.value!==(f.kind==='num'?'number':'boolean'))throw new TypeError('AXS value record field '+f.name);",
+    "    if(!d||!Object.hasOwn(d,'value')||exactOwn&&!d.enumerable||typeof d.value!==(f.kind==='num'?'number':'boolean'))throw new TypeError('AXS value record field '+f.name);",
     "    return d.value;",
     "  });",
     "}",
@@ -47,7 +48,8 @@ function writeValueFacade(result,out,valueABI){
     "      }",
     "      values.push(packed);continue;",
     "    }",
-    "    if(p.kind==='record'){values.push(...recordValues(v,p.fields));continue;}",
+    "    if(p.kind==='nullable_record'){values.push(v!==null,...(v===null?p.fields.map(f=>f.kind==='bool'?false:0):recordValues(v,p.fields,p.exactOwn)));continue;}",
+    "    if(p.kind==='record'){values.push(...recordValues(v,p.fields,p.exactOwn));continue;}",
     "    values.push(v);",
     "  }",
     "  return values;",
