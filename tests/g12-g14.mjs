@@ -12,11 +12,12 @@ try{
  ['map','export function run(n:number):number{const m=new Map<number,number>();let s=0;for(let i=0;i<n;i++){const k=(i%17)-9;m.set(k,i+1);s+=m.get(k)??0;if(i%3===0){m.delete(k);s+=m.get(k)??11;}}return s+m.size;}',[0,1,7,127,1024,10000]],
  ['map-edge','export function run(n:number):number{const m=new Map<number,number>();m.set(n,7);m.set(0,11);m.set(n,13);return (m.get(n)??0)+m.size*100+(m.get(0)??0);}',[-0,0,-7,0.5,NaN,Infinity,-Infinity,2**53]],
  ['map-delete','export function run(n:number):number{const m=new Map<number,number>();m.set(n,1);m.delete(n);m.delete(n);m.set(n,-0);return m.get(n)??2;}',[-0,0,NaN,Infinity,-Infinity,7]],
+ ['map-growth','export function run(n:number):number{const m=new Map<number,number>();let s=0;for(let i=0;i<n;i++)m.set(i-7,i);for(let i=0;i<n;i++){if(i%2===0)m.delete(i-7);s+=m.get(i-7)??-1;}for(let i=0;i<n;i++)m.set(i+n,i+1);return s+m.size;}',[0,1,17,127,1024,10000]],
  ['map-cycle','export function run(n:number):number{const m=new Map<number,number>();m.set(1,n);return m.get(1)??0;}',[NaN,-0,Infinity,-Infinity,1]]
  ];
  for(const [id,s,inputs] of cases){
   fs.writeFileSync(file,s);const ref=await oracle(s),r=compileRegionGraph(file,{entries:['run'],dynamicMaps:id.startsWith('map'),referenceLoops:true});
-  assert(r.functions.find(f=>f.name==='run').referenceLoops);
+  assert(id.startsWith('map')?r.functions.find(f=>f.name==='run').nativeMaps===1:r.functions.find(f=>f.name==='run').referenceLoops);
   const bin=linkRegionGraph(r,path.join(dir,id),{entry:'run'}),san=bin+'-san';
   run(process.env.CLANG||'clang',['-O1','-fsanitize=address,undefined',bin+'.c','-lm','-o',san]);
   for(const x of inputs)for(const exe of [bin,san]){assert(Object.is(num(run(exe,[x])),ref(x)),id+' '+arg(x));checks++;}
@@ -24,7 +25,7 @@ try{
  for(const s of [
   'export function run(n:number):number{const m=new Map<number,number>();const x=m;x.set(1,n);return x.size;}',
   'export function run(n:number):number{const m=new Map<number,number>();m.set(n,1);return m.get(n)!;}',
-  'export function run(n:number):number{const m=new Map<number,number>();m.set(n,1);return m.get(n)??n+1;}'
+  'export function run(n:number):number{const m=new Map<number,number>();m.set(n,1);return m.has(n)?1:0;}'
  ]){fs.writeFileSync(file,s);assert.throws(()=>compileRegionGraph(file,{entries:['run'],dynamicMaps:true}));}
  console.log('G12_TEST '+JSON.stringify({checks,negative:3,asanUbsan:true}));
  const s='export function run(x:number):number{return x*x+3*x-2;} export function flag(x:number,b:boolean):boolean{return b&&x>0;}';

@@ -6,6 +6,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {linkNative} from './pgo.mjs';
 import {extractHIR} from './frontend.mjs';
+import {nativeMapC} from './native-map.mjs';
 import {createHash} from 'node:crypto';
 const hirDigest=hir=>createHash('sha256').update(JSON.stringify(hir)).digest('hex');
 const fail=m=>{throw Error('AXS-G2: '+m)};
@@ -48,13 +49,13 @@ function expandReferenceHelpers(hir,inlineScalar,hotCalls=null,referenceLoops=fa
    const body=h.body.slice(0,-1);
    for(const node of body)walk(node,z=>{
     if(['return','inline'].includes(z.op)||!referenceLoops&&['while','break','continue'].includes(z.op))fail('reference helper requires single terminal return; loops require referenceLoops');
-    if(z.op==='let'||z.op==='declare')fresh(z.id);
+    if(z.op==='let'||z.op==='declare'||z.op==='map_init')fresh(z.id);
    });
    const scope=[...stack,h.name],expanded=clone(body,locals,scope),result=clone(h.body.at(-1).value,locals,scope);
    return {op:'inline',callee:h.name,params:h.params.map(id=>locals.get(id)),args,body:expanded,result,paramKinds:h.paramKinds,retKind:h.retKind};
   }
   const y=Object.fromEntries(Object.entries(x).map(([k,v])=>[k,clone(v,map,stack)]));
-  if(map&&['let','declare','assign','var'].includes(x.op)){
+  if(map&&['let','declare','assign','var','map_init','map_set','map_delete','map_get','map_size'].includes(x.op)){
    if(!map.has(x.id))fail('reference helper uses external local');
    y.id=map.get(x.id);
   }
@@ -141,7 +142,8 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks){
     case 'num':if(!/^[a-f0-9]{16}$/.test(e.bits))fail('invalid numeric literal');bind(t,'num');break;
     case 'bool':if(typeof e.value!=='boolean')fail('invalid bool');bind(t,'bool');break;
     case 'null':ref(t);break;
-    case 'var':if(!env.has(e.id))fail('unknown or out-of-scope variable');unify(t,vars.get(e.id).t);break;
+    case 'var':if(!env.has(e.id)||root(vars.get(e.id).t).k==='map')fail('unknown or out-of-scope variable');unify(t,vars.get(e.id).t);break;
+    case 'map_size':case 'map_get':if(!env.has(e.id)||root(vars.get(e.id).t).k!=='map')fail('map not in scope');bind(t,'num');if(e.op==='map_get'){bind(sub(e.key),'num');bind(sub(e.fallback),'num');}break;
     case 'object':{const s=shape(e.fields);bind(t,'r'+s.id);for(const fld of e.fields)unify(s.fields.get(fld.name),sub(fld.value));break;}
     case 'get':{const a=ref(sub(e.object));pending.push({a,key:e.field,t,read:true,depth});break;}
     case 'unary':{if(!['-','!','~'].includes(e.operator))fail('unsupported unary');const a=sub(e.value);if(e.operator==='!'){bind(t,'bool');}else{bind(a,'num');bind(t,'num');}break;}
@@ -166,6 +168,8 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks){
      const sub=e=>expr(e,env,depth);
      switch(x.op){
       case 'let':declare(x.id,sub(x.value),!!x.mutable,env);break;
+      case 'map_init':declare(x.id,bind(tv(),'map'),false,env);break;
+      case 'map_set':case 'map_delete':if(!env.has(x.id)||root(vars.get(x.id).t).k!=='map')fail('map not in scope');bind(sub(x.key),'num');if(x.op==='map_set')bind(sub(x.value),'num');break;
       case 'declare':declare(x.id,tv(),true,env);break;
       case 'assign':if(!env.has(x.id)||!vars.get(x.id).mutable)fail('invalid assignment');unify(vars.get(x.id).t,sub(x.value));break;
       case 'set':case 'update_field':{
@@ -243,7 +247,8 @@ function audit(f,a,signatures){
    case 'num':same(t,'num');break;
    case 'bool':same(t,'bool');break;
    case 'null':if(!isRef(t))fail('audit: null kind');break;
-   case 'var':if(!env.has(x.id)||forbidden.has(x.id))fail('audit: invalid reference scope');same(t,env.get(x.id));break;
+   case 'var':if(!env.has(x.id)||forbidden.has(x.id)||env.get(x.id)==='map')fail('audit: invalid reference scope');same(t,env.get(x.id));break;
+   case 'map_size':case 'map_get':same(env.get(x.id),'map');same(t,'num');if(x.op==='map_get'){same(sub(x.key),'num');same(sub(x.fallback),'num');}break;
    case 'object':{
     if(!/^r\d+$/.test(t))fail('audit: invalid object kind');
     const fields=a.schema[Number(t.slice(1))].fields;
@@ -274,6 +279,8 @@ function audit(f,a,signatures){
    const sub=v=>e(v,env,forbidden);
    switch(x.op){
     case 'let':decl(x.id,sub(x.value),env);break;
+    case 'map_init':decl(x.id,'map',env);break;
+    case 'map_set':case 'map_delete':same(env.get(x.id),'map');same(sub(x.key),'num');if(x.op==='map_set')same(sub(x.value),'num');break;
     case 'declare':decl(x.id,a.bindings.get(x.id)?.kind,env);break;
     case 'assign':if(!env.has(x.id)||forbidden.has(x.id)||!a.bindings.get(x.id).mutable)fail('audit: invalid assignment');same(env.get(x.id),sub(x.value));break;
     case 'set':case 'update_field':{
@@ -632,6 +639,8 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
     case 'bool':return temp(k,e.value?'1':'0');
     case 'null':return temp(k,'0');
     case 'var':return temp(k,'v'+e.id,exact(e));
+    case 'map_size':return temp(k,'(double)map'+e.id+'.live');
+    case 'map_get':{const key=expr(e.key),v=temp(k,'0');line('if(!axs_map_get(&map'+e.id+','+nv(e.key,key)+',&'+v+')){');line(v+' = '+expr(e.fallback)+';');line('}');return v;}
     case 'object':{
       const i=Number(k.slice(1)),s=p[i],v=new Map();
       for(const f of e.fields)v.set(f.name,expr(f.value));
@@ -688,6 +697,9 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
  const block=(xs,mark=null,outerScope=new Set(),loopScope=null)=>{
   const scope=new Set(outerScope);
   for(const x of xs)switch(x.op){
+   case 'map_init':line('axs_map_reset(&map'+x.id+');');scope.add(x.id);break;
+   case 'map_set':{const key=expr(x.key),v=expr(x.value);line('if(!axs_map_set(&map'+x.id+','+nv(x.key,key)+','+nv(x.value,v)+')){*status=2;goto done;}');break;}
+   case 'map_delete':{const key=expr(x.key);line('axs_map_delete(&map'+x.id+','+nv(x.key,key)+');');break;}
    case 'let':{const v=expr(x.value);line((a.bindings.get(x.id).kind==='num'&&intBinding(x.id)?'int64_t':ct(a.bindings.get(x.id).kind))+' v'+x.id+' = '+v+';');scope.add(x.id);break;}
    case 'declare':line((a.bindings.get(x.id).kind==='num'&&intBinding(x.id)?'int64_t':ct(a.bindings.get(x.id).kind))+' v'+x.id+(gc&&isRef(a.bindings.get(x.id).kind)?'=0':'')+';');scope.add(x.id);break;
    case 'assign':{const v=expr(x.value);line('v'+x.id+' = '+v+';');break;}
@@ -709,6 +721,7 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
  const ret=ct(f.ret),params=f.params.map(x=>ct(x.kind)+' v'+x.id);
  line(ret+' axs_graph_checked_'+name+'(int *status'+(instrument?', AXSGraphStats *stats':'')+(params.length?', '+params.join(', '):'')+'){');
  line('*status=0; '+ret+' result=0;');if(gc)line('size_t gc_since=0,gc_limit=128;');if(instrument)line('*stats=(AXSGraphStats){0};');
+ for(const [id,b] of a.bindings)if(b.kind==='map')line('AXSMap map'+id+'={0};');
  for(const s of p)line('Region'+s.id+' r'+s.id+'={0};');
  for(const r of rings){
    const s=p[r.id],cap=r.capacity,i=r.id;
@@ -720,6 +733,7 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
    line('size_t ring_cursor'+i+'=0;');
  }
  block(f.body,null,new Set(f.params.map(x=>x.id)));line('*status=4;');line('done:');
+ for(const [id,b] of a.bindings)if(b.kind==='map')line('free(map'+id+'.slots);');
  for(const s of p){if(stackIds.has(s.id))continue;if(gc)line('free(r'+s.id+'.alive);free(r'+s.id+'.mark);free(r'+s.id+'.nextFree);');if(s.layout==='aos')line('free(r'+s.id+'.rows);');else for(let j=0;j<s.fields.length;j++)if(s.fields[j].stored)line('free(r'+s.id+'.f'+j+');');}
  line('return result; }');
  line(ret+' axs_graph_'+name+'('+ (params.join(', ')||'void') +'){int status=0; '+(instrument?'AXSGraphStats stats; ':'')+ret+' v=axs_graph_checked_'+name+'(&status'+(instrument?', &stats':'')+(params.length?', '+f.params.map(x=>'v'+x.id).join(', '):'')+');if(status)abort();return v;}');
@@ -804,7 +818,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
   }
   const guarded=!extended&&guardedIntegers&&ranges.size>0;
   if(guarded&&feedback)fail('feedback and guards cannot combine');
-  functions.push({referenceLoops:extended,profileHotCalls:hotCalls?[...hotCalls]:null,localGC:!!gc,feedbackRanges:[...ranges],profileCapacity:[...initialCapacity],guardedIntegers:!!guarded,generationRing:group?{capacities:group.regions.map(r=>({shape:r.id,capacity:r.capacity})),roots:group.roots}:null,ringStorage:rings.length?(stackRing?'stack':'heap'):null,integerCounters:integers?.counters??0,boundedIntegerCounters:integers?.boundedCounters??0,certifiedIntegerLoops:integers?.certifiedLoops??0,integerStorage:!!(integerStorage&&integers),ringCapacity:ring?.capacity??null,pinnedSlots:ring?.pinnedSlots??0,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size,provenanceMarks:a.provenance.size});
+  functions.push({nativeMaps:[...a.bindings.values()].filter(b=>b.kind==='map').length,referenceLoops:extended,profileHotCalls:hotCalls?[...hotCalls]:null,localGC:!!gc,feedbackRanges:[...ranges],profileCapacity:[...initialCapacity],guardedIntegers:!!guarded,generationRing:group?{capacities:group.regions.map(r=>({shape:r.id,capacity:r.capacity})),roots:group.roots}:null,ringStorage:rings.length?(stackRing?'stack':'heap'):null,integerCounters:integers?.counters??0,boundedIntegerCounters:integers?.boundedCounters??0,certifiedIntegerLoops:integers?.certifiedLoops??0,integerStorage:!!(integerStorage&&integers),ringCapacity:ring?.capacity??null,pinnedSlots:ring?.pinnedSlots??0,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size,provenanceMarks:a.provenance.size});
   // Different functions may use different schemas; scope generated helpers
   // via deterministic function prefix, not user-controlled identifiers.
   const prefix='g'+functions.length+'_';
@@ -832,7 +846,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  const numeric='static int axs_i32_guard(double x){return x>=-2147483648.0&&x<=2147483647.0&&trunc(x)==x&&(x!=0.0||!signbit(x));}\nstatic uint32_t axs_u32(double x){if(x>=-4294967296.0&&x<4294967296.0)return (uint32_t)(int64_t)x;'+(bitwiseBits?bitU32:legacyU32)+'}\nstatic int64_t axs_signed_i(uint32_t x){return x>=UINT32_C(2147483648)?(int64_t)x-INT64_C(4294967296):(int64_t)x;}\nstatic double axs_signed(uint32_t x){return (double)axs_signed_i(x);}\nstatic double axs_and(double a,double b){return axs_signed(axs_u32(a)&axs_u32(b));}\nstatic double axs_or(double a,double b){return axs_signed(axs_u32(a)|axs_u32(b));}\nstatic double axs_xor(double a,double b){return axs_signed(axs_u32(a)^axs_u32(b));}\nstatic double axs_shl(double a,double b){return axs_signed(axs_u32(a)<<(axs_u32(b)&31));}\nstatic double axs_ushr(double a,double b){return (double)(axs_u32(a)>>(axs_u32(b)&31));}\nstatic double axs_shr_bits(uint32_t x,uint32_t b){uint32_t n=b&31;uint32_t y=x>>n;if(n&&(x&UINT32_C(2147483648)))y|=UINT32_MAX<<(32-n);return axs_signed(y);}\n';
  const pre='#include <stdint.h>\n#include <float.h>\n_Static_assert(sizeof(double)==8 && DBL_MANT_DIG==53 && DBL_MAX_EXP==1024, "binary64 required");\n#include <stddef.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\nstatic double axs_bits(uint64_t u){double d;memcpy(&d,&u,8);return d;}\nstatic double axs_min(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)||signbit(b)?-0.0:0.0;return a<b?a:b;}\nstatic double axs_max(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)&&signbit(b)?-0.0:0.0;return a>b?a:b;}\n';
  const feedbackCode=feedback?'static uint64_t axs_feedback_counts['+Math.max(1,trace.length)+'];\nstatic void axs_feedback_hit(size_t i){if(axs_feedback_counts[i]<UINT64_MAX)axs_feedback_counts[i]++;}\nstatic void axs_feedback_max(size_t i,size_t n){if(n>axs_feedback_counts[i])axs_feedback_counts[i]=n;}\nuint64_t axs_feedback_value(size_t i){return i<'+trace.length+'?axs_feedback_counts[i]:0;}\n':'';
- return {version:1,backend:'region-graph-c',instrument,feedback,feedbackEvents:trace,hir,functions,c:pre+numeric+feedbackCode+(instrument?'typedef struct {size_t objects,resets,peakLive,peakBytes;} AXSGraphStats;\nstatic void axs_graph_peak(AXSGraphStats *s,size_t live,size_t bytes){if(live>s->peakLive)s->peakLive=live;if(bytes>s->peakBytes)s->peakBytes=bytes;}\n':'')+prototypes+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; acyclic scalar calls and bounded internal reference helper specialization; no external references; checked handles; function/iteration region lifetime and bounded-age ring; not end-to-end formally verified'};
+ return {version:1,backend:'region-graph-c',instrument,feedback,feedbackEvents:trace,hir,functions,c:pre+numeric+(functions.some(f=>f.nativeMaps)?nativeMapC:'')+feedbackCode+(instrument?'typedef struct {size_t objects,resets,peakLive,peakBytes;} AXSGraphStats;\nstatic void axs_graph_peak(AXSGraphStats *s,size_t live,size_t bytes){if(live>s->peakLive)s->peakLive=live;if(bytes>s->peakBytes)s->peakBytes=bytes;}\n':'')+prototypes+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; acyclic scalar calls and bounded internal reference helper specialization; no external references; checked handles; function/iteration region lifetime and bounded-age ring; not end-to-end formally verified'};
 }
 export function compileRegionGraph(file,{entries,dynamicMaps=false,...opts}={}){return compileGraphHIR(extractHIR(file,{entries,graphNumeric:true,dynamicMaps}),{...opts,referenceLoops:opts.referenceLoops||dynamicMaps});}
 export function linkRegionGraph(result,out,{entry,opt='3',pgoTrain}={}){
