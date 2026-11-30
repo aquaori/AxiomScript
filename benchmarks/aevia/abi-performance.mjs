@@ -8,7 +8,7 @@ const require=createRequire(path.join(root,'package.json')),esbuild=require('esb
 const git=args=>{const p=spawnSync('git',['-C',root,...args],{encoding:'utf8'});assert.equal(p.status,0,p.stderr);return p.stdout.trim();};
 assert.equal(git(['rev-parse','HEAD']),manifest.commit);assert.equal(git(['status','--porcelain','--untracked-files=no']),'');
 const opts={projectRoot:root,projectConfig:path.join(root,manifest.tsconfig),semanticAudit:true,scalarInline:true,joint:true,boundedMaps:true,narrowArrays:true};
-const variants={baseline:{},static:{specializedFacade:true},lto:{lto:true},combined:{lto:true,specializedFacade:true}};
+const variants={baseline:{},static:{specializedFacade:true},lto:{lto:true},combined:{lto:true,specializedFacade:true},scratch:{specializedFacade:true,reuseResultBuffer:true},scratchLto:{specializedFacade:true,reuseResultBuffer:true,lto:true}};
 const modules=new Map(),rows=[];
 async function oracle(name,privateNames=[]){
  if(modules.has(name))return modules.get(name);
