@@ -21,8 +21,8 @@ let checks=0;
 try{
  for(const [name,source,cap] of cases){
   fs.writeFileSync(file,source);const oracle=await js(source);
-  for(const opts of [{},{ringReuse:false},{extentChecks:true},{layout:'soa'}]){
-   const r=compileRegionGraph(file,{entries:['run'],...opts});const f=r.functions.find(f=>f.name==='run');assert.equal(f.ringCapacity,opts.ringReuse===false?null:cap,name);assert.equal(f.pinnedSlots,opts.ringReuse!==false&&name==='retain'?1:0);
+  for(const opts of [{},{ringReuse:false},{extentChecks:true},{layout:'soa'},{ringStack:false},{layout:'soa',ringStack:false}]){
+   const r=compileRegionGraph(file,{entries:['run'],...opts});const f=r.functions.find(f=>f.name==='run');assert.equal(f.ringCapacity,opts.ringReuse===false?null:cap,name);assert.equal(f.pinnedSlots,opts.ringReuse!==false&&name==='retain'?1:0);assert.equal(f.ringStorage,opts.ringReuse===false||cap===null?null:opts.ringStack===false?'heap':'stack');
    const bin=linkRegionGraph(r,path.join(dir,name+'-'+checks),{entry:'run'});
    for(const n of [0,1,2,3,17,33,101,10000]){assert.equal(number(exec(bin,[n])),oracle(n),name);checks++;}
   }
@@ -48,6 +48,28 @@ try{
   const s='export function run(a:number,b:number):number{return a '+op+' b;}';
   fs.writeFileSync(file,s);const f=await js(s),r=compileRegionGraph(file),bin=linkRegionGraph(r,path.join(dir,'op-'+ops.indexOf(op)));
   for(const args of inputs){assert(Object.is(number(exec(bin,args)),f(...args)),op+' '+args);checks++;}
+ }
+ // Independently validate the emitted ToUint32 helper against V8 on raw
+ // binary64 samples, including negative zero, NaNs, subnormals and wide exponents.
+ if(os.endianness()==='LE'){
+  fs.writeFileSync(file,'export function run(x:number):number{return x>>>0;}');
+  const count=262144,buf=Buffer.alloc(count*12);let seed=0x91bc2a45;
+  const rnd=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return seed>>>0;};
+  for(let i=0;i<count;i++){
+   const o=i*12;
+   if(i%3===0)buf.writeDoubleLE((rnd()|0)/8,o);
+   else if(i%3===1){buf.writeUInt32LE(rnd(),o);buf.writeUInt32LE(rnd(),o+4);}
+   else buf.writeDoubleLE((rnd()|0)*2**(rnd()%55-5),o);
+   if(i<12)buf.writeDoubleLE([0,-0,NaN,Infinity,-Infinity,2**32,-(2**32),2**53,-(2**53),2**84,-(2**84),Number.MIN_VALUE][i],o);
+   buf.writeUInt32LE(buf.readDoubleLE(o)>>>0,o+8);
+  }
+  const input=path.join(dir,'numeric.bin');fs.writeFileSync(input,buf);
+  for(const bitwiseBits of [false,true]){
+   const r=compileRegionGraph(file,{bitwiseBits}),src=path.join(dir,'u32-'+bitwiseBits+'.c'),bin=src.slice(0,-2);
+   fs.writeFileSync(src,r.c+'\n#include <stdio.h>\nint main(int argc,char **argv){if(argc!=2)return 2;FILE *f=fopen(argv[1],"rb");if(!f)return 3;for(size_t i=0;i<'+count+';i++){double x;uint32_t y;int status=0;if(fread(&x,8,1,f)!=1||fread(&y,4,1,f)!=1)return 4;double v=axs_graph_checked_run(&status,x);if(status||v!=(double)y)return 5;}fclose(f);return 0;}');
+   const b=spawnSync(process.env.CLANG||'clang',['-O2','-g','-fno-fast-math','-ffp-contract=off','-fsanitize=address,undefined',src,'-lm','-o',bin],{encoding:'utf8'});assert.equal(b.status,0,b.stderr);
+   exec(bin,[input]);checks+=count;
+  }
  }
  const truth='export function run(n:number):boolean{return !!n;}';fs.writeFileSync(file,truth);
  const tr=linkRegionGraph(compileRegionGraph(file),path.join(dir,'truth'));
