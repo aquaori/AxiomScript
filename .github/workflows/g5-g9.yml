@@ -32,6 +32,13 @@ jobs:
         run: |
           node benchmarks/g4/stats.test.mjs
           node tests/g5-g9.mjs
+      - name: Matched-host optimization ablation
+        run: node benchmarks/g4/ablation.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: axs-g5-matched-ablation
+          path: build/g4-ablation/report.json
   joint:
     needs: verify
     strategy:
