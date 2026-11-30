@@ -39,7 +39,7 @@ for(const fixture of fixtures){
  try{
   const c=compileIR(file,{...opts,entries:[fixture.name],valueEntries:[fixture.name]});row.compiled=true;
   const binary=linkAddon(c,path.join(out,fixture.name+'.node'),{opt:'3'});row.linked=true;
-  const ax=(await import(pathToFileURL(binary+'.mjs').href))[fixture.name];
+  const sdk=await import(pathToFileURL(binary+'.mjs').href),ax=sdk[fixture.name];
   const expected=cases.map(a=>js(...a));for(let i=0;i<cases.length;i++){const got=ax(...cases[i]);assert.deepEqual(got,expected[i],'case '+i);if(fixture.alias)assert.equal(got===cases[i][1],expected[i]===cases[i][1],'alias '+i);row.correct++;}
   row.validated=true;
   // Include all facade marshaling and result materialization costs.
@@ -48,8 +48,22 @@ for(const fixture of fixtures){
   const samples={v8:[],nativeFacade:[]};
   for(let i=0;i<9;i++)for(const [k,fn] of (i%2?[['nativeFacade',ax],['v8',js]]:[['v8',js],['nativeFacade',ax]])){const start=performance.now();assert(Object.is(run(fn),want));samples[k].push(performance.now()-start);}
   const med=a=>[...a].sort((x,y)=>x-y)[Math.floor(a.length/2)];row.timing={samples,ratio:med(samples.v8)/med(samples.nativeFacade)};
+  const abi=c.hir.value_abi.find(x=>x.name===fixture.name),bulk=sdk[fixture.name+'_aggregate_batch'];
+  if(bulk&&abi.output&&!abi.output.aliases?.length){
+   const fields=abi.output.fields,arity=abi.params.reduce((s,p)=>s+(p.fields?.length??1),0),width=fields.length;
+   const pack=()=>Float64Array.from(cases.flatMap(a=>a.flatMap((v,i)=>abi.params[i].fields?abi.params[i].fields.map(f=>Number(v[f.name])):[Number(v)])));
+   const input=pack(),nativeOut=new Float64Array(cases.length*width),nativeTags=new Float64Array(cases.length),oracleOut=new Float64Array(nativeOut.length),oracleTags=new Float64Array(nativeTags.length);
+   const v8=()=>{for(let i=0;i<cases.length;i++){const v=js(...cases[i]);oracleTags[i]=v===null?0:1;for(let k=0;k<width;k++)oracleOut[i*width+k]=v===null?0:Number(v[fields[k].name]);}};
+   const resident=()=>bulk(input,nativeOut,nativeTags),packRun=()=>bulk(pack(),nativeOut,nativeTags);
+   v8();resident();assert.deepEqual(nativeOut,oracleOut);assert.deepEqual(nativeTags,oracleTags);
+   const engines={v8,resident,pack:packRun},names=Object.keys(engines),times=Object.fromEntries(names.map(k=>[k,[]]));
+   for(const f of Object.values(engines))for(let i=0;i<5;i++)f();
+   for(let i=0;i<9;i++)for(let j=0;j<names.length;j++){const k=names[(i+j)%names.length],start=performance.now();engines[k]();times[k].push(performance.now()-start);}
+   assert.deepEqual(nativeOut,oracleOut);assert.deepEqual(nativeTags,oracleTags);
+   row.batch={rows:cases.length,arity,width,times,residentVsV8:med(times.v8)/med(times.resident),packVsV8:med(times.v8)/med(times.pack)};
+  }
  }catch(e){row.error=String(e.message??e).slice(0,4000);}
- rows.push(row);console.log('SCENE_AGGREGATE '+JSON.stringify({...row,timing:row.timing&&{ratio:row.timing.ratio}}));
+ rows.push(row);console.log('SCENE_AGGREGATE '+JSON.stringify({...row,timing:row.timing&&{ratio:row.timing.ratio},batch:row.batch&&{rows:row.batch.rows,residentVsV8:row.batch.residentVsV8,packVsV8:row.batch.packVsV8}}));
 }
 assert.equal(git(['status','--porcelain','--untracked-files=no']),'');
 const summary={source:manifest.commit,total:rows.length,compiled:rows.filter(x=>x.compiled).length,linked:rows.filter(x=>x.linked).length,validated:rows.filter(x=>x.validated).length,cases:rows.reduce((n,x)=>n+x.cases,0),correct:rows.reduce((n,x)=>n+x.correct,0),scope:'unchanged source, nine original functions; facade cost included; not whole-engine restoration'};

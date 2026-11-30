@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
+import {aggregateBatchSpecs} from './aggregate-batch.mjs';
+const aggregateDecl=f=>'export function '+f.name+'_aggregate_batch(input: Float64Array, output: Float64Array, tags: Float64Array): void;';
 const batchDecl=f=>'export function '+f.name+'_batch(input: Float64Array, output: Float64Array'+Array.from({length:f.buffers||0},(_,i)=>', shared'+i+': Float64Array').join('')+'): void;';
 const type=k=>k==='num'?'number':k==='bool'?'boolean':'Float64Array';
 const paramType=p=>p.kind==='tuple'?'readonly ['+p.fields.map(f=>type(f.kind)).join(', ')+']':p.kind==='record_array'?'ReadonlyArray<'+paramType({...p,kind:'record'})+'>':p.kind==='record'?'{ '+p.fields.map(f=>'readonly '+JSON.stringify(f.name)+': '+type(f.kind)).join('; ')+' }':type(p.kind);
@@ -57,17 +59,21 @@ function writeValueFacade(result,out,valueABI){
     if(logical.has(f.name))continue; // raw record batches use the flattened ABI, not the logical facade.
     source.push("const bulk"+i+"=raw["+JSON.stringify(f.name+'_batch')+"];","export {bulk"+i+" as "+f.name+"_batch};");
   }
+  const aggregateBatches=aggregateBatchSpecs(result.exports,valueABI);
+  for(const [i,f] of aggregateBatches.entries())source.push('const agg'+i+'=raw['+JSON.stringify(f.name+'_aggregate_batch')+'];','export {agg'+i+' as '+f.name+'_aggregate_batch};');
   fs.writeFileSync(out+'.mjs',source.join('\n')+'\n');
-  fs.writeFileSync(out+'.d.mts',specs.map(f=>'export function '+f.name+'('+f.params.map((p,i)=>'arg'+i+': '+paramType(p)).join(', ')+'): '+(f.output?(f.output.kind==='numeric_array'?'number[]':f.output.kind==='tuple'?'['+f.output.fields.map(f=>type(f.kind)).join(', ')+']':'{ '+f.output.fields.map(f=>JSON.stringify(f.name)+': '+type(f.kind)).join('; ')+' }')+(f.output.nullable?' | null':''):type(f.ret))+';').concat((result.batch_exports||[]).filter(f=>!logical.has(f.name)).map(batchDecl)).join('\n')+'\n');
+  fs.writeFileSync(out+'.d.mts',specs.map(f=>'export function '+f.name+'('+f.params.map((p,i)=>'arg'+i+': '+paramType(p)).join(', ')+'): '+(f.output?(f.output.kind==='numeric_array'?'number[]':f.output.kind==='tuple'?'['+f.output.fields.map(f=>type(f.kind)).join(', ')+']':'{ '+f.output.fields.map(f=>JSON.stringify(f.name)+': '+type(f.kind)).join('; ')+' }')+(f.output.nullable?' | null':''):type(f.ret))+';').concat((result.batch_exports||[]).filter(f=>!logical.has(f.name)).map(batchDecl)).concat(aggregateBatches.map(aggregateDecl)).join('\n')+'\n');
 }
 export function writeMetadata(result,out,target){
   const hash=s=>createHash('sha256').update(s).digest('hex');
   const valueABI=result.hir?.value_abi||[];
-  const meta={version:1,target,exports:result.exports,batchExports:result.batch_exports||[],valueABI,checkedNative:!!result.checked_native,dependencies:result.hir?.dependencies||null,effects:result.effects||null,llvmSha256:hash(result.llvm),binarySha256:hash(fs.readFileSync(out))};
+  const aggregateBatches=target==='addon'?aggregateBatchSpecs(result.exports,valueABI):[];
+  const meta={version:1,target,aggregateBatches,exports:result.exports,batchExports:result.batch_exports||[],valueABI,checkedNative:!!result.checked_native,dependencies:result.hir?.dependencies||null,effects:result.effects||null,llvmSha256:hash(result.llvm),binarySha256:hash(fs.readFileSync(out))};
   fs.writeFileSync(out+'.manifest.json',JSON.stringify(meta,null,2)+'\n');
   if(target==='addon'){
     const declarations=result.exports.map(f=>'export function '+f.name+'('+f.params.map((k,i)=>'arg'+i+': '+type(k)).join(', ')+'): '+type(f.ret)+';');
     for(const f of result.batch_exports||[])declarations.push(batchDecl(f));
+    for(const f of aggregateBatches)declarations.push(aggregateDecl(f));
     fs.writeFileSync(out+'.d.ts',declarations.join('\n')+'\n');
     writeValueFacade(result,out,valueABI);
   }

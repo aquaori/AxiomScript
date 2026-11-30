@@ -2,10 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {writeMetadata} from './metadata.mjs';
+import {aggregateBatchSpecs,aggregateBatchBody} from './aggregate-batch.mjs';
 const ctype=k=>k==='num'?'double':'int';
 export function wrapper(exports,batches=[],checked=false,valueABI=[]){
-  const aggregate=new Map(valueABI.filter(f=>f.output).map(f=>[f.name,f.output]));
-  const names=[...exports.map(f=>f.name),...batches.flatMap(f=>[f.name+'_batch',...(f.soa?[f.name+'_soa']:[])])];if(new Set(names).size!==names.length)throw Error('addon public export collision');
+  const aggregate=new Map(valueABI.filter(f=>f.output).map(f=>[f.name,f.output])),aggregateBatches=aggregateBatchSpecs(exports,valueABI);
+  const names=[...exports.map(f=>f.name),...batches.flatMap(f=>[f.name+'_batch',...(f.soa?[f.name+'_soa']:[])]),...aggregateBatches.map(f=>f.name+'_aggregate_batch')];if(new Set(names).size!==names.length)throw Error('addon public export collision');
   const symbol=checked?'axs_checked_':'axs_fn_';
   const out=['#include <node_api.h>','#include <stdbool.h>','#include <stdint.h>','#define CHECK(x) do { if ((x)!=napi_ok) { napi_throw_error(env,0,"AXS N-API operation failed"); return NULL; } } while(0)'];
   out.push('static int buffer(napi_env,napi_value,double**,size_t*);');
@@ -62,9 +63,16 @@ export function wrapper(exports,batches=[],checked=false,valueABI=[]){
       }
     }
   }
+  for(const f of aggregateBatches){
+    out.push('static int aggregate_'+f.name+'(const double *input,double *output,double *tags,uint32_t rows){',aggregateBatchBody(f,symbol,checked),'}',
+      'static napi_value aggregate_wrap_'+f.name+'(napi_env env,napi_callback_info info){size_t argc=4,n=0,m=0,r=0;napi_value args[4],result;double *input=NULL,*output=NULL,*tags=NULL;CHECK(napi_get_cb_info(env,info,&argc,args,NULL,NULL));',
+      'if(argc!=3||!buffer(env,args[0],&input,&n)||!buffer(env,args[1],&output,&m)||!buffer(env,args[2],&tags,&r)||r>'+f.maxRows+'u||n!=r*'+f.arity+'u||m!=r*'+f.width+'u||overlaps(input,n,output,m)||overlaps(input,n,tags,r)||overlaps(output,m,tags,r)){napi_throw_type_error(env,0,"AXS aggregate batch capacity or overlap");return NULL;}',
+      'int status=aggregate_'+f.name+'(input,output,tags,(uint32_t)r);if(status==10){napi_throw_type_error(env,0,"AXS aggregate batch boolean lane");return NULL;}if(status){napi_throw_error(env,0,"AXS aggregate batch native error");return NULL;}CHECK(napi_get_undefined(env,&result));return result;}');
+  }
   out.push('static napi_value init(napi_env env,napi_value exports){');
   for(const f of exports)out.push('  napi_value fn_'+f.name+';CHECK(napi_create_function(env,"'+f.name+'",NAPI_AUTO_LENGTH,wrap_'+f.name+',NULL,&fn_'+f.name+'));CHECK(napi_set_named_property(env,exports,"'+f.name+'",fn_'+f.name+'));');
   for(const f of batches){out.push('napi_value bulkfn_'+f.name+';CHECK(napi_create_function(env,"'+f.name+'_batch",NAPI_AUTO_LENGTH,bulk_'+f.name+',NULL,&bulkfn_'+f.name+'));CHECK(napi_set_named_property(env,exports,"'+f.name+'_batch",bulkfn_'+f.name+'));');if(f.soa)out.push('napi_value soafn_'+f.name+';CHECK(napi_create_function(env,"'+f.name+'_soa",NAPI_AUTO_LENGTH,soa_'+f.name+',NULL,&soafn_'+f.name+'));CHECK(napi_set_named_property(env,exports,"'+f.name+'_soa",soafn_'+f.name+'));');}
+  for(const f of aggregateBatches)out.push('napi_value agg_'+f.name+';CHECK(napi_create_function(env,"'+f.name+'_aggregate_batch",NAPI_AUTO_LENGTH,aggregate_wrap_'+f.name+',NULL,&agg_'+f.name+'));CHECK(napi_set_named_property(env,exports,"'+f.name+'_aggregate_batch",agg_'+f.name+'));');
   out.push('  return exports;}','NAPI_MODULE(axs,init)');
   return out.join('\n')+'\n';
 }

@@ -1,6 +1,7 @@
 // Stable checked C ABI. No JS engine is linked into these SDKs.
 // Static cross-target builds are freestanding scalar CIR only.
 import fs from 'node:fs';import path from 'node:path';import {spawnSync} from 'node:child_process';import {createHash} from 'node:crypto';
+import {aggregateBatchSpecs,aggregateBatchBody} from './aggregate-batch.mjs';
 import {compileHIR,invoke,linkIR} from './axs.mjs';import {extractHIR} from './frontend.mjs';import {compileRegionGraph} from './region-graph.mjs';
 const clang=()=>process.env.CLANG||'clang';
 function run(bin,args){const r=spawnSync(bin,args,{encoding:'utf8',timeout:120000,maxBuffer:8*1024*1024});if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'exit '+r.status);return r.stdout;}
@@ -11,7 +12,8 @@ const validName=n=>/^[A-Za-z_][A-Za-z0-9_]*$/.test(n);
 export function sdkSources(result,backend){
  const exports=backend==='cir'?result.exports:result.functions.filter(f=>f.exported);
  if(!exports.length||exports.some(f=>!validName(f.name)||!['num','bool'].includes(f.ret)||f.params.some(k=>!['num','bool','buffer'].includes(k))))throw Error('unsupported SDK ABI');
- const hasOwnedBuffers=exports.some(f=>f.params.includes('buffer'));const publicNames=['abi_version',...(hasOwnedBuffers?['buffer_create','buffer_destroy','buffer_view']:[]),...exports.flatMap(f=>[f.name,...(f.params.includes('buffer')?[f.name+'_ctx']:[])]),...(result.batch_exports||[]).flatMap(f=>[f.name+'_batch',...(f.soa?[f.name+'_soa']:[])])];if(new Set(publicNames).size!==publicNames.length)throw Error('SDK public symbol collision');
+ const aggregateBatches=aggregateBatchSpecs(exports,result.hir?.value_abi??[]);
+ const hasOwnedBuffers=exports.some(f=>f.params.includes('buffer'));const publicNames=['abi_version',...(hasOwnedBuffers?['buffer_create','buffer_destroy','buffer_view']:[]),...exports.flatMap(f=>[f.name,...(f.params.includes('buffer')?[f.name+'_ctx']:[])]),...(result.batch_exports||[]).flatMap(f=>[f.name+'_batch',...(f.soa?[f.name+'_soa']:[])]),...aggregateBatches.map(f=>f.name+'_aggregate_batch')];if(new Set(publicNames).size!==publicNames.length)throw Error('SDK public symbol collision');
  const header=['#ifndef AXS_SDK_V1_H','#define AXS_SDK_V1_H','#include <stdint.h>','#if defined(_WIN32) && defined(AXS_SDK_BUILD_DLL)','#define AXS_API __declspec(dllexport)','#elif defined(_WIN32) && defined(AXS_SDK_USE_DLL)','#define AXS_API __declspec(dllimport)','#else','#define AXS_API','#endif','#ifdef __cplusplus','extern "C" {','#endif','enum { AXS_OK=0, AXS_BAD_ARGUMENT=10, AXS_NATIVE_ERROR=11 };','AXS_API uint32_t axs_sdk_abi_version(void);'];
  const body=['#include "axs_sdk.h"','#include <stddef.h>','uint32_t axs_sdk_abi_version(void){return 1;}'];
  const hasBuffers=exports.some(f=>f.params.includes('buffer'));
@@ -47,8 +49,13 @@ export function sdkSources(result,backend){
   body.push('return axs_batch_'+f.name+'(input,output,rows'+extras.map(i=>',s'+i+',n'+i).join('')+')?AXS_NATIVE_ERROR:AXS_OK;}');
   if(f.soa){if(f.buffers)throw Error('SoA cannot share mutable buffers');const cols=Array.from({length:f.arity},(_,i)=>i),proto='int32_t axs_sdk_'+f.name+'_soa('+cols.flatMap(i=>['const double *c'+i,'uint32_t n'+i]).join(', ')+',double *output,uint32_t rows)';header.push('AXS_API '+proto+';');body.push('extern int32_t axs_batch_soa_'+f.name+'('+cols.map(()=> 'const double*').join(',')+',double*,uint32_t);',proto+'{if(rows>10000000u||(rows&&!output)||((uintptr_t)output%8u))return AXS_BAD_ARGUMENT;');for(const i of cols)body.push('if(n'+i+'!=rows||(rows&&!c'+i+')||((uintptr_t)c'+i+'%8u)||overlap(c'+i+',rows,output,rows))return AXS_BAD_ARGUMENT;');body.push('return axs_batch_soa_'+f.name+'('+cols.map(i=>'c'+i).join(',')+',output,rows)?AXS_NATIVE_ERROR:AXS_OK;}');}
  }
+ for(const f of aggregateBatches){
+  const proto='int32_t axs_sdk_'+f.name+'_aggregate_batch(const double *input,uint32_t input_len,double *output,uint32_t output_len,double *tags,uint32_t rows)';
+  header.push('/* Packed row-major input, '+f.width+' result fields per row, '+f.status+' */','AXS_API '+proto+';');
+  body.push(proto+'{if(rows>'+f.maxRows+'u||input_len!=(uint64_t)rows*'+f.arity+'u||output_len!=(uint64_t)rows*'+f.width+'u||(rows&&(!input||!output||!tags))||((uintptr_t)input%8u)||((uintptr_t)output%8u)||((uintptr_t)tags%8u)||overlap_bytes(input,(uint64_t)input_len*8u,output,(uint64_t)output_len*8u)||overlap_bytes(input,(uint64_t)input_len*8u,tags,(uint64_t)rows*8u)||overlap_bytes(output,(uint64_t)output_len*8u,tags,(uint64_t)rows*8u))return AXS_BAD_ARGUMENT;',aggregateBatchBody(f,sym,checked),'}');
+ }
  header.push('#ifdef __cplusplus','}','#endif','#endif');
- return {header:header.join('\n')+'\n',body:body.join('\n')+'\n',exports,batch};
+ return {header:header.join('\n')+'\n',body:body.join('\n')+'\n',exports,batch,aggregateBatches};
 }
 export function buildSDK(file,out,{backend='cir',entries,valueEntries,opt='3',triple,simd=false,wasm=false,dynamicMaps=false,referenceLoops=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false,nativeVectors=false,narrowArrays=false,projectRoot,projectConfig,inferJS=false}={}){
  if(backend!=='graph'&&nativeVectors)throw Error('native vectors require graph SDK');
@@ -72,6 +79,6 @@ export function buildSDK(file,out,{backend='cir',entries,valueEntries,opt='3',tr
  const artifacts=[lib,path.join(out,'axs_sdk.h')];
  if(!triple){const shared=path.join(out,process.platform==='win32'?'axs.dll':process.platform==='darwin'?'libaxs.dylib':'libaxs.so');run(clang(),[...flags,'-shared',...(process.platform==='win32'?['-DAXS_SDK_BUILD_DLL']:[]),src,wrap,...(process.platform==='win32'?[]:['-lm']),'-o',shared]);artifacts.push(shared);}
  if(wasm){if(backend!=='cir')throw Error('WASM SDK currently CIR only');const w=compileHIR(hir,{target:'wasm',batch:!hasAggregate,scalarInline:true,semanticAudit:true});const target=path.join(out,'axs.wasm');linkIR(w,target,{target:'wasm',opt});artifacts.push(target);}
- const report={version:1,abi:1,backend,platform:process.platform,arch:process.arch,triple:triple||null,simd,wasm,exports:s.exports,valueABI:r.hir?.value_abi??[],batches:s.batch,artifacts:artifacts.map(p=>({file:path.basename(p),bytes:fs.statSync(p).size,sha256:createHash('sha256').update(fs.readFileSync(p)).digest('hex')})),nativeOnly:true,globalGC:false,limits:'caller owns all borrowed buffer memory; nonzero status may leave prior writes; no external object handles; cross static archive is not executed unless target runner available; WASM uses existing export ABI'};
+ const report={version:1,abi:1,backend,platform:process.platform,arch:process.arch,triple:triple||null,simd,wasm,exports:s.exports,valueABI:r.hir?.value_abi??[],batches:s.batch,aggregateBatches:s.aggregateBatches,artifacts:artifacts.map(p=>({file:path.basename(p),bytes:fs.statSync(p).size,sha256:createHash('sha256').update(fs.readFileSync(p)).digest('hex')})),nativeOnly:true,globalGC:false,limits:'caller owns all borrowed buffer memory; nonzero status may leave prior writes; no external object handles; cross static archive is not executed unless target runner available; WASM uses existing export ABI'};
  fs.writeFileSync(path.join(out,'sdk.json'),JSON.stringify(report,null,2)+'\n');return report;
 }
