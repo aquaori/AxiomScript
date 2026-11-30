@@ -54,7 +54,7 @@ replacement can reuse storage when identity is unobservable.
 
 Supported source includes number/boolean functions, borrowed Float64Array
 parameters, scalar calls and recursion, structured internal reference helper inlining,
-transitive field effects, fixed-field objects, fixed arrays, local fixed and
+parameter-sensitive transitive field effects, module constants and arrow functions, fixed-field objects, fixed arrays, local fixed and
 bounded runtime-length Float64Array, checked numeric indexing with explicit
 nullish fallback, for/while, nested loops, unlabeled break/continue and scalar
 early loop return, named relative TS imports and compound field assignments.
@@ -62,11 +62,21 @@ early loop return, named relative TS imports and compound field assignments.
 Borrowed buffers may alias and mutate; the native addon checks view type, length,
 alignment, sharing and detachment. Raw native/WASM buffer callers must provide
 valid allocation extents. Use src/wasm-host.mjs for checked WASM handles.
-Runtime-owned arrays support lengths after truncation 0..4096; other lengths
-trap rather than reproducing JS exceptions. Native code explicitly allocates
-and frees; WASM reserves bounded per-site frame storage. Unsupported: arbitrary
-dynamic heap growth, arbitrary reference-valued ABI, closures, exceptions,
-async and labeled loop exits. No GC or implicit JS fallback is emitted.
+Runtime-owned arrays support lengths after truncation 0..4096. Checked native
+entries propagate allocation errors and free live resources in each frame;
+Node translates failures to exceptions. Legacy raw native entries and WASM
+still trap on failure. Native explicitly allocates and frees; WASM reserves
+bounded per-site frame storage. Unsupported: arbitrary dynamic heap growth,
+arbitrary reference-valued ABI, closures, general try/catch/finally, async and
+labeled loop exits. No GC or implicit JS fallback is emitted.
+
+Selected entry compilation: use --select NAME[,NAME] to compile a statically
+reachable subset of a type-checked module. --value-entries NAME[,NAME] opts
+into value snapshots for record arguments; numeric record arrays have a packed
+borrowed Float64Array raw ABI. The generated Node facade validates and copies
+plain data records. It does not preserve arbitrary object identity, mutation,
+getters or proxies. --batch on supports shared borrowed buffers and boolean
+outputs encoded as numeric 0/1.
 
 ## Commands
 
@@ -90,7 +100,8 @@ trusted OpenAI-compatible chat-completions URL, AXS_AGENT_MODEL to the model
 identifier, and optionally AXS_AGENT_API_KEY in the environment.
 
 ~~~sh
-node src/axs.mjs explore examples/loops.ts --agent on --out build/explore
+node src/axs.mjs explore examples/loops.ts --agent on --agent-lock build/agent.json --out build/explore
+node src/axs.mjs explore examples/loops.ts --replay on --agent-lock build/agent.json --out build/replay
 node src/axs.mjs repair unsupported.ts --agent on --out candidate.ts
 ~~~
 
@@ -100,7 +111,9 @@ model cannot execute tools, provide arbitrary LLVM, or bypass Rust verification.
 Explore compares validated proposals with deterministic baselines and falls back
 on provider failures. Repair never overwrites an existing file; a successful
 compile is NOT proof that a source rewrite preserves intended semantics. No
-real external model credential is needed for deterministic CI.
+real external model credential is needed for deterministic CI. Candidate locks
+bind source IR, compiler, configuration and selected output; replay re-verifies
+untrusted proposals without contacting a provider.
 
 ## Verification and experiments
 
@@ -114,6 +127,8 @@ node tests/repair.mjs
 node tests/generated.mjs
 node tests/addon.mjs
 node benchmarks/run.mjs
+node benchmarks/aevia/run.mjs
+node benchmarks/aevia/hit.mjs
 python3 research/ownerscript_frontier_experiment.py
 ~~~
 
@@ -131,7 +146,7 @@ frontend startup and serialization and do not isolate proof replay speed.
 - [Implementation status and outstanding proof obligations](docs/STATUS.md).
 - [Cross-session research and development log](docs/DEVLOG.md).
 - [PRF](docs/PRF.md), [PAC](docs/PAC.md), [JRRS](docs/JRRS.md).
-- Lean proves graph-cut soundness, abstract heap transition preservation, exact reachability, region and loop invariants. It does not yet prove
+- Lean proves executable finite/world-indexed cut-checker soundness, packed-record bounds, abstract heap transition preservation, exact reachability, region and loop invariants. It does not yet prove
   that TS extraction, CIR lowering, BDD algorithms, layout checking or LLVM
   lowering implement the formal model correctly.
 - CIR replay checks represented paths and actual heap edges, types, register and
