@@ -1,3 +1,5 @@
+import Lean
+
 /- Finite or infinite abstract graph, independent of any solver. -/
 universe u
 variable {V : Type u}
@@ -294,3 +296,49 @@ theorem byte_bound (i field stride count : Nat)
   AXSModel.index_byte_bound _ _ (element_bound i field stride count hi hf)
 
 end PackedRecord
+
+
+namespace OwnedInduction
+/- Integer model of the bounded owned-array loop. IEEE-754 exactness of
+   integer arithmetic in this range and correspondence to CIR remain separate
+   refinement obligations. -/
+theorem forward_initial (len : Int) (h : 0 ≤ len) : 0 ≤ (0 : Int) ∧ 0 ≤ len :=
+  ⟨Int.le_refl 0, h⟩
+
+theorem forward_step (len i : Int) (h₀ : 0 ≤ i) (h₁ : i < len)
+    (cap : len ≤ 4096) :
+    0 ≤ i ∧ i < len ∧ 0 ≤ i + 1 ∧ i + 1 ≤ len ∧ i + 1 ≤ 4096 := by
+  omega
+
+theorem reverse_initial (len : Int) (h₀ : 0 ≤ len) (h₁ : len ≤ 4096) :
+    -1 ≤ len - 1 ∧ len - 1 < len ∧ len - 1 ≤ 4095 := by
+  omega
+
+theorem reverse_step (len i : Int) (h₀ : 0 ≤ i) (h₁ : i < len)
+    (cap : len ≤ 4096) :
+    -1 ≤ i - 1 ∧ i - 1 < len ∧ i < 4096 := by
+  omega
+
+def writeAt (a : Nat → α) (i : Nat) (v : α) : Nat → α :=
+  fun k => if k = i then v else a k
+
+def fill (n : Nat) (a : Nat → α) (v : Nat → α) : Nat → α :=
+  match n with
+  | 0 => a
+  | n + 1 => writeAt (fill n a v) n (v n)
+
+theorem fill_written (n : Nat) (a v : Nat → α) (i : Nat)
+    (h : i < n) : fill n a v i = v i := by
+  induction n with
+  | zero => omega
+  | succ n ih =>
+    by_cases e : i = n
+    · simp [fill, writeAt, e]
+    · have less : i < n := by omega
+      simp [fill, writeAt, e, ih less]
+
+theorem initial_contents_unobservable (n : Nat) (a b v : Nat → α)
+    (i : Nat) (h : i < n) : fill n a v i = fill n b v i :=
+  (fill_written n a v i h).trans (fill_written n b v i h).symm
+
+end OwnedInduction
