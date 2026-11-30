@@ -24,13 +24,14 @@ try{
    if(c.name==='cross')assert.equal(f.schemas.length,2);
    if(c.name==='reset'||c.name==='breaks')assert(f.iterationMarks>=1,c.name);
    if(c.name==='escape'||c.name==='identity')assert.equal(f.iterationMarks,0,c.name);
-   if(c.name==='wide'&&layout==='auto')assert.equal(f.schemas[0].layout,'soa');
+   if(c.name==='wide'&&layout==='auto'){assert.equal(f.schemas[0].layout,'aos');assert.equal(f.schemas[0].storedFields,2);}
    if(c.name==='cycle'&&layout==='auto')assert.equal(f.schemas[0].layout,'aos');
    const bin=linkRegionGraph(result,path.join(dir,c.name+'-'+layout));
    for(const n of c.inputs){assert.equal(run(bin,[n]),js.run(n),c.name+' '+layout+' '+n);checks++;}
    if(layout==='auto'){
      const bad=structuredClone(result.functions);bad[0].schemas[0].fields[0].kind='bad';
      assert.throws(()=>compileGraphHIR(result.hir,{plan:bad}),/layout field mapping/);
+     const erased=structuredClone(result.functions);const hot=erased[0].schemas.flatMap(s=>s.fields).find(f=>f.reads>0);if(hot){hot.stored=false;assert.throws(()=>compileGraphHIR(result.hir,{plan:erased}),/observable field/);}
    }
    if(process.platform==='linux'&&layout==='auto'&&['cross','reset','cycle'].includes(c.name)){
     const asan=bin+'-asan',r=spawnSync(process.env.CLANG||'clang',['-O1','-g','-fsanitize=address,undefined',bin+'.c','-o',asan],{encoding:'utf8'});assert.equal(r.status,0,r.stderr);
@@ -38,6 +39,16 @@ try{
    }
   }
  }
+ // With pruning disabled, the conservative static selector can still
+ // select column storage for wide records with scalar-only observations.
+ const narrow='interface R{a:number;b:number;c:number;d:number;e:number} export function run(n:number):number{let s=0;for(let i=0;i<n;i++){const x:R={a:i,b:2,c:3,d:4,e:5};s+=x.a;}return s;}';
+ fs.writeFileSync(p,narrow);const col=compileRegionGraph(p,{prune:false});assert.equal(col.functions[0].schemas[0].layout,'soa');
+ const pruned=compileRegionGraph(p);assert.equal(pruned.functions[0].schemas[0].storedFields,1);
+ // Unobserved fields can be removed from physical storage, but the
+ // initializer must still evaluate, including dynamic object allocation.
+ const effects='interface L{x:number;other:L|null} export function run(n:number):number{let s=0;for(let i=0;i<n;i++){const a:L={x:i,other:{x:0,other:null}};s+=a.x;}return s;}';
+ fs.writeFileSync(p,effects);const ec=compileRegionGraph(p,{instrument:true});assert.equal(ec.functions[0].schemas[0].storedFields,1);
+
  // Instrumentation is built separately from timing. Repeated regions must
  // retain only one frame's high-water capacity, while an escaping list
  // remains live until return. Compare exact counts and checked result.
