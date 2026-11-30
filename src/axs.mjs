@@ -12,7 +12,7 @@ export function invoke(args,input){
   if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'AXS compiler failed');
   return r.stdout;
 }
-export function compileIR(file,{entries,valueEntries,...options}={}){return compileHIR(extractHIR(file,{entries,valueEntries}),options);}
+export function compileIR(file,{entries,valueEntries,boundedMaps=false,...options}={}){return compileHIR(extractHIR(file,{entries,valueEntries,boundedMaps}),options);}
 export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',frameBudget=65536,plan,batch=false,joint=false,induction=true,zeroElision=true}={}){
   if(!['native','wasm'].includes(target)||!Number.isSafeInteger(budget)||budget<1||budget>4096)throw Error('invalid target or budget');
   const args=['--target',target,'--budget',String(budget)];
@@ -107,7 +107,7 @@ async function main(){
     const out=await buildTarget(result);
     fs.writeFileSync(out+'.explore.json',JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));return;
   }
-  const result=compileIR(file,{target,entries,valueEntries,budget:Number(opts.budget||256),cache:opts.cache||(command==='dev'?'.axs/proofs.json':undefined),memory:opts.memory||'auto',frameBudget:Number(opts['frame-budget']||65536),plan:opts.plan,batch:opts.batch==='on',joint:opts.joint==='on',induction:opts.induction!=='off',zeroElision:opts['zero-elision']!=='off'});
+  const result=compileIR(file,{target,entries,valueEntries,budget:Number(opts.budget||256),cache:opts.cache||(command==='dev'?'.axs/proofs.json':undefined),memory:opts.memory||'auto',boundedMaps:aggressive,frameBudget:Number(opts['frame-budget']||65536),plan:opts.plan,batch:opts.batch==='on',joint:opts.joint==='on',induction:opts.induction!=='off',zeroElision:opts['zero-elision']!=='off'});
   if(command==='emit')process.stdout.write(result.llvm);
   else if(command==='analyze')console.log(JSON.stringify(result.cir,null,2));
   else if(command==='check')console.log('AXS verified CIR for '+result.exports.length+' exports');

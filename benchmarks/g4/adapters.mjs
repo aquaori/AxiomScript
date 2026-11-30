@@ -1,6 +1,19 @@
 // Frozen source bodies are unchanged. API drivers are chosen after
 // metadata-only selection from public signatures, without filtering cases.
 const specs={
+ 'holdout-date-fns-0':['getDecade','f(946684800000+i*86400000)'],
+ 'holdout-date-fns-1':['isMatch','f(i%2===0?"2000-01-01":"invalid","yyyy-MM-dd")?1:0'],
+ 'holdout-date-fns-2':['eachWeekendOfInterval','f({start:946684800000,end:946684800000+(i%31)*86400000}).length'],
+ 'holdout-date-fns-3':['previousSunday','f(946684800000+i*86400000).getTime()'],
+ 'holdout-umbrella-0':['clamp','f(i%97-48,-5,5)'],
+ 'holdout-umbrella-1':['simplifyRatio','', 'const r=f(i%31+1,i%17+1);sum+=r[0]+r[1];'],
+ 'holdout-umbrella-2':['step','f(i%11,i%7)'],
+ 'holdout-umbrella-3':['solveLinear','f(i%17-8,i%19)'],
+ 'holdout-d3-array-0':['fsum','f([i%97,1e16,1,-1e16])'],
+ 'holdout-d3-array-1':['blur','f([i%11,2,3,4],1)[0]'],
+ 'holdout-d3-array-2':['shuffler','f(()=>0.25)([i%11,2,3,4])[0]'],
+ 'holdout-d3-array-3':['default','f([i%11,2,3,4],[1,2])?1:0'],
+
  'external-date-fns-0':['getWeekOfMonth','f(946684800000+i*86400000)'],
  'external-date-fns-1':['previousSaturday','f(946684800000+i*86400000).getTime()'],
  'external-date-fns-2':['getMilliseconds','f(946684800000+i*73)'],

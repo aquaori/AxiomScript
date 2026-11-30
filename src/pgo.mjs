@@ -11,7 +11,7 @@ function run(bin,args,env=process.env,timeout=120000){
  if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'exit '+r.status+' from '+bin);
  return {stdout:r.stdout,stderr:r.stderr};
 }
-export function linkNative(flags,out,{pgoTrain}={}){
+export function linkNative(flags,out,{pgoTrain,projectOutput=s=>s}={}){
  const clang=process.env.CLANG||'clang';
  if(!pgoTrain){run(clang,[...flags,'-o',out]);return;}
  const bytes=fs.readFileSync(pgoTrain);if(bytes.length>1024*1024)throw Error('PGO training manifest too large');
@@ -26,11 +26,11 @@ export function linkNative(flags,out,{pgoTrain}={}){
  try{
   const bin=path.join(tmp,process.platform==='win32'?'train.exe':'train'),profile=path.join(tmp,'merged.profdata'),dir=path.join(tmp,'profiles');fs.mkdirSync(dir);
   run(clang,[...flags,'-fprofile-generate='+dir,'-o',bin]);
-  const expected=manifest.args.map(xs=>run(bin,xs,{...process.env,LLVM_PROFILE_FILE:path.join(dir,'run-%p-%m.profraw')},30000).stdout);
+  const expected=manifest.args.map(xs=>projectOutput(run(bin,xs,{...process.env,LLVM_PROFILE_FILE:path.join(dir,'run-%p-%m.profraw')},30000).stdout));
   const raws=fs.readdirSync(dir).filter(x=>x.endsWith('.profraw')).map(x=>path.join(dir,x));if(!raws.length)throw Error('PGO instrumentation produced no profile');
   run(profdata,['merge','-output='+profile,...raws]);
   const optimized=run(clang,[...flags,'-fprofile-use='+profile,'-Werror=profile-instr-out-of-date','-o',out]);
-  for(let i=0;i<manifest.args.length;i++)if(run(out,manifest.args[i],process.env,30000).stdout!==expected[i])throw Error('PGO changed training output '+i);
+  for(let i=0;i<manifest.args.length;i++)if(projectOutput(run(out,manifest.args[i],process.env,30000).stdout)!==expected[i])throw Error('PGO changed training output '+i);
   fs.writeFileSync(out+'.pgo.json',JSON.stringify({version:1,mode:'llvm-ir-instrumentation',clang:version,trainingDigest:digest(bytes),profileDigest:digest(fs.readFileSync(profile)),trainingRuns:manifest.args.length,rawProfiles:raws.length,elapsedMs:Date.now()-start,diagnostics:optimized.stderr,semanticBoundary:'Training output check only; independent holdout tests required. No relaxed FP flags.'},null,2)+'\n');
  }catch(e){fs.rmSync(out,{force:true});throw e;}finally{fs.rmSync(tmp,{recursive:true,force:true});}
 }
