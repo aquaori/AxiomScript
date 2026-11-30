@@ -66,9 +66,9 @@ export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false,
 }
 async function main(){
   const [command,file,...args]=process.argv.slice(2);
-  if(!file||!['build','dev','check','emit','analyze','hir','verify','explore','repair','graph','feedback'].includes(command))throw Error('usage: axs build|dev|check|emit|analyze|hir|verify|explore|repair|graph|feedback FILE [--target native|wasm|addon] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3] [--optimization conservative|balanced|aggressive] [--pgo-train JSON] [--profile-train JSON] [--semantic-profile JSON] [--cache PATH] [--memory auto|stack|scalar|heap] [--frame-budget N] [--plan PATH] [--agent on|off] [--batch on|off] [--joint on|off] [--agent-lock PATH] [--replay on|off] [--select NAME[,NAME]] [--value-entries NAME[,NAME]] [--induction on|off] [--zero-elision on|off] [--layout auto|aos|soa]');
+  if(!file||!['build','dev','check','emit','analyze','hir','verify','explore','repair','graph','feedback'].includes(command))throw Error('usage: axs build|dev|check|emit|analyze|hir|verify|explore|repair|graph|feedback FILE [--target native|wasm|addon] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3] [--optimization conservative|balanced|aggressive] [--pgo-train JSON] [--profile-train JSON] [--semantic-profile JSON] [--local-gc on|off] [--cache PATH] [--memory auto|stack|scalar|heap] [--frame-budget N] [--plan PATH] [--agent on|off] [--batch on|off] [--joint on|off] [--agent-lock PATH] [--replay on|off] [--select NAME[,NAME]] [--value-entries NAME[,NAME]] [--induction on|off] [--zero-elision on|off] [--layout auto|aos|soa]');
   const opts={};
-  for(let i=0;i<args.length;i+=2){if(!['--target','--out','--entry','--budget','--opt','--cache','--memory','--frame-budget','--plan','--agent','--batch','--joint','--agent-lock','--replay','--select','--value-entries','--induction','--zero-elision','--layout','--optimization','--pgo-train','--profile-train','--semantic-profile'].includes(args[i])||!args[i+1])throw Error('invalid option '+args[i]);opts[args[i].slice(2)]=args[i+1];}
+  for(let i=0;i<args.length;i+=2){if(!['--target','--out','--entry','--budget','--opt','--cache','--memory','--frame-budget','--plan','--agent','--batch','--joint','--agent-lock','--replay','--select','--value-entries','--induction','--zero-elision','--layout','--optimization','--pgo-train','--profile-train','--semantic-profile','--local-gc'].includes(args[i])||!args[i+1])throw Error('invalid option '+args[i]);opts[args[i].slice(2)]=args[i+1];}
   if(command==='verify'){process.stdout.write(invoke(['--verify-cir'],fs.readFileSync(file,'utf8')));return;}
   const entries=opts.select?.split(','),valueEntries=opts['value-entries']?.split(',');
   if(opts.optimization&&!['conservative','balanced','aggressive'].includes(opts.optimization))throw Error('invalid optimization profile');
@@ -79,14 +79,17 @@ async function main(){
     if(!opts['profile-train']||Object.keys(opts).some(k=>!['profile-train','entry','out'].includes(k)))throw Error('feedback requires --profile-train JSON [--entry NAME] [--out JSON]');
     const {collectFeedback,readTraining}=await import('./feedback.mjs');const r=collectFeedback(file,{entry:opts.entry||'run',training:readTraining(opts['profile-train'])});const out=opts.out||'axs-profile.json';fs.writeFileSync(out,JSON.stringify(r,null,2)+'\n');console.log(out);return;
   }
-  if(opts['profile-train']||opts['semantic-profile']&&command!=='graph')throw Error('profile options require feedback/graph');
+  if(opts['profile-train']||(opts['semantic-profile']||opts['local-gc'])&&command!=='graph')throw Error('profile options require feedback/graph');
   if(command==='graph'){
     if(opts.target&&opts.target!=='native')throw Error('graph currently supports native standalone only');
-    if(Object.keys(opts).some(k=>!['target','out','entry','opt','select','layout','optimization','pgo-train','semantic-profile'].includes(k)))throw Error('unsupported graph option');
+    if(Object.keys(opts).some(k=>!['target','out','entry','opt','select','layout','optimization','pgo-train','semantic-profile','local-gc'].includes(k)))throw Error('unsupported graph option');
     const {compileRegionGraph,linkRegionGraph}=await import('./region-graph.mjs');
     const semanticProfile=opts['semantic-profile']?(await import('./feedback.mjs')).loadFeedback(opts['semantic-profile']):null;
+    if(opts['local-gc']&&!['on','off'].includes(opts['local-gc']))throw Error('invalid local GC option');
+    const localGC=opts['local-gc']==='on';
+    if(localGC&&(semanticProfile||aggressive))throw Error('local GC currently requires generic graph mode');
     if(semanticProfile&&profile==='conservative')throw Error('semantic profile requires balanced or aggressive');
-    const r=compileRegionGraph(file,{entries:entries|| (semanticProfile?[semanticProfile.entry]:undefined),semanticProfile,layout:opts.layout||'auto',integerStorage:aggressive||!!semanticProfile,guardedIntegers:aggressive||!!semanticProfile,...(profile==='conservative'?{prune:false,ringReuse:false,readOnlyMarks:false,provenanceMarks:false,integerFacts:false}:{})});
+    const r=compileRegionGraph(file,{entries:entries|| (semanticProfile?[semanticProfile.entry]:undefined),semanticProfile,localGC,layout:opts.layout||'auto',integerStorage:aggressive||!!semanticProfile,guardedIntegers:aggressive||!!semanticProfile,...(profile==='conservative'?{prune:false,ringReuse:false,readOnlyMarks:false,provenanceMarks:false,integerFacts:false}:{})});
     const out=linkRegionGraph(r,opts.out||(process.platform==='win32'?'out.exe':'out'),{entry:opts.entry,opt,pgoTrain:opts['pgo-train']});
     console.log('AXS graph native: '+out);return;
   }

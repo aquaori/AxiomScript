@@ -6,6 +6,7 @@ on:
       - 'crates/**'
       - 'benchmarks/g10/**'
       - 'tests/g10.mjs'
+      - 'tests/local-gc.mjs'
       - '.github/workflows/g10.yml'
   workflow_dispatch:
 permissions:
@@ -31,6 +32,9 @@ jobs:
         run: |
           node benchmarks/g4/stats.test.mjs
           node tests/g10.mjs
+          node tests/local-gc.mjs
+      - name: Local graph collector memory and wall time ablation
+        run: node benchmarks/g10/gc.mjs
       - name: Same-host four-way feedback study
         run: node benchmarks/g10/run.mjs
       - uses: actions/upload-artifact@v4
@@ -39,6 +43,7 @@ jobs:
           name: axs-g10-feedback
           path: |
             build/g10/report.json
+            build/g10/gc/report.json
             build/g10/**/row.json
             build/g10/**/source.ts
             build/g10/**/semantic-profile.json
