@@ -3,7 +3,7 @@
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {ts} from './compiler.mjs';
-export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={}) {
+export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false}={}) {
   if(!Array.isArray(valueEntries)||new Set(valueEntries).size!==valueEntries.length||valueEntries.some(x=>typeof x!=='string'))throw Error('invalid value entries');
   if(entries!==undefined&&(!Array.isArray(entries)||!entries.length||new Set(entries).size!==entries.length||entries.some(x=>typeof x!=='string'||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(x))))throw Error('invalid selected entries');
   file=path.resolve(file);
@@ -39,7 +39,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
   const paramType=p=>p.type||ts.getJSDocType(p);
   const scalarParam=p=>primitive(paramType(p));
   const modules=[],seen=new Set(),imports=[],rows=[],constants=new Map(),valueFns=new Set(),valueAbi=[];
-  let recordBindings=new Map(),recordArrays=new Map(),recordViews=new Map(),closures=new Map();
+  let recordBindings=new Map(),recordArrays=new Map(),recordViews=new Map(),closures=new Map(),maps=new Map();
   function visit(src){
     if(seen.has(src))return;seen.add(src);modules.push(src);
     for(const n of src.statements)if(ts.isImportDeclaration(n)){
@@ -180,6 +180,75 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
     }
     return {local,rows};
   }
+  // Restricted dense Map lowering. Prove the keys occupy a finite integral
+  // interval. No Map identity, iteration, escaping reference or dynamic key
+  // is accepted. Preserve order of key/value evaluation and occupancy.
+  function prepareMaps(owner){
+    const result=new Map();
+    if(!boundedMaps)return result;
+    function find(n){
+      if(n!==owner&&ts.isFunctionLike(n))return;
+      if(ts.isVariableDeclaration(n)&&n.initializer&&ts.isNewExpression(n.initializer)){
+        const e=n.initializer;
+        if(ts.isIdentifier(e.expression)&&e.expression.text==='Map'&&builtin(e.expression)){
+          if(!ts.isIdentifier(n.name)||!(n.parent.flags&ts.NodeFlags.Const)||e.arguments?.length||e.typeArguments?.length!==2||e.typeArguments.some(t=>t.kind!==ts.SyntaxKind.NumberKeyword))fail(n,'bounded Map requires const new Map<number,number>()');
+          result.set(resolve(n.name),{decl:n,values:next++,present:next++,size:next++,capacity:1});
+        }
+      }
+      ts.forEachChild(n,find);
+    }
+    find(owner);
+    function keyBound(n,depth=0){
+      if(depth>8)fail(n,'bounded Map key alias depth');
+      while(ts.isParenthesizedExpression(n))n=n.expression;
+      if(ts.isNumericLiteral(n)){const x=Number(n.text);if(Number.isSafeInteger(x)&&x>=0&&x<4096)return x+1;}
+      if(ts.isIdentifier(n)){
+        const d=resolve(n)?.valueDeclaration;
+        if(d&&ts.isVariableDeclaration(d)&&d.initializer&&(d.parent.flags&ts.NodeFlags.Const))return keyBound(d.initializer,depth+1);
+      }
+      if(ts.isBinaryExpression(n)&&n.operatorToken.kind===ts.SyntaxKind.PercentToken&&ts.isIdentifier(n.left)&&ts.isNumericLiteral(n.right)){
+        const k=Number(n.right.text),sym=resolve(n.left),d=sym?.valueDeclaration,loop=d?.parent?.parent;
+        if(Number.isSafeInteger(k)&&k>0&&k<=4096&&d&&ts.isVariableDeclaration(d)&&d.initializer&&ts.isNumericLiteral(d.initializer)&&Number(d.initializer.text)===0&&loop&&ts.isForStatement(loop)&&loop.initializer===d.parent&&d.parent.declarations.length===1&&loop.incrementor&&(ts.isPostfixUnaryExpression(loop.incrementor)||ts.isPrefixUnaryExpression(loop.incrementor))&&loop.incrementor.operator===ts.SyntaxKind.PlusPlusToken&&resolve(loop.incrementor.operand)===sym){
+          // The modulo expression must execute in the induction variable's
+          // loop body; no other write to that binding is allowed.
+          let ancestor=n;while(ancestor&&ancestor!==loop.statement)ancestor=ancestor.parent;
+          if(!ancestor)fail(n,'bounded Map key must be inside induction loop');
+          let safe=true;
+          function scan(x){
+            if(ts.isIdentifier(x)&&resolve(x)===sym&&x!==d.name&&x!==loop.incrementor.operand){
+              const p=x.parent;
+              if((ts.isBinaryExpression(p)&&p.left===x&&p.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&p.operatorToken.kind<=ts.SyntaxKind.LastAssignment)||((ts.isPrefixUnaryExpression(p)||ts.isPostfixUnaryExpression(p))&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(p.operator)))safe=false;
+            }
+            ts.forEachChild(x,scan);
+          }
+          scan(loop);if(safe)return k;
+        }
+      }
+      fail(n,'bounded Map key requires literal or nonnegative canonical induction modulo literal <=4096');
+    }
+    function uses(n){
+      if(ts.isIdentifier(n)&&result.has(resolve(n))){
+        const m=result.get(resolve(n));if(n!==m.decl.name){
+          const p=n.parent;
+          if(!ts.isPropertyAccessExpression(p)||p.expression!==n||p.questionDotToken)fail(n,'bounded Map cannot escape');
+          if(p.name.text!=='size'){
+            const c=p.parent;
+            if(!ts.isCallExpression(c)||c.expression!==p||c.questionDotToken||c.typeArguments||!['set','get','delete'].includes(p.name.text)||c.arguments.length!==(p.name.text==='set'?2:1)||c.arguments.some(ts.isSpreadElement))fail(p,'unsupported bounded Map operation');
+            if(p.name.text==='get'){
+              if(!ts.isBinaryExpression(c.parent)||c.parent.left!==c||c.parent.operatorToken.kind!==ts.SyntaxKind.QuestionQuestionToken)fail(c,'bounded Map get requires explicit nullish fallback');
+            }else if(!ts.isExpressionStatement(c.parent))fail(c,'bounded Map mutation must be a standalone statement');
+            m.capacity=Math.max(m.capacity,keyBound(c.arguments[0]));
+          }else if(ts.isBinaryExpression(p.parent)&&p.parent.left===p&&p.parent.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&p.parent.operatorToken.kind<=ts.SyntaxKind.LastAssignment)fail(p,'Map size is readonly');
+        }
+      }
+      ts.forEachChild(n,uses);
+    }
+    uses(owner);return result;
+  }
+  const mapCall=n=>ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)?maps.get(resolve(n.expression.expression)):null;
+  const variable=id=>({op:'var',id});
+  const loadMap=(id,key)=>({op:'index_or',object:variable(id),index:key,fallback:num(0)});
+  const occupied=(m,key)=>({op:'binary',operator:'!==',left:loadMap(m.present,key),right:num(0)});
   function unassert(n){while(ts.isParenthesizedExpression(n)||ts.isNonNullExpression(n))n=n.expression;return n;}
   function recordView(n){
     n=unassert(n);
@@ -195,7 +264,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
     if(ts.isNumericLiteral(n))return num(Number(n.text.replaceAll('_','')));
     if(n.kind===ts.SyntaxKind.TrueKeyword||n.kind===ts.SyntaxKind.FalseKeyword)return {op:'bool',value:n.kind===ts.SyntaxKind.TrueKeyword};
     if(n.kind===ts.SyntaxKind.NullKeyword)return {op:'null'};
-    if(ts.isIdentifier(n)){const sym=resolve(n);if(closures.has(sym))fail(n,'local closure cannot escape');if(recordBindings.has(sym)||recordViews.has(sym)||recordArrays.has(sym))fail(n,'value ABI record may only be read through scalar fields');const c=constants.get(sym);return c?structuredClone(c):{op:'var',id:id(n)};}
+    if(ts.isIdentifier(n)){const sym=resolve(n);if(maps.has(sym))fail(n,'bounded Map cannot escape');if(closures.has(sym))fail(n,'local closure cannot escape');if(recordBindings.has(sym)||recordViews.has(sym)||recordArrays.has(sym))fail(n,'value ABI record may only be read through scalar fields');const c=constants.get(sym);return c?structuredClone(c):{op:'var',id:id(n)};}
     if(ts.isNewExpression(n)&&ts.isIdentifier(n.expression)&&n.expression.text==='Float64Array'&&builtin(n.expression)&&!n.typeArguments&&n.arguments?.length===1){
       const arg=n.arguments[0];
       if(fixedIndex(arg))return {op:'typed_array',items:[],length:Number(arg.text)};
@@ -213,6 +282,8 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
       })};
     }
     if(ts.isPropertyAccessExpression(n)&&!n.questionDotToken){
+      const map=ts.isIdentifier(n.expression)?maps.get(resolve(n.expression)):null;
+      if(map){if(n.name.text!=='size')fail(n,'unsupported Map property');return variable(map.size);}
       const array=ts.isIdentifier(n.expression)?recordArrays.get(resolve(n.expression)):null;
       if(array){
         if(n.name.text!=='length')fail(n,'record array supports only length and indexed scalar fields');
@@ -238,6 +309,8 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
       const op=n.operatorToken.getText(sf);
       if(op==='??'){
         let left=n.left;while(ts.isParenthesizedExpression(left))left=left.expression;
+        const m=mapCall(left);
+        if(m&&left.expression.name.text==='get'){const key=expr(left.arguments[0]);return {op:'conditional',cond:occupied(m,key),yes:loadMap(m.values,structuredClone(key)),no:expr(n.right)};}
         if(!ts.isElementAccessExpression(left)||left.questionDotToken)fail(n,'nullish fallback currently requires a local indexed numeric array');
         return {op:'index_or',object:expr(left.expression),index:expr(left.argumentExpression),fallback:expr(n.right)};
       }
@@ -272,6 +345,8 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
         if(!graphNumeric||!(n.flags&ts.NodeFlags.Let))fail(d,'initialized local identifier required');
         return node(d,{op:'declare',id:id(d.name)});
       }
+      const m=maps.get(resolve(d.name));
+      if(m)return [node(d,{op:'let',id:m.values,mutable:false,value:{op:'owned_array',length:num(m.capacity)}}),node(d,{op:'let',id:m.present,mutable:false,value:{op:'owned_array',length:num(m.capacity)}}),node(d,{op:'let',id:m.size,mutable:true,value:num(0)})];
       if(closures.has(resolve(d.name)))return [];
       const view=recordView(d.initializer);
       if(view){
@@ -284,6 +359,19 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
     });
   }
   function effect(n){
+    const m=mapCall(n);
+    if(m){
+      const method=n.expression.name.text,key=next++,val=next++;
+      const set=(id,value)=>node(n,{op:'set_dynamic_index',object:variable(id),index:variable(key),value});
+      const adjust=op=>node(n,{op:'assign',id:m.size,value:{op:'binary',operator:op,left:variable(m.size),right:num(1)}});
+      const xs=[node(n,{op:'let',id:key,mutable:false,value:expr(n.arguments[0])})];
+      if(method==='set'){
+        xs.push(node(n,{op:'let',id:val,mutable:false,value:expr(n.arguments[1])}));
+        xs.push(node(n,{op:'if',cond:occupied(m,variable(key)),yes:[],no:[set(m.present,num(1)),adjust('+')]}),set(m.values,variable(val)));
+      }else if(method==='delete')xs.push(node(n,{op:'if',cond:occupied(m,variable(key)),yes:[set(m.present,num(0)),adjust('-')],no:[]}));
+      else fail(n,'unsupported Map statement');
+      return node(n,{op:'block',body:xs});
+    }
     if(ts.isBinaryExpression(n)){
       const op=n.operatorToken.getText(sf);
       if(op==='='){
@@ -348,7 +436,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
   const body=n=>ts.isBlock(n.body)?stmts(n.body):[node(n.body,{op:'return',value:expr(n.body)})];
   for(const {n,source,functionName,exported,valueABI} of activeRows){
     sf=source;recordBindings=new Map();recordArrays=new Map();recordViews=new Map();closures=new Map();
-    const local=prepareClosures(n);closures=local.local;
+    maps=prepareMaps(n);const local=prepareClosures(n);closures=local.local;
     if(local.rows.length&&(valueABI||n.parameters.some(p=>!scalarParam(p)||bufferType(paramType(p)))))fail(n,'local closures currently require a scalar enclosing ABI');
     for(const row of local.rows){
       functions.push({name:row.name,exported:false,params:[...row.arrow.parameters.map(p=>({id:id(p.name),kind:kind(paramType(p))})),...row.captures],ret:row.ret,body:[node(row.expression,{op:'return',value:expr(row.expression)})]});
