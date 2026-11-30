@@ -8,6 +8,7 @@ import {analyzeSemanticHIR,analyzeSemanticFile} from './semantic.mjs';
 import {writeMetadata} from './metadata.mjs';
 import {linkNative} from './pgo.mjs';
 import {inlineScalarHIR} from './scalar-inline.mjs';
+import {strengthenResidues} from './residue-strength.mjs';
 export const compiler=()=>process.env.AXS_COMPILER||fileURLToPath(new URL('../target/release/axs-compile'+(process.platform==='win32'?'.exe':''),import.meta.url));
 export function invoke(args,input){
   const r=spawnSync(compiler(),args,{input,encoding:'utf8',maxBuffer:64*1024*1024,timeout:120000});
@@ -15,11 +16,14 @@ export function invoke(args,input){
   return r.stdout;
 }
 export function compileIR(file,{entries,valueEntries,boundedMaps=false,narrowArrays=false,inferJS=false,projectRoot,projectConfig,persistentClass,persistentRowCoalesce=false,...options}={}){return compileHIR(extractHIR(file,{entries,valueEntries,boundedMaps,narrowArrays,inferJS,projectRoot,projectConfig,persistentClass,persistentRowCoalesce}),options);}
-export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',frameBudget=65536,plan,batch=false,joint=false,induction=true,zeroElision=true,remSpecialization='proven',scalarInline=false,semanticAudit=false}={}){
+export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',frameBudget=65536,plan,batch=false,joint=false,induction=true,zeroElision=true,remSpecialization='proven',scalarInline=false,semanticAudit=false,residueStrength=false}={}){
   if(batch&&hir.persistent_abi)throw Error('persistent state methods do not support independent row batching');
   if(batch&&hir.value_abi?.some(f=>f.output))throw Error('aggregate output ABI does not support batch');
   const semantic=semanticAudit?analyzeSemanticHIR(hir):null;
-  const optimized=scalarInline?inlineScalarHIR(hir):{hir,inlined:0};
+  const inlined=scalarInline?inlineScalarHIR(hir):{hir,inlined:0};
+  const residue=residueStrength?strengthenResidues(inlined.hir):{hir:inlined.hir,count:0,recurrences:0,loops:0};
+  if(residueStrength)analyzeSemanticHIR(residue.hir);
+  const optimized={hir:residue.hir,inlined:inlined.inlined};
   if(!['native','wasm'].includes(target)||!Number.isSafeInteger(budget)||budget<1||budget>4096)throw Error('invalid target or budget');
   const args=['--target',target,'--budget',String(budget)];
   if(cache)args.push('--proof-cache',path.resolve(cache));
@@ -33,7 +37,7 @@ export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',f
   if(remSpecialization===true)args.push('--rem-specialization');else if(remSpecialization===false)args.push('--no-rem-specialization');else args.push('--rem-proven-only');
   const result=JSON.parse(invoke(args,JSON.stringify(optimized.hir)));
   if(result.version!==1)throw Error('unexpected compiler protocol version');
-  return {...result,hir:optimized.hir,scalarInlined:optimized.inlined,...(semantic?{semantic}:{})};
+  return {...result,hir:optimized.hir,scalarInlined:optimized.inlined,residueStrength:{count:residue.count,recurrences:residue.recurrences,loops:residue.loops},...(semantic?{semantic}:{})};
 }
 const ctype=k=>k==='num'?'double':'int';
 export function nativeDispatch(exports,entry,checked=false){
