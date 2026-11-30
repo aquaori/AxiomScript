@@ -916,6 +916,30 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         return {prefix:[],values:shape.map(f=>variable(fields.get(f.name).id))};
       }
     }
+    // Structural TS types alone cannot prove the observable own-key layout.
+    // Admit only fresh exact literals or a resolved helper whose every
+    // return is such a literal, never a record hidden behind a narrower type.
+    const exactKeys=(v,allowSpread)=>{
+      v=unassert(v);if(!ts.isObjectLiteralExpression(v))return false;
+      const keys=[];
+      for(const p of v.properties){
+        if(ts.isSpreadAssignment(p)&&allowSpread&&ts.isIdentifier(p.expression)){
+          const f=recordBindings.get(resolve(p.expression));if(!f)return false;keys.push(...f.keys());
+        }else if((ts.isPropertyAssignment(p)||ts.isShorthandPropertyAssignment(p))&&ts.isIdentifier(p.name))keys.push(p.name.text);
+        else return false;
+      }
+      return keys.length===shape.length&&keys.every((k,i)=>k===shape[i].name);
+    };
+    let exact=exactKeys(value,true);
+    if(!exact&&ts.isCallExpression(value)&&ts.isIdentifier(value.expression)){
+      const decl=resolve(value.expression)?.valueDeclaration;
+      const body=decl?.body??decl?.initializer?.body;
+      if(body){
+        if(!ts.isBlock(body))exact=exactKeys(body,false);
+        else {let seen=0,ok=true;const visit=x=>{if(ts.isFunctionLike(x)){ok=false;return;}if(ts.isReturnStatement(x)){seen++;if(!x.expression||!exactKeys(x.expression,false))ok=false;}else ts.forEachChild(x,visit);};visit(body);exact=ok&&seen>0;}
+      }
+    }
+    if(!exact)fail(value,'persistent record requires proven exact own-key layout');
     const tmp=next++;
     return {prefix:[node(n,{op:'let',id:tmp,mutable:false,value:expr(value)})],values:shape.map(f=>({op:'get',object:variable(tmp),field:f.name}))};
   }
@@ -973,9 +997,12 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     }
     if(method==='splice'){
       if(n.arguments.length!==2||!ts.isNumericLiteral(n.arguments[1])||Number(n.arguments[1].text)!==1)fail(n,'persistent splice requires one valid index and delete count one');
-      const i=next++,j=next++,end=next++,check=next++,from=arith('+',variable(j),num(1)),body=shape.map((_,k)=>pWrite(n,variable(j),k,pRead(from,k)));
+      const arg=next++,i=next++,j=next++,end=next++,from=arith('+',variable(j),num(1)),body=shape.map((_,k)=>pWrite(n,variable(j),k,pRead(from,k)));
       body.push(node(n,{op:'assign',id:j,value:arith('+',variable(j),num(1))}));
-      return node(n,{op:'block',body:[node(n,{op:'let',id:i,mutable:false,value:expr(n.arguments[0])}),node(n,{op:'let',id:check,mutable:false,value:pRead(variable(i),0)}),node(n,{op:'let',id:end,mutable:false,value:arith('-',pCount(),num(1))}),node(n,{op:'let',id:j,mutable:true,value:variable(i)}),node(n,{op:'while',cond:arith('<',variable(j),variable(end)),body}),pCountSet(n,variable(end))]});
+      const v=variable(arg),integer={op:'conditional',cond:arith('===',v,structuredClone(v)),yes:{op:'unary',operator:'trunc',value:v},no:num(0)},idx=variable(i);
+      // splice(start,1): truncate, normalize negative indices, clamp;
+      // a start at or beyond length is a no-op.
+      return node(n,{op:'block',body:[node(n,{op:'let',id:arg,mutable:false,value:expr(n.arguments[0])}),node(n,{op:'let',id:i,mutable:true,value:integer}),node(n,{op:'assign',id:i,value:{op:'conditional',cond:arith('<',idx,num(0)),yes:arith('max',num(0),arith('+',pCount(),idx)),no:arith('min',pCount(),idx)}}),node(n,{op:'if',cond:arith('<',idx,pCount()),yes:[node(n,{op:'let',id:end,mutable:false,value:arith('-',pCount(),num(1))}),node(n,{op:'let',id:j,mutable:true,value:idx}),node(n,{op:'while',cond:arith('<',variable(j),variable(end)),body}),pCountSet(n,variable(end))],no:[]})]});
     }
     if(method)fail(n,'unsupported persistent vector operation '+method);
     return null;
