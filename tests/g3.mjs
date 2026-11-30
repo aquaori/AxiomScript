@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';
 import {spawnSync} from 'node:child_process';import {ts} from '../src/compiler.mjs';
 import {compileRegionGraph,compileGraphHIR,linkRegionGraph} from '../src/region-graph.mjs';
+import {compileIR,linkIR} from '../src/axs.mjs';
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'axs-g3-')),file=path.join(dir,'source.ts');
 const js=async s=>(await import('data:text/javascript;base64,'+Buffer.from(ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText).toString('base64'))).run;
 const exec=(bin,args)=>{const r=spawnSync(bin,args.map(v=>Object.is(v,-0)?'-0':String(v)),{encoding:'utf8',timeout:30000,env:{...process.env,ASAN_OPTIONS:'detect_leaks=1:halt_on_error=1',UBSAN_OPTIONS:'halt_on_error=1'}});assert.equal(r.status,0,r.stderr||String(r.error));return r.stdout.trim();};
@@ -152,6 +153,31 @@ try{
    for(const n of [0,1,2,3,17,100000]){const [st,v,live,bytes]=exec(bin,[n]).split(/\s+/).map(Number);assert.equal(st,0);assert.equal(v,oracle(n),name);checks++;if(n===100000){if(active)assert.equal(live,4);console.log('G3_GENERATION '+JSON.stringify({name,layout,active,storage:fn.ringStorage,live,bytes}));}}
   }
  }
+ // Scalar lambda lifting. Mutable captures are read at invocation, not
+ // frozen at declaration; no local function object may escape.
+ const closureCases=[
+ 'export function run(n:number):number{let s=0;for(let i=0;i<n;i++){const f=(x:number)=>x+i+3;s+=f(7);}return s;}',
+ 'export function run(n:number):number{let x=n;const f=(a:number)=>a+x;x+=2;const r=f(3);x+=4;return r+f(5);}',
+ 'export function run(n:number):number{let flag=n>0;const f=(a:number)=>flag?a+1:a-1;const r=f(n);flag=!flag;return r+f(n);}',
+ 'function add(x:number,y:number):number{return x+y;} export function run(n:number):number{const f=(x:number):number=>{return add(x,n);};return f(3)+f(7);}',
+ 'export function run(n:number):number{const f=()=>n*2;return f();}'
+ ];
+ for(const [i,source] of closureCases.entries()){
+  fs.writeFileSync(file,source);const oracle=await js(source);
+  const c=compileIR(file),g=compileRegionGraph(file);
+  const native=linkIR(c,path.join(dir,'closure-native-'+i),{entry:'run',opt:'3'}),graph=linkRegionGraph(g,path.join(dir,'closure-graph-'+i),{entry:'run'});
+  const wasm=compileIR(file,{target:'wasm'}),w=(await WebAssembly.instantiate(fs.readFileSync(linkIR(wasm,path.join(dir,'closure-'+i+'.wasm'),{target:'wasm'})))).instance;
+  for(const n of [-1,-0,0,.5,1,3,17,100000,NaN]){const v=oracle(n);assert(Object.is(number(exec(native,[n])),v));assert(Object.is(number(exec(graph,[n])),v));assert(Object.is(w.exports.run(n),v));checks++;}
+ }
+ const rejectedClosures=[
+ 'export function run(n:number):number{const f=(x:number)=>x+n;const g=f;return g(1);}',
+ 'export function run(n:number):number{const f=(x:number)=>x+n;return f===f?1:0;}',
+ 'export function run(n:number):number{const o={x:n};const f=()=>o.x;return f();}',
+ 'export function run(n:number):number{let f=(x:number)=>x+n;return f(1);}',
+ 'export function run(n:number):number{const f=(x:number)=>x+n;const g=(x:number)=>f(x);return g(1);}'
+ ];
+ for(const source of rejectedClosures){fs.writeFileSync(file,source);assert.throws(()=>compileIR(file));assert.throws(()=>compileRegionGraph(file));}
+ console.log('G3_CLOSURE '+JSON.stringify({programs:closureCases.length,checks:closureCases.length*9,rejected:rejectedClosures.length}));
  const hot='export function run(n:number):number{const a={x:n,y:2,z:3,w:4};let s=0;for(let i=0;i<n;i++){for(let j=0;j<n;j++){s+=a.x;}}return s+a.y+a.z+a.w;}';
  fs.writeFileSync(file,hot);const hr=compileRegionGraph(file);assert.equal(hr.functions[0].schemas[0].layout,'soa');assert.equal(hr.functions[0].schemas[0].storedFields,4);
  console.log('G3_TEST '+JSON.stringify({checks,ring:true,definiteAssignment:true,numeric:true,scalarCalls:true,hotLayout:true}));

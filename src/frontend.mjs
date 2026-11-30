@@ -37,7 +37,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
   const bufferType=n=>!!n&&ts.isTypeReferenceNode(n)&&ts.isIdentifier(n.typeName)&&n.typeName.text==='Float64Array'&&!n.typeArguments&&builtin(n.typeName);
   const primitive=n=>[ts.SyntaxKind.NumberKeyword,ts.SyntaxKind.BooleanKeyword].includes(n?.kind)||bufferType(n);
   const modules=[],seen=new Set(),imports=[],rows=[],constants=new Map(),valueFns=new Set(),valueAbi=[];
-  let recordBindings=new Map(),recordArrays=new Map(),recordViews=new Map();
+  let recordBindings=new Map(),recordArrays=new Map(),recordViews=new Map(),closures=new Map();
   function visit(src){
     if(seen.has(src))return;seen.add(src);modules.push(src);
     for(const n of src.statements)if(ts.isImportDeclaration(n)){
@@ -62,7 +62,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
     if(!nameNode||!ts.isIdentifier(nameNode)||!n.body||n.typeParameters||n.asteriskToken||n.modifiers?.some(m=>m.kind!==ts.SyntaxKind.ExportKeyword))fail(n,'only plain synchronous functions are supported');
     const sym=checker.getSymbolAtLocation(nameNode);
     if(!sym||funcs.has(sym)||constants.has(sym))fail(n,'duplicate or unresolved function');
-    if(nameNode.text.startsWith('__axs_mod_'))fail(n,'reserved function name');
+    if(nameNode.text.startsWith('__axs_mod_')||nameNode.text.startsWith('__axs_closure_'))fail(n,'reserved function name');
     const functionName=moduleId===0?nameNode.text:'__axs_mod_'+moduleId+'_'+nameNode.text;
     funcs.set(sym,functionName);
     const exported=source===entry&&(entries?entries.includes(nameNode.text):!!owner.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword));
@@ -116,6 +116,67 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
     if(t.flags&ts.TypeFlags.BooleanLike)return 'bool';
     return null;
   }
+  // Lambda lifting for nonescaping local const arrows. Explicit arguments
+  // are evaluated first, then scalar captures are read at the call site,
+  // preserving capture-by-binding semantics for synchronous direct calls.
+  // No closure identity, heap environment or general function value exists.
+  function prepareClosures(owner){
+    const local=new Map(),rows=[];
+    function scan(n){
+      if(ts.isVariableDeclaration(n)&&n.initializer&&ts.isArrowFunction(n.initializer)){
+        const a=n.initializer;
+        if(!ts.isIdentifier(n.name)||!(n.parent.flags&ts.NodeFlags.Const)||a.modifiers?.length||a.typeParameters||
+          a.parameters.some(p=>!ts.isIdentifier(p.name)||!p.type||!primitive(p.type)||bufferType(p.type)||p.initializer||p.questionToken||p.dotDotDotToken))fail(n,'local closure requires const and scalar parameters');
+        const ret=returnKind(a);
+        if(!['num','bool'].includes(ret))fail(n,'local closure requires scalar return');
+        const expression=ts.isBlock(a.body)?a.body.statements.length===1&&ts.isReturnStatement(a.body.statements[0])?a.body.statements[0].expression:null:a.body;
+        if(!expression)fail(n,'local closure requires an expression or single return');
+        const sym=resolve(n.name),row={symbol:sym,decl:n,arrow:a,expression,ret,name:'__axs_closure_'+next++,captures:[]};
+        if(!sym||local.has(sym))fail(n,'duplicate local closure');
+        local.set(sym,row);rows.push(row);return;
+      }
+      if(n!==owner&&ts.isFunctionLike(n))return;
+      ts.forEachChild(n,scan);
+    }
+    scan(owner.body);
+    // Only direct ordinary calls of the const binding are legal. In
+    // particular, aliasing, storing, comparison, passing and returning it
+    // would observe or escape a function object and must be rejected.
+    function uses(n){
+      if(ts.isShorthandPropertyAssignment(n)&&local.has(checker.getShorthandAssignmentValueSymbol(n)))fail(n,'local closure cannot escape');
+      if(ts.isIdentifier(n)&&local.has(resolve(n))){
+        const row=local.get(resolve(n));
+        if(n!==row.decl.name){
+          const p=n.parent;
+          if(!ts.isCallExpression(p)||p.expression!==n||p.questionDotToken||p.typeArguments||n.getStart()<row.decl.end)fail(n,'local closure only supports direct calls after declaration');
+          for(let a=n.parent;a&&a!==owner;a=a.parent)if(ts.isFunctionLike(a))fail(n,'nested closure calls are unsupported');
+        }
+      }
+      ts.forEachChild(n,uses);
+    }
+    uses(owner.body);
+    for(const row of rows){
+      const params=new Set(row.arrow.parameters.map(p=>resolve(p.name))),captures=new Map();
+      function capture(n){
+        if(ts.isFunctionLike(n)||ts.isAwaitExpression(n)||ts.isYieldExpression(n)||n.kind===ts.SyntaxKind.ThisKeyword||n.kind===ts.SyntaxKind.SuperKeyword)fail(n,'unsupported nested or dynamic closure context');
+        if(ts.isIdentifier(n)&&!(ts.isPropertyAccessExpression(n.parent)&&n.parent.name===n)&&!(ts.isPropertyAssignment(n.parent)&&n.parent.name===n)){
+          const sym=resolve(n);
+          if(!params.has(sym)&&!constants.has(sym)&&!funcs.has(sym)&&!builtin(n)){
+            const d=sym?.valueDeclaration;
+            if(!d||!(ts.isVariableDeclaration(d)||ts.isParameter(d))||!ts.isIdentifier(d.name)||local.has(sym))fail(n,'closure capture must be a local scalar');
+            let parent=d.parent;while(parent&&parent!==owner&&!ts.isFunctionLike(parent))parent=parent.parent;
+            if(parent!==owner)fail(n,'closure capture must belong to the enclosing function');
+            const t=checker.getTypeAtLocation(d.name),k=t.flags&ts.TypeFlags.NumberLike?'num':(t.flags&ts.TypeFlags.BooleanLike)||t.isUnion()&&t.types.every(x=>x.flags&ts.TypeFlags.BooleanLike)?'bool':null;
+            if(!k)fail(n,'closure capture must be number or boolean');
+            captures.set(sym,{id:id(d.name),kind:k});
+          }
+        }
+        ts.forEachChild(n,capture);
+      }
+      capture(row.expression);row.captures=[...captures.values()];
+    }
+    return {local,rows};
+  }
   function unassert(n){while(ts.isParenthesizedExpression(n)||ts.isNonNullExpression(n))n=n.expression;return n;}
   function recordView(n){
     n=unassert(n);
@@ -131,7 +192,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
     if(ts.isNumericLiteral(n))return num(Number(n.text.replaceAll('_','')));
     if(n.kind===ts.SyntaxKind.TrueKeyword||n.kind===ts.SyntaxKind.FalseKeyword)return {op:'bool',value:n.kind===ts.SyntaxKind.TrueKeyword};
     if(n.kind===ts.SyntaxKind.NullKeyword)return {op:'null'};
-    if(ts.isIdentifier(n)){const sym=resolve(n);if(recordBindings.has(sym)||recordViews.has(sym)||recordArrays.has(sym))fail(n,'value ABI record may only be read through scalar fields');const c=constants.get(sym);return c?structuredClone(c):{op:'var',id:id(n)};}
+    if(ts.isIdentifier(n)){const sym=resolve(n);if(closures.has(sym))fail(n,'local closure cannot escape');if(recordBindings.has(sym)||recordViews.has(sym)||recordArrays.has(sym))fail(n,'value ABI record may only be read through scalar fields');const c=constants.get(sym);return c?structuredClone(c):{op:'var',id:id(n)};}
     if(ts.isNewExpression(n)&&ts.isIdentifier(n.expression)&&n.expression.text==='Float64Array'&&builtin(n.expression)&&!n.typeArguments&&n.arguments?.length===1){
       const arg=n.arguments[0];
       if(fixedIndex(arg))return {op:'typed_array',items:[],length:Number(arg.text)};
@@ -187,6 +248,11 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
       return {op:'binary',operator:n.expression.name.text,left:expr(n.arguments[0]),right:expr(n.arguments[1])};
     }
     if(ts.isCallExpression(n)&&ts.isIdentifier(n.expression)&&!n.questionDotToken&&!n.typeArguments){
+      const closure=closures.get(resolve(n.expression));
+      if(closure){
+        if(n.arguments.length!==closure.arrow.parameters.length||n.arguments.some(ts.isSpreadElement))fail(n,'invalid local closure arity');
+        return {op:'call',function:closure.name,args:[...n.arguments.map(expr),...closure.captures.map(c=>({op:'var',id:c.id}))]};
+      }
       const f=funcs.get(resolve(n.expression));
       if(!f)fail(n,'only statically resolved local scalar function calls are supported');
       if(valueFns.has(f))fail(n,'value ABI exports are host entry points, not internal callees');
@@ -197,12 +263,13 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
   const node=(n,v)=>({span:span(n),...v});
   function declarations(n){
     if(!(n.flags&(ts.NodeFlags.Let|ts.NodeFlags.Const)))fail(n,'var is unsupported');
-    return n.declarations.map(d=>{
+    return n.declarations.flatMap(d=>{
       if(!ts.isIdentifier(d.name))fail(d,'local identifier required');
       if(!d.initializer){
         if(!graphNumeric||!(n.flags&ts.NodeFlags.Let))fail(d,'initialized local identifier required');
         return node(d,{op:'declare',id:id(d.name)});
       }
+      if(closures.has(resolve(d.name)))return [];
       const view=recordView(d.initializer);
       if(view){
         if(!(n.flags&ts.NodeFlags.Const))fail(d,'record view binding must be const');
@@ -277,7 +344,12 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
   const functions=[],inline_functions=[];
   const body=n=>ts.isBlock(n.body)?stmts(n.body):[node(n.body,{op:'return',value:expr(n.body)})];
   for(const {n,source,functionName,exported,valueABI} of activeRows){
-    sf=source;recordBindings=new Map();recordArrays=new Map();recordViews=new Map();
+    sf=source;recordBindings=new Map();recordArrays=new Map();recordViews=new Map();closures=new Map();
+    const local=prepareClosures(n);closures=local.local;
+    if(local.rows.length&&(valueABI||n.parameters.some(p=>!primitive(p.type)||bufferType(p.type))))fail(n,'local closures currently require a scalar enclosing ABI');
+    for(const row of local.rows){
+      functions.push({name:row.name,exported:false,params:[...row.arrow.parameters.map(p=>({id:id(p.name),kind:kind(p.type)})),...row.captures],ret:row.ret,body:[node(row.expression,{op:'return',value:expr(row.expression)})]});
+    }
     const ret=returnKind(n);
     if(!exported&&(!ret||n.parameters.some(p=>!primitive(p.type)))){
       const params=n.parameters.map(p=>{if(!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken)fail(p,'unsupported inline parameter');return id(p.name);});
