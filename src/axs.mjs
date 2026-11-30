@@ -25,17 +25,20 @@ export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',f
   return {...result,hir};
 }
 const ctype=k=>k==='num'?'double':'int';
-export function nativeDispatch(exports,entry){
+export function nativeDispatch(exports,entry,checked=false){
   const candidates=entry?exports.filter(f=>f.name===entry):exports;
   if(!candidates.length)throw Error('unknown entry');
   if(candidates.some(f=>f.params.includes('buffer')))throw Error('buffer arguments require addon or WASM target, not native CLI');
-  const prototypes=candidates.map(f=>'extern '+ctype(f.ret)+' axs_fn_'+f.name+'('+ (f.params.map(ctype).join(', ')||'void')+');');
+  const symbol=checked?'axs_checked_':'axs_fn_';
+  const prototypes=candidates.map(f=>'extern '+ctype(f.ret)+' '+symbol+f.name+'('+ ([...(checked?['int32_t*']:[]),...f.params.map(ctype)].join(', ')||'void')+');');
   const cases=candidates.map(f=>{
     const start=entry?1:2;
     const pars=f.params.map((k,i)=>k==='bool'?'(strtod(argv['+(i+start)+'],0)!=0.0)':'strtod(argv['+(i+start)+'],0)');
-    return 'if ('+(entry?'':'!strcmp(argv[1], "'+f.name+'") && ')+'argc == '+(f.params.length+start)+') { printf("%.17g\\n",(double)axs_fn_'+f.name+'('+pars.join(', ')+')); return 0; }';
+    const call=symbol+f.name+'('+[...(checked?['&status']:[]),...pars].join(', ')+')';
+    const code=checked?'int32_t status=0; double value=(double)'+call+'; if(status){fprintf(stderr,"AXS native error %d\\n",(int)status);return 3;} printf("%.17g\\n",value);':'printf("%.17g\\n",(double)'+call+');';
+    return 'if ('+(entry?'':'!strcmp(argv[1], "'+f.name+'") && ')+'argc == '+(f.params.length+start)+') { '+code+' return 0; }';
   });
-  return '#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n'+prototypes.join('\n')+'\nint main(int argc,char **argv){if(argc<'+(entry?1:2)+')return 2;\n'+cases.join('\n')+'\nreturn 2;}\n';
+  return '#include <stdio.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n'+prototypes.join('\n')+'\nint main(int argc,char **argv){if(argc<'+(entry?1:2)+')return 2;\n'+cases.join('\n')+'\nreturn 2;}\n';
 }
 export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false}={}){
   if(!/^[0-3]$/.test(String(opt)))throw Error('invalid optimization level');
@@ -48,7 +51,7 @@ export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false}
   if(target==='wasm'){flags.push('--target=wasm32','-nostdlib','-Wl,--no-entry',out+'.ll');if(result.batch_exports?.length||result.exports.some(f=>f.params.includes('buffer')))flags.push('-Wl,--export=__heap_base');}
   else{
     const wrapper=out+'.wrapper.c';
-    fs.writeFileSync(wrapper,nativeDispatch(result.exports,dispatch?null:entry||result.exports[0].name));
+    fs.writeFileSync(wrapper,nativeDispatch(result.exports,dispatch?null:entry||result.exports[0].name,result.checked_native));
     flags.push(out+'.ll',wrapper);
   }
   const r=spawnSync(process.env.CLANG||'clang',[...flags,'-o',out],{encoding:'utf8',timeout:120000});
