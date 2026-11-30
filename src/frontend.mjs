@@ -243,7 +243,7 @@ export function extractHIR(file) {
       const fields=new Map();
       for(const f of props){
         const key=f.getName(),ft=checker.getTypeOfSymbolAtLocation(f,p);
-        const k=ft.flags===ts.TypeFlags.Number?'num':ft.flags===ts.TypeFlags.Boolean?'bool':null;
+        const k=ft.flags===ts.TypeFlags.Number?'num':(ft.flags&ts.TypeFlags.BooleanLike)||ft.isUnion()&&ft.types.every(x=>x.flags&ts.TypeFlags.BooleanLike)?'bool':null;
         if(!k||f.flags&ts.SymbolFlags.Optional||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(key)||key==='__proto__')fail(p,'value ABI fields must be required number or boolean data');
         fields.set(key,{id:next++,kind:k});
       }
