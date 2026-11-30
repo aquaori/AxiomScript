@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';import path from 'node:path';import os from 'node:os';
+import {spawnSync} from 'node:child_process';import {ts} from '../src/compiler.mjs';
+import {compileRegionGraph,compileGraphHIR,linkRegionGraph} from '../src/region-graph.mjs';
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'axs-g3-')),file=path.join(dir,'source.ts');
+const js=async s=>(await import('data:text/javascript;base64,'+Buffer.from(ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText).toString('base64'))).run;
+const exec=(bin,args)=>{const r=spawnSync(bin,args.map(String),{encoding:'utf8',timeout:30000,env:{...process.env,ASAN_OPTIONS:'detect_leaks=1:halt_on_error=1',UBSAN_OPTIONS:'halt_on_error=1'}});assert.equal(r.status,0,r.stderr||String(r.error));return r.stdout.trim();};
+const number=s=>s==='inf'?Infinity:s==='-inf'?-Infinity:Number(s);
+const cases=[
+ ['two','interface R{x:number;y:number} export function run(n:number):number{let a:R|null=null;let b:R|null=null;let s=0;for(let i=0;i<n;i++){b=a;a={x:i,y:2};if(b!==null){s+=b.x;}s+=a.x;}return s;}',2],
+ ['three','interface R{x:number} export function run(n:number):number{let a:R|null=null;let b:R|null=null;let c:R|null=null;let s=0;for(let i=0;i<n;i++){c=b;b=a;a={x:i};if(c!==null){s+=c.x;}if(b!==null){s+=b.x;}if(a!==b){s+=1;}}return s;}',3],
+ ['retain','interface R{x:number} export function run(n:number):number{let a:R|null=null;let b:R|null=null;let s=0;for(let i=0;i<n;i++){a={x:i};if(b===null){b=a;}s+=a.x;}if(b!==null){s+=b.x;}return s;}',null],
+ ['linked','interface R{x:number;next:R|null} export function run(n:number):number{let a:R|null=null;for(let i=0;i<n;i++){a={x:i,next:a};}let s=0;while(a!==null){s+=a.x;a=a.next;}return s;}',null],
+ ['conditional','interface R{x:number} export function run(n:number):number{let a:R|null=null;let b:R|null=null;let s=0;for(let i=0;i<n;i++){b=a;if(i>4){a={x:i};}if(b!==null){s+=b.x;}}return s;}',null],
+ ['same','interface R{x:number} export function run(n:number):number{let a:R|null=null;let b:R|null=null;let s=0;for(let i=0;i<n;i++){b=a;a={x:i};if(a!==b){s+=1;}if(b!==null){b.x+=1;s+=b.x;}}return s;}',null],
+ ['scalar-call','function helper(x:number):number{const p={x:x,y:x+1};return p.x+p.y;} export function run(n:number):number{let s=0;for(let i=0;i<n;i++){s+=helper(i);}return s;}',null],
+ ['definite','export function run(n:number):number{let a;let b;if(n>0){a=n;b=n+1;}else{a=-n;b=2;}return a+b;}',null]
+];
+let checks=0;
+try{
+ for(const [name,source,cap] of cases){
+  fs.writeFileSync(file,source);const oracle=await js(source);
+  for(const opts of [{},{ringReuse:false},{extentChecks:true},{layout:'soa'}]){
+   const r=compileRegionGraph(file,{entries:['run'],...opts});const f=r.functions.find(f=>f.name==='run');assert.equal(f.ringCapacity,opts.ringReuse===false?null:cap,name);
+   const bin=linkRegionGraph(r,path.join(dir,name+'-'+checks),{entry:'run'});
+   for(const n of [0,1,2,3,17,33,101,10000]){assert.equal(number(exec(bin,[n])),oracle(n),name);checks++;}
+  }
+  if(cap!==null||name==='retain'){
+   for(const reuse of [false,true]){
+    const r=compileRegionGraph(file,{entries:['run'],instrument:true,ringReuse:reuse});
+    const src=path.join(dir,name+'-stats-'+reuse+'.c'),bin=src.slice(0,-2);
+    fs.writeFileSync(src,r.c+'\n#include <stdio.h>\nint main(void){int s=0;AXSGraphStats m;double v=axs_graph_checked_run(&s,&m,100000);printf("%d %.17g %zu %zu\\n",s,v,m.peakLive,m.peakBytes);return 0;}');
+    const b=spawnSync(process.env.CLANG||'clang',['-O1','-g','-fsanitize=address,undefined',src,'-lm','-o',bin],{encoding:'utf8'});assert.equal(b.status,0,b.stderr);
+    const [status,value,peak,bytes]=exec(bin,[]).split(/\s+/).map(Number);assert.equal(status,0);assert.equal(value,oracle(100000));assert.equal(peak,reuse&&cap!==null?cap:100000);
+    console.log('G3_RING '+JSON.stringify({name,reuse,capacity:cap,peak,bytes}));
+   }
+  }
+ }
+ // Independent untrusted HIR check: missing else assignment must not read
+ // an uninitialized native variable even if the type constraints resolve.
+ fs.writeFileSync(file,cases.at(-1)[1]);const h=compileRegionGraph(file).hir;
+ const forged=structuredClone(h);forged.functions[0].body.find(x=>x.op==='if').no=[];
+ assert.throws(()=>compileGraphHIR(forged),/uninitialized/);
+ const ops=['&','|','^','<<','>>','>>>','%'];
+ const inputs=[[-1,0],[-2147483648,31],[4294967297,1],[-4294967297,33],[1.9,-1.5],[NaN,7],[Infinity,Infinity],[-0,2],[3,0],[1e40,2],[1e-300,2],[2147483648,32]];
+ for(const op of ops){
+  const s='export function run(a:number,b:number):number{return a '+op+' b;}';
+  fs.writeFileSync(file,s);const f=await js(s),r=compileRegionGraph(file),bin=linkRegionGraph(r,path.join(dir,'op-'+ops.indexOf(op)));
+  for(const args of inputs){assert(Object.is(number(exec(bin,args)),f(...args)),op+' '+args);checks++;}
+ }
+ const truth='export function run(n:number):boolean{return !!n;}';fs.writeFileSync(file,truth);
+ const tr=linkRegionGraph(compileRegionGraph(file),path.join(dir,'truth'));
+ for(const n of [0,-0,1,-1,NaN,Infinity,-Infinity]){assert.equal(number(exec(tr,[n])),Number(!!n));checks++;}
+ const hot='export function run(n:number):number{const a={x:n,y:2,z:3,w:4};let s=0;for(let i=0;i<n;i++){for(let j=0;j<n;j++){s+=a.x;}}return s+a.y+a.z+a.w;}';
+ fs.writeFileSync(file,hot);const hr=compileRegionGraph(file);assert.equal(hr.functions[0].schemas[0].layout,'soa');assert.equal(hr.functions[0].schemas[0].storedFields,4);
+ console.log('G3_TEST '+JSON.stringify({checks,ring:true,definiteAssignment:true,numeric:true,scalarCalls:true,hotLayout:true}));
+}finally{fs.rmSync(dir,{recursive:true,force:true});}
