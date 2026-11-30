@@ -1,6 +1,6 @@
 # AxiomScript (AXS)
 
-A proof-guided, GC-free native compilation research compiler for a restricted subset of TypeScript. The Rust compiler generates LLVM IR directly. Compiled functions do not embed a JavaScript engine, tracing collector or reference-counting runtime.
+A proof-guided, GC-free native compilation research compiler for a restricted subset of TypeScript. The primary Rust compiler generates LLVM IR directly; an experimental graph backend lowers typed HIR to C. Compiled functions do not embed a JavaScript engine, tracing collector or reference-counting runtime.
 
 **Research prototype 0.1.0.** No claim of full TypeScript compatibility, complete source/target equivalence proof, or production-grade memory safety.
 
@@ -97,6 +97,39 @@ Options include --budget, --frame-budget, --memory auto|scalar|stack|heap,
 --zero-elision on|off and --opt 0..3. Heap allocation is available only on the native
 backend; WASM has bounded logical object-frame storage. A saved plan must be
 replayed using its recorded mode and frame budget.
+
+## Experimental dynamic region graph backend (G2)
+
+~~~sh
+node src/axs.mjs graph benchmarks/graph/dirty-rect.ts --layout auto --out build/dirty
+./build/dirty 2000
+node tests/region-graph.mjs
+node benchmarks/graph/run.mjs
+~~~
+
+The graph command uses the same checked TS frontend/HIR but a separate
+experimental C lowering, not the primary Rust CIR-to-LLVM pipeline.
+It emits a standalone native executable and a .graph.json layout plan.
+Within a scalar-ABI function, arbitrarily many instances of fixed record
+shapes can coexist in growing regions. Typed one-based handles preserve
+aliases and cycles across reallocations; null and extent checks remain
+at access sites. The compiler conservatively inserts iteration marks
+when no preexisting reference is mentioned, and releases all regions
+on exit or error. It replays inferred kinds and lexical mark conditions
+and validates the layout certificate. Unobserved fields may be removed
+from physical storage, but their initializers and assignments still
+evaluate. Auto layout considers remaining fields and reference reads;
+aos and soa allow controlled comparison. There is no GC or RC.
+
+The graph subset currently excludes function calls, exported references,
+arbitrary arrays, strings, dynamic properties, JS interop, and exceptions.
+WASM/addon and integration into the Rust verifier are not implemented.
+Region retention is conservative: unreachable rows may remain until the
+next proved rollback or function exit. The proof boundary and experimental
+results are documented in DEVLOG.md; the Lean model does not verify the
+entire JS/C implementation. The Aevia dirty-rectangle benchmark is an
+algorithm adaptation checked against the pinned original queue, not
+direct compilation of the entire original module or a UI benchmark.
 
 ## Optional model-assisted compilation
 
