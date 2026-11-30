@@ -37,13 +37,13 @@ export function sdkSources(result,backend){
  header.push('#ifdef __cplusplus','}','#endif','#endif');
  return {header:header.join('\n')+'\n',body:body.join('\n')+'\n',exports,batch};
 }
-export function buildSDK(file,out,{backend='cir',entries,opt='3',triple,simd=false,wasm=false,dynamicMaps=false,referenceLoops=false}={}){
+export function buildSDK(file,out,{backend='cir',entries,valueEntries,opt='3',triple,simd=false,wasm=false,dynamicMaps=false,referenceLoops=false}={}){
  if(!['cir','graph'].includes(backend)||!['0','1','2','3'].includes(String(opt)))throw Error('invalid SDK options');
  if(triple&&!/^(aarch64|x86_64)-(unknown-)?linux-gnu$/.test(triple))throw Error('supported cross-target object triples: aarch64-linux-gnu/x86_64-linux-gnu');
  if(triple&&backend!=='cir')throw Error('cross SDK requires freestanding CIR');
  if(triple&&simd)throw Error('cross SDK cannot use host SIMD flags');
  out=path.resolve(out);fs.mkdirSync(out,{recursive:true});
- const r=backend==='cir'?compileIR(file,{entries,batch:true,scalarInline:true,joint:true,boundedMaps:true}):compileRegionGraph(file,{entries,dynamicMaps,referenceLoops,integerStorage:true});
+ const r=backend==='cir'?compileIR(file,{entries,valueEntries,batch:true,scalarInline:true,joint:true,boundedMaps:true}):compileRegionGraph(file,{entries,dynamicMaps,referenceLoops,integerStorage:true});
  if(backend==='cir')invoke(['--verify-cir'],JSON.stringify(r.cir));
  if(triple&&(r.checked_native||/\b(?:malloc|free)\b/.test(r.llvm)))throw Error('cross SDK only supports freestanding unchecked CIR');
  const s=sdkSources(r,backend),src=path.join(out,backend==='cir'?'kernel.ll':'kernel.c'),wrap=path.join(out,'abi.c');
@@ -54,7 +54,7 @@ export function buildSDK(file,out,{backend='cir',entries,opt='3',triple,simd=fal
  const lib=path.join(out,'libaxs.a');run(process.env.LLVM_AR||'llvm-ar',['rcs',lib,obj,abi]);
  const artifacts=[lib,path.join(out,'axs_sdk.h')];
  if(!triple){const shared=path.join(out,process.platform==='win32'?'axs.dll':process.platform==='darwin'?'libaxs.dylib':'libaxs.so');run(clang(),[...flags,'-shared',...(process.platform==='win32'?['-DAXS_SDK_BUILD_DLL']:[]),src,wrap,...(process.platform==='win32'?[]:['-lm']),'-o',shared]);artifacts.push(shared);}
- if(wasm){if(backend!=='cir')throw Error('WASM SDK currently CIR only');const w=compileIR(file,{entries,target:'wasm',batch:true,scalarInline:true});const target=path.join(out,'axs.wasm');linkIR(w,target,{target:'wasm',opt});artifacts.push(target);}
- const report={version:1,abi:1,backend,platform:process.platform,arch:process.arch,triple:triple||null,simd,wasm,exports:s.exports,batches:s.batch,artifacts:artifacts.map(p=>({file:path.basename(p),bytes:fs.statSync(p).size,sha256:createHash('sha256').update(fs.readFileSync(p)).digest('hex')})),nativeOnly:true,globalGC:false,limits:'caller owns all borrowed buffer memory; nonzero status may leave prior writes; no external object handles; cross static archive is not executed unless target runner available; WASM uses existing export ABI'};
+ if(wasm){if(backend!=='cir')throw Error('WASM SDK currently CIR only');const w=compileIR(file,{entries,valueEntries,target:'wasm',batch:true,scalarInline:true});const target=path.join(out,'axs.wasm');linkIR(w,target,{target:'wasm',opt});artifacts.push(target);}
+ const report={version:1,abi:1,backend,platform:process.platform,arch:process.arch,triple:triple||null,simd,wasm,exports:s.exports,valueABI:r.hir?.value_abi??[],batches:s.batch,artifacts:artifacts.map(p=>({file:path.basename(p),bytes:fs.statSync(p).size,sha256:createHash('sha256').update(fs.readFileSync(p)).digest('hex')})),nativeOnly:true,globalGC:false,limits:'caller owns all borrowed buffer memory; nonzero status may leave prior writes; no external object handles; cross static archive is not executed unless target runner available; WASM uses existing export ABI'};
  fs.writeFileSync(path.join(out,'sdk.json'),JSON.stringify(report,null,2)+'\n');return report;
 }

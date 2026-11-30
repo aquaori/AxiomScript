@@ -55,7 +55,7 @@ function expandReferenceHelpers(hir,inlineScalar,hotCalls=null,referenceLoops=fa
    return {op:'inline',callee:h.name,params:h.params.map(id=>locals.get(id)),args,body:expanded,result,paramKinds:h.paramKinds,retKind:h.retKind};
   }
   const y=Object.fromEntries(Object.entries(x).map(([k,v])=>[k,clone(v,map,stack)]));
-  if(map&&['let','declare','assign','var','map_init','map_set','map_delete','map_get','map_size'].includes(x.op)){
+  if(map&&['let','declare','assign','var','map_init','map_set','map_delete','map_get','map_size','map_has','map_remove','map_clear'].includes(x.op)){
    if(!map.has(x.id))fail('reference helper uses external local');
    y.id=map.get(x.id);
   }
@@ -143,7 +143,7 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks){
     case 'bool':if(typeof e.value!=='boolean')fail('invalid bool');bind(t,'bool');break;
     case 'null':ref(t);break;
     case 'var':if(!env.has(e.id)||root(vars.get(e.id).t).k==='map')fail('unknown or out-of-scope variable');unify(t,vars.get(e.id).t);break;
-    case 'map_size':case 'map_get':if(!env.has(e.id)||root(vars.get(e.id).t).k!=='map')fail('map not in scope');bind(t,'num');if(e.op==='map_get'){bind(sub(e.key),'num');bind(sub(e.fallback),'num');}break;
+    case 'map_size':case 'map_get':case 'map_has':case 'map_remove':if(!env.has(e.id)||root(vars.get(e.id).t).k!=='map')fail('map not in scope');bind(t,['map_has','map_remove'].includes(e.op)?'bool':'num');if(e.op!=='map_size')bind(sub(e.key),'num');if(e.op==='map_get')bind(sub(e.fallback),'num');break;
     case 'object':{const s=shape(e.fields);bind(t,'r'+s.id);for(const fld of e.fields)unify(s.fields.get(fld.name),sub(fld.value));break;}
     case 'get':{const a=ref(sub(e.object));pending.push({a,key:e.field,t,read:true,depth});break;}
     case 'unary':{if(!['-','!','~'].includes(e.operator))fail('unsupported unary');const a=sub(e.value);if(e.operator==='!'){bind(t,'bool');}else{bind(a,'num');bind(t,'num');}break;}
@@ -169,7 +169,7 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks){
      switch(x.op){
       case 'let':declare(x.id,sub(x.value),!!x.mutable,env);break;
       case 'map_init':declare(x.id,bind(tv(),'map'),false,env);break;
-      case 'map_set':case 'map_delete':if(!env.has(x.id)||root(vars.get(x.id).t).k!=='map')fail('map not in scope');bind(sub(x.key),'num');if(x.op==='map_set')bind(sub(x.value),'num');break;
+      case 'map_set':case 'map_delete':case 'map_clear':if(!env.has(x.id)||root(vars.get(x.id).t).k!=='map')fail('map not in scope');if(x.op!=='map_clear')bind(sub(x.key),'num');if(x.op==='map_set')bind(sub(x.value),'num');break;
       case 'declare':declare(x.id,tv(),true,env);break;
       case 'assign':if(!env.has(x.id)||!vars.get(x.id).mutable)fail('invalid assignment');unify(vars.get(x.id).t,sub(x.value));break;
       case 'set':case 'update_field':{
@@ -248,7 +248,7 @@ function audit(f,a,signatures){
    case 'bool':same(t,'bool');break;
    case 'null':if(!isRef(t))fail('audit: null kind');break;
    case 'var':if(!env.has(x.id)||forbidden.has(x.id)||env.get(x.id)==='map')fail('audit: invalid reference scope');same(t,env.get(x.id));break;
-   case 'map_size':case 'map_get':same(env.get(x.id),'map');same(t,'num');if(x.op==='map_get'){same(sub(x.key),'num');same(sub(x.fallback),'num');}break;
+   case 'map_size':case 'map_get':case 'map_has':case 'map_remove':same(env.get(x.id),'map');same(t,['map_has','map_remove'].includes(x.op)?'bool':'num');if(x.op!=='map_size')same(sub(x.key),'num');if(x.op==='map_get')same(sub(x.fallback),'num');break;
    case 'object':{
     if(!/^r\d+$/.test(t))fail('audit: invalid object kind');
     const fields=a.schema[Number(t.slice(1))].fields;
@@ -280,7 +280,7 @@ function audit(f,a,signatures){
    switch(x.op){
     case 'let':decl(x.id,sub(x.value),env);break;
     case 'map_init':decl(x.id,'map',env);break;
-    case 'map_set':case 'map_delete':same(env.get(x.id),'map');same(sub(x.key),'num');if(x.op==='map_set')same(sub(x.value),'num');break;
+    case 'map_set':case 'map_delete':case 'map_clear':same(env.get(x.id),'map');if(x.op!=='map_clear')same(sub(x.key),'num');if(x.op==='map_set')same(sub(x.value),'num');break;
     case 'declare':decl(x.id,a.bindings.get(x.id)?.kind,env);break;
     case 'assign':if(!env.has(x.id)||forbidden.has(x.id)||!a.bindings.get(x.id).mutable)fail('audit: invalid assignment');same(env.get(x.id),sub(x.value));break;
     case 'set':case 'update_field':{
@@ -640,6 +640,7 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
     case 'null':return temp(k,'0');
     case 'var':return temp(k,'v'+e.id,exact(e));
     case 'map_size':return temp(k,'(double)map'+e.id+'.live');
+    case 'map_has':case 'map_remove':{const key=expr(e.key);return temp(k,'axs_map_'+(e.op==='map_has'?'has':'delete')+'(&map'+e.id+','+nv(e.key,key)+')');}
     case 'map_get':{const key=expr(e.key),v=temp(k,'0');line('if(!axs_map_get(&map'+e.id+','+nv(e.key,key)+',&'+v+')){');line(v+' = '+expr(e.fallback)+';');line('}');return v;}
     case 'object':{
       const i=Number(k.slice(1)),s=p[i],v=new Map();
@@ -697,7 +698,7 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
  const block=(xs,mark=null,outerScope=new Set(),loopScope=null)=>{
   const scope=new Set(outerScope);
   for(const x of xs)switch(x.op){
-   case 'map_init':line('axs_map_reset(&map'+x.id+');');scope.add(x.id);break;
+   case 'map_init':case 'map_clear':line('axs_map_reset(&map'+x.id+');');if(x.op==='map_init')scope.add(x.id);break;
    case 'map_set':{const key=expr(x.key),v=expr(x.value);line('if(!axs_map_set(&map'+x.id+','+nv(x.key,key)+','+nv(x.value,v)+')){*status=2;goto done;}');break;}
    case 'map_delete':{const key=expr(x.key);line('axs_map_delete(&map'+x.id+','+nv(x.key,key)+');');break;}
    case 'let':{const v=expr(x.value);line((a.bindings.get(x.id).kind==='num'&&intBinding(x.id)?'int64_t':ct(a.bindings.get(x.id).kind))+' v'+x.id+' = '+v+';');scope.add(x.id);break;}

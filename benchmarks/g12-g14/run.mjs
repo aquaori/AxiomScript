@@ -24,16 +24,16 @@ for(const seed of m.seeds)for(const family of m.newFamilies){
   row.backend=backend;row.noTracingGC=true;
   const inputs=family==='map-shift'||family==='scalar-batch'?[...m.inputs,...m.shift.map(Number)]:m.inputs;
   for(const n of inputs)assert(Object.is(num(run(bin,[n])),oracle(n)),id+' '+arg(n));row.correct=true;
-  const n=family==='reference-loop'||family==='dynamic-map'?10000:10001;
+  const n=family==='reference-loop'||family==='dynamic-map'?10000:10001,reps=family==='map-shift'||family==='scalar-batch'?4096:1;let expected=0;for(let j=0;j<reps;j++)expected+=oracle(n+j%7);
   // Same native and JS entry call repeated in independent processes.
   const csrc=backend==='cir'?bin+'.ll':write(path.join(dir,'graph.c'),c.c),checked=backend==='graph'||c.checked_native,sym=backend==='graph'?'axs_graph_checked_run':checked?'axs_checked_run':'axs_fn_run';
-  const driver=write(path.join(dir,'driver.c'),'#define _POSIX_C_SOURCE 200809L\n#include <stdio.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <time.h>\nextern double '+sym+'('+(checked?'int32_t*,':'')+'double);\nstatic double now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec*1000.0+t.tv_nsec/1000000.0;}\nint main(void){for(int i=0;i<20;i++){double t=now();double v;'+(checked?'int32_t st=0;v='+sym+'(&st,'+n+');if(st)return 3;':'v='+sym+'('+n+');')+'printf("%.17g %.12g\\n",v,now()-t);}return 0;}');
+  const driver=write(path.join(dir,'driver.c'),'#define _POSIX_C_SOURCE 200809L\n#include <stdio.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <time.h>\nextern double '+sym+'('+(checked?'int32_t*,':'')+'double);\nstatic double now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec*1000.0+t.tv_nsec/1000000.0;}\nint main(void){for(int i=0;i<20;i++){double t=now();double sum=0;for(int j=0;j<'+reps+';j++){double v;'+(checked?'int32_t st=0;v='+sym+'(&st,'+n+'+j%7);if(st)return 3;':'v='+sym+'('+n+'+j%7);')+'sum+=v;}double v=sum;printf("%.17g %.12g\\n",v,now()-t);}return 0;}');
   const hot=path.join(dir,'hot');run(process.env.CLANG||'clang',['-O3','-fno-fast-math','-ffp-contract=off',csrc,driver,'-lm','-o',hot]);
-  const app=write(path.join(dir,'driver.mjs'),transpile(source+'\nimport {performance} from "node:perf_hooks";for(let i=0;i<20;i++){let t=performance.now(),v=run('+n+');console.log(v+" "+(performance.now()-t));}'));
+  const app=write(path.join(dir,'driver.mjs'),transpile(source+'\nimport {performance} from "node:perf_hooks";for(let i=0;i<20;i++){let t=performance.now(),v=0;for(let j=0;j<'+reps+';j++)v+=run('+n+'+j%7);console.log(v+" "+(performance.now()-t));}'));
   const raw={v8:[],axs:[]};for(let i=0;i<3;i++)for(const key of i%2?['axs','v8']:['v8','axs']){
-   const a=run(key==='axs'?hot:process.execPath,key==='axs'?[]:[app]).split('\n').map(l=>l.split(/\s+/).map(Number));assert.equal(a.length,20);assert(a.every(x=>Object.is(x[0],oracle(n))));raw[key].push(a.slice(8).map(x=>x[1]));
+   const a=run(key==='axs'?hot:process.execPath,key==='axs'?[]:[app]).split('\n').map(l=>l.split(/\s+/).map(Number));assert.equal(a.length,20);assert(a.every(x=>Object.is(x[0],expected)));raw[key].push(a.slice(8).map(x=>x[1]));
   }
-  const stats=Object.fromEntries(Object.entries(raw).map(([k,v])=>[k,timing(v)]));row.timed=true;row.ratio=compare(stats.v8,stats.axs).ratio;row.ms=Object.fromEntries(Object.entries(stats).map(([k,v])=>[k,v.medianMs]));
+  const stats=Object.fromEntries(Object.entries(raw).map(([k,v])=>[k,timing(v)]));row.timed=true;row.repetitionsPerSample=reps;row.ratio=compare(stats.v8,stats.axs).ratio;row.ms=Object.fromEntries(Object.entries(stats).map(([k,v])=>[k,v.medianMs]));
  }catch(e){row.error=String(e.message||e).slice(0,800);}
  console.log('G14_CASE '+JSON.stringify(row));
 }

@@ -11,5 +11,6 @@ static int axs_map_rehash(AXSMap*m,size_t cap){if(cap<16||cap>SIZE_MAX/sizeof(AX
 static void axs_map_reset(AXSMap*m){if(m->cap)memset(m->slots,0,m->cap*sizeof(AXSMapSlot));m->live=m->used=0;}
 static int axs_map_get(const AXSMap*m,double key,double*out){if(!m->cap)return 0;int found;size_t i=axs_map_find(m,axs_map_key(key),&found);if(!found)return 0;*out=m->slots[i].value;return 1;}
 static int axs_map_set(AXSMap*m,double key,double value){uint64_t k=axs_map_key(key);int found=0;size_t i=SIZE_MAX;if(m->cap)i=axs_map_find(m,k,&found);if(found){m->slots[i].value=value;return 1;}if(!m->cap){if(!axs_map_rehash(m,16))return 0;}else if(m->used>=m->cap-m->cap/4){size_t cap=m->cap;if(m->live>=m->cap/2){if(cap>SIZE_MAX/2)return 0;cap*=2;}if(!axs_map_rehash(m,cap))return 0;}i=axs_map_find(m,k,&found);if(i==SIZE_MAX||found)return 0;if(!m->slots[i].state)m->used++;m->slots[i]=(AXSMapSlot){k,value,1};m->live++;return 1;}
-static void axs_map_delete(AXSMap*m,double key){if(!m->cap)return;int found;size_t i=axs_map_find(m,axs_map_key(key),&found);if(found){m->slots[i].state=2;m->live--;}}
+static int axs_map_has(const AXSMap*m,double key){double v;return axs_map_get(m,key,&v);}
+static int axs_map_delete(AXSMap*m,double key){if(!m->cap)return 0;int found;size_t i=axs_map_find(m,axs_map_key(key),&found);if(found){m->slots[i].state=2;m->live--;}return found;}
 `;

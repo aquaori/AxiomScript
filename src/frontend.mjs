@@ -191,9 +191,9 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       if(n!==owner&&ts.isFunctionLike(n))return;
       if(ts.isVariableDeclaration(n)&&n.initializer&&ts.isNewExpression(n.initializer)){
         const e=n.initializer;
-        if(ts.isIdentifier(e.expression)&&e.expression.text==='Map'&&builtin(e.expression)){
-          if(!ts.isIdentifier(n.name)||!(n.parent.flags&ts.NodeFlags.Const)||e.arguments?.length||e.typeArguments?.length!==2||e.typeArguments.some(t=>t.kind!==ts.SyntaxKind.NumberKeyword))fail(n,'bounded Map requires const new Map<number,number>()');
-          result.set(resolve(n.name),{decl:n,values:next++,present:next++,size:next++,head:next++,capacity:1,dynamic:dynamicMaps});
+        if(ts.isIdentifier(e.expression)&&(e.expression.text==='Map'||dynamicMaps&&e.expression.text==='Set')&&builtin(e.expression)){
+          const set=e.expression.text==='Set';if(!ts.isIdentifier(n.name)||!(n.parent.flags&ts.NodeFlags.Const)||e.arguments?.length||e.typeArguments?.length!==(set?1:2)||e.typeArguments.some(t=>t.kind!==ts.SyntaxKind.NumberKeyword))fail(n,'native collection requires const new Map<number,number>() or Set<number>()');
+          result.set(resolve(n.name),{decl:n,values:next++,present:next++,size:next++,head:next++,capacity:1,dynamic:dynamicMaps,set});
         }
       }
       ts.forEachChild(n,find);
@@ -234,10 +234,11 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
           if(!ts.isPropertyAccessExpression(p)||p.expression!==n||p.questionDotToken)fail(n,'bounded Map cannot escape');
           if(p.name.text!=='size'){
             const c=p.parent;
-            if(!ts.isCallExpression(c)||c.expression!==p||c.questionDotToken||c.typeArguments||!['set','get','delete'].includes(p.name.text)||c.arguments.length!==(p.name.text==='set'?2:1)||c.arguments.some(ts.isSpreadElement))fail(p,'unsupported bounded Map operation');
+            const method=p.name.text,allowed=m.dynamic?(m.set?['add','has','delete','clear']:['set','get','has','delete','clear']):['set','get','delete'];
+            if(!ts.isCallExpression(c)||c.expression!==p||c.questionDotToken||c.typeArguments||!allowed.includes(method)||c.arguments.length!==(method==='set'?2:method==='clear'?0:1)||c.arguments.some(ts.isSpreadElement))fail(p,'unsupported native collection operation');
             if(p.name.text==='get'){
               if(!ts.isBinaryExpression(c.parent)||c.parent.left!==c||c.parent.operatorToken.kind!==ts.SyntaxKind.QuestionQuestionToken)fail(c,'bounded Map get requires explicit nullish fallback');
-            }else if(!ts.isExpressionStatement(c.parent))fail(c,'bounded Map mutation must be a standalone statement');
+            }else if((!m.dynamic||['set','add','clear'].includes(method))&&!ts.isExpressionStatement(c.parent))fail(c,'collection mutation must be a standalone statement');
             if(!m.dynamic)m.capacity=Math.max(m.capacity,keyBound(c.arguments[0]));
           }else if(ts.isBinaryExpression(p.parent)&&p.parent.left===p&&p.parent.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&p.parent.operatorToken.kind<=ts.SyntaxKind.LastAssignment)fail(p,'Map size is readonly');
         }
@@ -319,6 +320,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       if(!['+','-','*','/','%','<','>','<=','>=','===','!==','&&','||','**'].includes(op)&&!(graphNumeric&&['&','|','^','<<','>>','>>>'].includes(op)))fail(n,'unsupported expression operator '+op);
       return {op:'binary',operator:op,left:expr(n.left),right:expr(n.right)};
     }
+    if(ts.isCallExpression(n)){const m=mapCall(n);if(m?.dynamic&&['has','delete'].includes(n.expression.name.text))return {op:n.expression.name.text==='has'?'map_has':'map_remove',id:m.head,key:expr(n.arguments[0])};}
     if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)&&n.expression.expression.text==='Math'&&['min','max'].includes(n.expression.name.text)&&n.arguments.length===2&&!n.questionDotToken&&!n.expression.questionDotToken&&!n.typeArguments){
       const sym=checker.getSymbolAtLocation(n.expression.expression);
       if(!sym?.declarations?.every(d=>program.isSourceFileDefaultLibrary(d.getSourceFile())))fail(n,'Math must resolve to the standard library');
@@ -363,7 +365,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   function effect(n){
     const m=mapCall(n);
     if(m){
-      const method=n.expression.name.text;if(m.dynamic)return node(n,method==='set'?{op:'map_set',id:m.head,key:expr(n.arguments[0]),value:expr(n.arguments[1])}:{op:'map_delete',id:m.head,key:expr(n.arguments[0])});const key=next++,val=next++;
+      const method=n.expression.name.text;if(m.dynamic){if(method==='clear')return node(n,{op:'map_clear',id:m.head});if(method==='set'||method==='add')return node(n,{op:'map_set',id:m.head,key:expr(n.arguments[0]),value:method==='set'?expr(n.arguments[1]):num(1)});if(method==='delete')return node(n,{op:'map_delete',id:m.head,key:expr(n.arguments[0])});fail(n,'unsupported collection statement');}const key=next++,val=next++;
       const set=(id,value)=>node(n,{op:'set_dynamic_index',object:variable(id),index:variable(key),value});
       const adjust=op=>node(n,{op:'assign',id:m.size,value:{op:'binary',operator:op,left:variable(m.size),right:num(1)}});
       const xs=[node(n,{op:'let',id:key,mutable:false,value:expr(n.arguments[0])})];

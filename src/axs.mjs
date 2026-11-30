@@ -70,9 +70,9 @@ async function main(){
   const opts={};
   for(let i=0;i<args.length;i+=2){if(!['--target','--out','--entry','--budget','--opt','--cache','--memory','--frame-budget','--plan','--agent','--batch','--joint','--agent-lock','--replay','--select','--value-entries','--induction','--zero-elision','--layout','--optimization','--pgo-train','--profile-train','--semantic-profile','--local-gc','--level','--partition-profile','--partition-train','--backend','--triple','--simd','--wasm','--dynamic-maps','--reference-loops'].includes(args[i])||!args[i+1])throw Error('invalid option '+args[i]);opts[args[i].slice(2)]=args[i+1];}
   if(command==='sdk'){
-    if(Object.keys(opts).some(k=>!['out','backend','select','opt','triple','simd','wasm','dynamic-maps','reference-loops'].includes(k)))throw Error('unsupported sdk option');
+    if(Object.keys(opts).some(k=>!['out','backend','select','value-entries','opt','triple','simd','wasm','dynamic-maps','reference-loops'].includes(k)))throw Error('unsupported sdk option');
     for(const k of ['simd','wasm','dynamic-maps','reference-loops'])if(opts[k]&&!['on','off'].includes(opts[k]))throw Error('invalid '+k);
-    const {buildSDK}=await import('./sdk.mjs');console.log(JSON.stringify(buildSDK(file,opts.out||'build/sdk',{backend:opts.backend||'cir',entries:opts.select?.split(','),opt:opts.opt||'3',triple:opts.triple,simd:opts.simd==='on',wasm:opts.wasm==='on',dynamicMaps:opts['dynamic-maps']==='on',referenceLoops:opts['reference-loops']==='on'}),null,2));return;
+    const {buildSDK}=await import('./sdk.mjs');console.log(JSON.stringify(buildSDK(file,opts.out||'build/sdk',{backend:opts.backend||'cir',entries:opts.select?.split(','),valueEntries:opts['value-entries']?.split(','),opt:opts.opt||'3',triple:opts.triple,simd:opts.simd==='on',wasm:opts.wasm==='on',dynamicMaps:opts['dynamic-maps']==='on',referenceLoops:opts['reference-loops']==='on'}),null,2));return;
   }
   if(command==='quickjs-build'){
     if(Object.keys(opts).some(k=>!['out','level','entry'].includes(k)))throw Error('quickjs-build accepts out, level and entry');const {quickjsBuild}=await import('./quickjs-partition.mjs');const r=quickjsBuild(file,opts.out||'build/quickjs-app',{level:opts.level||'O2',entry:opts.entry||'run'});console.log(JSON.stringify({entry:r.entry,nativeFunctions:r.report.nativeFunctions}));return;

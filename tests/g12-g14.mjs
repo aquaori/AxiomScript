@@ -13,6 +13,8 @@ try{
  ['map-edge','export function run(n:number):number{const m=new Map<number,number>();m.set(n,7);m.set(0,11);m.set(n,13);return (m.get(n)??0)+m.size*100+(m.get(0)??0);}',[-0,0,-7,0.5,NaN,Infinity,-Infinity,2**53]],
  ['map-delete','export function run(n:number):number{const m=new Map<number,number>();m.set(n,1);m.delete(n);m.delete(n);m.set(n,-0);return m.get(n)??2;}',[-0,0,NaN,Infinity,-Infinity,7]],
  ['map-growth','export function run(n:number):number{const m=new Map<number,number>();let s=0;for(let i=0;i<n;i++)m.set(i-7,i);for(let i=0;i<n;i++){if(i%2===0)m.delete(i-7);s+=m.get(i-7)??-1;}for(let i=0;i<n;i++)m.set(i+n,i+1);return s+m.size;}',[0,1,17,127,1024,10000]],
+ ['map-has-clear','export function run(n:number):number{const m=new Map<number,number>();m.set(n,7);let s=m.has(n)?1:0;s+=m.delete(n)?2:0;s+=m.delete(n)?4:0;m.set(n,9);m.clear();return s+m.size+(m.has(n)?8:0);}',[-0,NaN,Infinity,1,0.5]],
+ ['map-set','export function run(n:number):number{const s=new Set<number>();s.add(n);s.add(0);let v=s.size*10+(s.has(n)?1:0);v+=s.delete(n)?2:0;s.clear();return v+s.size;}',[-0,NaN,Infinity,1,0.5]],
  ['map-cycle','export function run(n:number):number{const m=new Map<number,number>();m.set(1,n);return m.get(1)??0;}',[NaN,-0,Infinity,-Infinity,1]]
  ];
  for(const [id,s,inputs] of cases){
@@ -25,7 +27,7 @@ try{
  for(const s of [
   'export function run(n:number):number{const m=new Map<number,number>();const x=m;x.set(1,n);return x.size;}',
   'export function run(n:number):number{const m=new Map<number,number>();m.set(n,1);return m.get(n)!;}',
-  'export function run(n:number):number{const m=new Map<number,number>();m.set(n,1);return m.has(n)?1:0;}'
+  'export function run(n:number):number{const m=new Map<number,number>();m.set(n,1);return m.keys().next().done?1:0;}'
  ]){fs.writeFileSync(file,s);assert.throws(()=>compileRegionGraph(file,{entries:['run'],dynamicMaps:true}));}
  console.log('G12_TEST '+JSON.stringify({checks,negative:3,asanUbsan:true}));
  const s='export function run(x:number):number{return x*x+3*x-2;} export function flag(x:number,b:boolean):boolean{return b&&x>0;}';
