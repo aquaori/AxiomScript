@@ -6,6 +6,7 @@ import {spawnSync} from 'node:child_process';
 import {extractHIR} from './frontend.mjs';
 import {writeMetadata} from './metadata.mjs';
 import {linkNative} from './pgo.mjs';
+import {inlineScalarHIR} from './scalar-inline.mjs';
 export const compiler=()=>process.env.AXS_COMPILER||fileURLToPath(new URL('../target/release/axs-compile'+(process.platform==='win32'?'.exe':''),import.meta.url));
 export function invoke(args,input){
   const r=spawnSync(compiler(),args,{input,encoding:'utf8',maxBuffer:64*1024*1024,timeout:120000});
@@ -13,7 +14,8 @@ export function invoke(args,input){
   return r.stdout;
 }
 export function compileIR(file,{entries,valueEntries,boundedMaps=false,...options}={}){return compileHIR(extractHIR(file,{entries,valueEntries,boundedMaps}),options);}
-export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',frameBudget=65536,plan,batch=false,joint=false,induction=true,zeroElision=true}={}){
+export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',frameBudget=65536,plan,batch=false,joint=false,induction=true,zeroElision=true,scalarInline=false}={}){
+  const optimized=scalarInline?inlineScalarHIR(hir):{hir,inlined:0};
   if(!['native','wasm'].includes(target)||!Number.isSafeInteger(budget)||budget<1||budget>4096)throw Error('invalid target or budget');
   const args=['--target',target,'--budget',String(budget)];
   if(cache)args.push('--proof-cache',path.resolve(cache));
@@ -23,9 +25,9 @@ export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',f
   if(joint)args.push('--joint');
   if(!induction)args.push('--no-induction');
   if(!zeroElision)args.push('--no-zero-elision');
-  const result=JSON.parse(invoke(args,JSON.stringify(hir)));
+  const result=JSON.parse(invoke(args,JSON.stringify(optimized.hir)));
   if(result.version!==1)throw Error('unexpected compiler protocol version');
-  return {...result,hir};
+  return {...result,hir:optimized.hir,scalarInlined:optimized.inlined};
 }
 const ctype=k=>k==='num'?'double':'int';
 export function nativeDispatch(exports,entry,checked=false){
@@ -64,20 +66,27 @@ export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false,
 }
 async function main(){
   const [command,file,...args]=process.argv.slice(2);
-  if(!file||!['build','dev','check','emit','analyze','hir','verify','explore','repair','graph'].includes(command))throw Error('usage: axs build|dev|check|emit|analyze|hir|verify|explore|repair|graph FILE [--target native|wasm|addon] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3] [--optimization conservative|balanced|aggressive] [--pgo-train JSON] [--cache PATH] [--memory auto|stack|scalar|heap] [--frame-budget N] [--plan PATH] [--agent on|off] [--batch on|off] [--joint on|off] [--agent-lock PATH] [--replay on|off] [--select NAME[,NAME]] [--value-entries NAME[,NAME]] [--induction on|off] [--zero-elision on|off] [--layout auto|aos|soa]');
+  if(!file||!['build','dev','check','emit','analyze','hir','verify','explore','repair','graph','feedback'].includes(command))throw Error('usage: axs build|dev|check|emit|analyze|hir|verify|explore|repair|graph|feedback FILE [--target native|wasm|addon] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3] [--optimization conservative|balanced|aggressive] [--pgo-train JSON] [--profile-train JSON] [--semantic-profile JSON] [--cache PATH] [--memory auto|stack|scalar|heap] [--frame-budget N] [--plan PATH] [--agent on|off] [--batch on|off] [--joint on|off] [--agent-lock PATH] [--replay on|off] [--select NAME[,NAME]] [--value-entries NAME[,NAME]] [--induction on|off] [--zero-elision on|off] [--layout auto|aos|soa]');
   const opts={};
-  for(let i=0;i<args.length;i+=2){if(!['--target','--out','--entry','--budget','--opt','--cache','--memory','--frame-budget','--plan','--agent','--batch','--joint','--agent-lock','--replay','--select','--value-entries','--induction','--zero-elision','--layout','--optimization','--pgo-train'].includes(args[i])||!args[i+1])throw Error('invalid option '+args[i]);opts[args[i].slice(2)]=args[i+1];}
+  for(let i=0;i<args.length;i+=2){if(!['--target','--out','--entry','--budget','--opt','--cache','--memory','--frame-budget','--plan','--agent','--batch','--joint','--agent-lock','--replay','--select','--value-entries','--induction','--zero-elision','--layout','--optimization','--pgo-train','--profile-train','--semantic-profile'].includes(args[i])||!args[i+1])throw Error('invalid option '+args[i]);opts[args[i].slice(2)]=args[i+1];}
   if(command==='verify'){process.stdout.write(invoke(['--verify-cir'],fs.readFileSync(file,'utf8')));return;}
   const entries=opts.select?.split(','),valueEntries=opts['value-entries']?.split(',');
   if(opts.optimization&&!['conservative','balanced','aggressive'].includes(opts.optimization))throw Error('invalid optimization profile');
   const profile=opts.optimization||'balanced',aggressive=profile==='aggressive';
   const opt=opts.opt||(opts.optimization?({conservative:'1',balanced:'2',aggressive:'3'}[profile]):command==='graph'?'3':command==='dev'?'0':'2');
   if(opts['pgo-train']&&(!['build','dev','graph'].includes(command)||opts.target&&opts.target!=='native'))throw Error('PGO requires native build/dev/graph');
+  if(command==='feedback'){
+    if(!opts['profile-train']||Object.keys(opts).some(k=>!['profile-train','entry','out'].includes(k)))throw Error('feedback requires --profile-train JSON [--entry NAME] [--out JSON]');
+    const {collectFeedback,readTraining}=await import('./feedback.mjs');const r=collectFeedback(file,{entry:opts.entry||'run',training:readTraining(opts['profile-train'])});const out=opts.out||'axs-profile.json';fs.writeFileSync(out,JSON.stringify(r,null,2)+'\n');console.log(out);return;
+  }
+  if(opts['profile-train']||opts['semantic-profile']&&command!=='graph')throw Error('profile options require feedback/graph');
   if(command==='graph'){
     if(opts.target&&opts.target!=='native')throw Error('graph currently supports native standalone only');
-    if(Object.keys(opts).some(k=>!['target','out','entry','opt','select','layout','optimization','pgo-train'].includes(k)))throw Error('unsupported graph option');
+    if(Object.keys(opts).some(k=>!['target','out','entry','opt','select','layout','optimization','pgo-train','semantic-profile'].includes(k)))throw Error('unsupported graph option');
     const {compileRegionGraph,linkRegionGraph}=await import('./region-graph.mjs');
-    const r=compileRegionGraph(file,{entries,layout:opts.layout||'auto',integerStorage:aggressive,guardedIntegers:aggressive,...(profile==='conservative'?{prune:false,ringReuse:false,readOnlyMarks:false,provenanceMarks:false,integerFacts:false}:{})});
+    const semanticProfile=opts['semantic-profile']?(await import('./feedback.mjs')).loadFeedback(opts['semantic-profile']):null;
+    if(semanticProfile&&profile==='conservative')throw Error('semantic profile requires balanced or aggressive');
+    const r=compileRegionGraph(file,{entries:entries|| (semanticProfile?[semanticProfile.entry]:undefined),semanticProfile,layout:opts.layout||'auto',integerStorage:aggressive||!!semanticProfile,guardedIntegers:aggressive||!!semanticProfile,...(profile==='conservative'?{prune:false,ringReuse:false,readOnlyMarks:false,provenanceMarks:false,integerFacts:false}:{})});
     const out=linkRegionGraph(r,opts.out||(process.platform==='win32'?'out.exe':'out'),{entry:opts.entry,opt,pgoTrain:opts['pgo-train']});
     console.log('AXS graph native: '+out);return;
   }
@@ -107,7 +116,7 @@ async function main(){
     const out=await buildTarget(result);
     fs.writeFileSync(out+'.explore.json',JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));return;
   }
-  const result=compileIR(file,{target,entries,valueEntries,budget:Number(opts.budget||256),cache:opts.cache||(command==='dev'?'.axs/proofs.json':undefined),memory:opts.memory||'auto',boundedMaps:aggressive,frameBudget:Number(opts['frame-budget']||65536),plan:opts.plan,batch:opts.batch==='on',joint:opts.joint==='on',induction:opts.induction?opts.induction!=='off':profile!=='conservative',zeroElision:opts['zero-elision']?opts['zero-elision']!=='off':profile!=='conservative'});
+  const result=compileIR(file,{target,entries,valueEntries,budget:Number(opts.budget||256),cache:opts.cache||(command==='dev'?'.axs/proofs.json':undefined),memory:opts.memory||'auto',boundedMaps:aggressive,scalarInline:aggressive,frameBudget:Number(opts['frame-budget']||65536),plan:opts.plan,batch:opts.batch==='on',joint:opts.joint==='on',induction:opts.induction?opts.induction!=='off':profile!=='conservative',zeroElision:opts['zero-elision']?opts['zero-elision']!=='off':profile!=='conservative'});
   if(command==='emit')process.stdout.write(result.llvm);
   else if(command==='analyze')console.log(JSON.stringify(result.cir,null,2));
   else if(command==='check')console.log('AXS verified CIR for '+result.exports.length+' exports');
