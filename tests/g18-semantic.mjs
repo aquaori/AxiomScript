@@ -37,6 +37,18 @@ try{
  write('leaf.js','export default function(x){return x+1;}');assert.throws(()=>extractHIR(file,{entries:['run']}),/TS7006|implicitly has an/);checks++;
  write('leaf.js','/** @param {number} x */\nexport default function(x){return x+1;}\nconsole.log("side effect");');assert.throws(()=>extractHIR(file,{entries:['run']}),/only plain/);checks++;
  write('only.d.ts','export function f(x:number):number;');fs.writeFileSync(file,'import {f} from "./only.js";export function run(n:number):number{return f(n);}');assert.throws(()=>extractHIR(file,{entries:['run']}),/checked JS\/TS source module/);checks++;
+ // Candidate inference never bypasses checkJs or the backend audit.
+ write('infer.js','export function affine(x,y){return x*2+y;}\nexport function twice(x){return affine(x,x);}');
+ fs.writeFileSync(file,'import {twice} from "./infer.js";export function run(n:number):number{return twice(n);}');
+ assert.throws(()=>extractHIR(file,{entries:['run']}),/TS7006/);checks++;
+ const inferred=extractHIR(file,{entries:['run'],inferJS:true});
+ assert.equal(inferred.dependencies.jsInference.annotations.length,2);assert(inferred.dependencies.jsInference.rounds>=2);checks+=2;
+ const inferredCIR=linkIR(compileIR(file,{entries:['run'],inferJS:true,semanticAudit:true}),path.join(dir,'infer-cir'),{entry:'run'});
+ const inferredGraph=linkRegionGraph(compileRegionGraph(file,{entries:['run'],inferJS:true,semanticAudit:true}),path.join(dir,'infer-graph'),{entry:'run'});
+ for(const n of [0,1,-4,7,0.5]){assert.equal(Number(run(inferredCIR,[n])),3*n);assert.equal(Number(run(inferredGraph,[n])),3*n);checks+=2;}
+ write('infer.js','export function twice(x){return x.missing();}');assert.throws(()=>extractHIR(file,{entries:['run'],inferJS:true}),/TS2339/);checks++;
+ write('infer.js','export function twice(x){return x+x;}');fs.writeFileSync(file,'import {twice} from "./infer.js";export function run(n:number):number{return twice(n)+(twice(true)?1:0);}');assert.throws(()=>extractHIR(file,{entries:['run'],inferJS:true}),/TS7006/);checks++;
+ fs.writeFileSync(path.join(dir,'entry.js'),'export function run(x){return x+1;}');assert.throws(()=>extractHIR(path.join(dir,'entry.js'),{entries:['run'],inferJS:true}),/TS7006/);checks++;
  // Untrusted HIR, checked independently of backend type/definite-init code.
  const zero={op:'num',bits:'0000000000000000'},var1={op:'var',id:1},assign={op:'assign',id:1,value:zero},ret={op:'return',value:var1},decl={op:'declare',id:1},flag={op:'var',id:0};
  const unit=body=>({version:1,functions:[{name:'f',exported:true,params:[{id:0,kind:'bool'}],ret:'num',body}]});
@@ -53,5 +65,5 @@ try{
  for(const b of [[decl,{op:'if',cond:flag,yes:[assign],no:[assign]},ret],[decl,{op:'if',cond:flag,yes:[assign],no:[{op:'return',value:zero}]},ret],[decl,assign,{op:'while',cond:flag,body:[assign,{op:'continue'}]},ret]]){
   const a=analyzeSemanticHIR(unit(b));assert(!a.functions[0].initialization.normalFallthrough);checks++;
  }
- console.log('G18_SEMANTIC '+JSON.stringify({checks,negative:malformed.length+10,definiteInitialization:true,checkedModuleResolution:true,cir:true,graph:true,cli:true,recursiveEffects:true,scope:'statement CFG and may-effects, not a memory certificate'}));
+ console.log('G18_SEMANTIC '+JSON.stringify({checks,negative:malformed.length+14,jsInference:true,definiteInitialization:true,checkedModuleResolution:true,cir:true,graph:true,cli:true,recursiveEffects:true,scope:'statement CFG and may-effects, not a memory certificate'}));
 }finally{fs.rmSync(dir,{recursive:true,force:true});}

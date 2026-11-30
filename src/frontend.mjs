@@ -3,7 +3,8 @@
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {ts} from './compiler.mjs';
-export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false,dynamicMaps=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false,narrowArrays=false,nativeVectors=false}={}) {
+import {inferCheckedJS} from './js-inference.mjs';
+export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false,dynamicMaps=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false,narrowArrays=false,nativeVectors=false,inferJS=false}={}) {
   if(!Array.isArray(valueEntries)||new Set(valueEntries).size!==valueEntries.length||valueEntries.some(x=>typeof x!=='string'))throw Error('invalid value entries');
   if(entries!==undefined&&(!Array.isArray(entries)||!entries.length||new Set(entries).size!==entries.length||entries.some(x=>typeof x!=='string'||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(x))))throw Error('invalid selected entries');
   file=path.resolve(file);
@@ -20,7 +21,9 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     }
     return ts.resolveModuleName(spec,containingFile,options,host,cache).resolvedModule;
   });
-  const program=ts.createProgram([file],options,host);
+  const initialProgram=ts.createProgram([file],options,host);
+  const inferredJS=inferJS?inferCheckedJS(ts,file,options,host,initialProgram):null;
+  const program=inferredJS?.program??initialProgram;
   const entry=program.getSourceFile(file);
   let sf=entry;
   if(!sf)throw Error('AXS frontend: file not found');
@@ -883,6 +886,6 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     }
   }
   functions.push(...vectorCallbacks);
-  const sources=modules.map(src=>({path:path.relative(process.cwd(),src.fileName),sha256:createHash('sha256').update(src.text).digest('hex')}));
-  return {version:1,functions,inline_functions,...(optionalRecords?{features:{optionalRecords:true}}:{}),dependencies:{sources,imports,selected:entries||null,valueEntries},value_abi:valueAbi};
+  const sources=modules.map(src=>({path:path.relative(process.cwd(),src.fileName),sha256:createHash('sha256').update(inferredJS?.originals.get(host.getCanonicalFileName(src.fileName))??src.text).digest('hex')}));
+  return {version:1,functions,inline_functions,...(optionalRecords?{features:{optionalRecords:true}}:{}),dependencies:{sources,imports,selected:entries||null,valueEntries,...(inferredJS?{jsInference:{rounds:inferredJS.rounds,annotations:inferredJS.annotations.map(a=>({...a,file:path.relative(process.cwd(),a.file)}))}}:{})},value_abi:valueAbi};
 }
