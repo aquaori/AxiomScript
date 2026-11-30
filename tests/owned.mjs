@@ -68,7 +68,7 @@ try{
  let comparisons=0;
  for(const [j,source] of loops.entries()){
    fs.writeFileSync(p,source);
-   const baseline=compileIR(p,{induction:false}),fast=compileIR(p),wasmFast=compileIR(p,{target:'wasm'});
+   const baseline=compileIR(p,{induction:false,zeroElision:false}),fast=compileIR(p),wasmFast=compileIR(p,{target:'wasm'});
    assert.deepEqual(baseline.cir,fast.cir);
    const fa=createRequire(import.meta.url)(linkAddon(fast,path.join(dir,'induction-fast-'+j+'.node')));
    const ba=createRequire(import.meta.url)(linkAddon(baseline,path.join(dir,'induction-base-'+j+'.node')));
@@ -77,8 +77,10 @@ try{
      assert.match(fast.llvm,/icmp slt i32 %i/);assert.match(fast.llvm,/icmp sge i32 %i/);
      assert.doesNotMatch(fast.llvm,/own_load[0-9]+:|own_store[0-9]+:/);
      assert.match(baseline.llvm,/own_load[0-9]+:/);
+     assert.doesNotMatch(fast.llvm,/store volatile double/);assert.match(baseline.llvm,/store volatile double/);
    }
    if([1,2,4,5].includes(j))assert.match(fast.llvm,/own_load[0-9]+:/);
+   if(j!==0)assert.match(fast.llvm,/store volatile double/);
    if(j===3)assert.match(fast.llvm,/own_store[0-9]+:/);
    for(const n of [NaN,-0,-0.5,0,1,1.9,2,3,17,96,4096]){
      const v=interpret(fast.cir,'run',[n]);assert(Object.is(fa.run(n),v.value));assert(Object.is(ba.run(n),v.value));assert(Object.is(wa.exports.run(n),v.value));assert.equal(v.allocations,v.releases);comparisons++;
