@@ -43,7 +43,7 @@ fn run()->Result<(),String>{
         if data.len()>32*1024*1024{return Err("memory plan too large".into());}
         serde_json::from_str::<memory::ModulePlan>(&data).map_err(|e|e.to_string())?
     }else{memory::synthesize(&v,target,mode,frame_budget)?};
-    let checked_native=llvm::checked_native(target,&plan);
+    let checked_native=llvm::checked_native(target,&plan,&c);
     let (bulk_code,batch_exports)=if bulk{batch::emit(&v,target,checked_native)}else{(String::new(),Vec::new())};
     let mut code=llvm::emit(v,target,mode,frame_budget,&plan)?;code.push_str(&bulk_code);
     let exports=c.functions.iter().filter(|f|f.exported).map(|f|json!({"name":f.name,"ret":f.ret,"params":f.params.iter().map(|x|x.kind).collect::<Vec<_>>() })).collect::<Vec<_>>();
