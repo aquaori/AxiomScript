@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import {ts} from './compiler.mjs';
 import {inferCheckedJS} from './js-inference.mjs';
 import {projectScope,staticInitializer} from './project-modules.mjs';
-export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false,dynamicMaps=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false,narrowArrays=false,nativeVectors=false,inferJS=false,denseArrays=false,projectRoot,projectConfig,persistentClass}={}) {
+export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false,dynamicMaps=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false,narrowArrays=false,nativeVectors=false,inferJS=false,denseArrays=false,projectRoot,projectConfig,persistentClass,persistentRowCoalesce=false}={}) {
   if(!Array.isArray(valueEntries)||new Set(valueEntries).size!==valueEntries.length||valueEntries.some(x=>typeof x!=='string'))throw Error('invalid value entries');
   if(entries!==undefined&&(!Array.isArray(entries)||!entries.length||new Set(entries).size!==entries.length||entries.some(x=>typeof x!=='string'||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(x))))throw Error('invalid selected entries');
   file=path.resolve(file);
@@ -894,7 +894,17 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   const pCountSet=(n,value)=>node(n,{op:'set_dynamic_index',object:pHeader(),index:num(activePersistent.spec.countOffset),value});
   const pAsNumber=v=>({op:'conditional',cond:v,yes:num(1),no:num(0)});
   const pRowIndex=i=>({op:'conditional',cond:arith('&&',arith('>=',structuredClone(i),num(0)),arith('<',structuredClone(i),pCount())),yes:structuredClone(i),no:num(-1)});
-  const pRead=(i,k)=>({op:'record_load',buffer:pData(),index:pRowIndex(i),stride:activePersistent.spec.vector.width,field:k});
+  const pReadAt=(i,k)=>({op:'record_load',buffer:pData(),index:i,stride:activePersistent.spec.vector.width,field:k});
+  const pRead=(i,k)=>pReadAt(pRowIndex(i),k);
+  // A sequence of scalar reads of one record cannot change its header or
+  // backing extent. Materialize the checked logical row index exactly
+  // once; the CIR LLVM emitter shares the dominating physical bounds
+  // check for all fields on that SSA register. No hoist across writes.
+  function pRowReads(n,i,shape){
+    if(!persistentRowCoalesce)return {prefix:[],values:shape.map((_,k)=>pRead(i,k))};
+    const row=next++;
+    return {prefix:[node(n,{op:'let',id:row,mutable:false,value:pRowIndex(i)})],values:shape.map((_,k)=>pReadAt(variable(row),k))};
+  }
   const pWrite=(n,i,k,v)=>node(n,{op:'set_dynamic_index',object:pData(),index:arith('+',arith('*',structuredClone(i),num(activePersistent.spec.vector.width)),num(k)),value:v});
   function pRecordShape(n){
     const t=checker.getTypeAtLocation(n),props=checker.getPropertiesOfType(t);
@@ -955,14 +965,14 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     if(ts.isElementAccessExpression(value)&&pVector(value.expression)&&!value.questionDotToken){
       const i=next++,shape=activePersistent.spec.vector.fields;
       if(mutable)fail(d,'persistent row snapshots must be const');
-      return [node(d,{op:'let',id:i,mutable:false,value:expr(value.argumentExpression)}),...pBindRecord(d,sym,shape,shape.map((_,k)=>pRead(variable(i),k)),false)];
+      const r=pRowReads(d,variable(i),shape);return [node(d,{op:'let',id:i,mutable:false,value:expr(value.argumentExpression)}),...r.prefix,...pBindRecord(d,sym,shape,r.values,false)];
     }
     if(pCall(value)==='reduce'){
       if(value.arguments.length!==2)fail(value,'persistent reduce requires callback and initial value');
       const cb=value.arguments[0];
       if(!ts.isArrowFunction(cb)||cb.parameters.length!==2||cb.parameters.some(p=>!ts.isIdentifier(p.name)||p.initializer||p.dotDotDotToken)||ts.isBlock(cb.body)||returnKind(cb)!=='num')fail(cb,'persistent reduce requires scalar expression callback');
       const acc=id(cb.parameters[0].name),i=next++,shape=activePersistent.spec.vector.fields,item=resolve(cb.parameters[1].name);
-      const body=pBindRecord(cb,item,shape,shape.map((_,k)=>pRead(variable(i),k)),false);
+      const r=pRowReads(cb,variable(i),shape),body=[...r.prefix,...pBindRecord(cb,item,shape,r.values,false)];
       body.push(node(cb,{op:'assign',id:acc,value:expr(cb.body)}),node(d,{op:'assign',id:i,value:arith('+',variable(i),num(1))}));
       return [node(d,{op:'let',id:acc,mutable:true,value:expr(value.arguments[1])}),node(d,{op:'let',id:i,mutable:true,value:num(0)}),node(d,{op:'while',cond:arith('<',variable(i),pCount()),body}),node(d,{op:'let',id:id(d.name),mutable,value:variable(acc)})];
     }
