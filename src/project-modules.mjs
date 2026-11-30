@@ -1,7 +1,7 @@
 // Explicit closed-world project scope. The caller owns the source/config;
 // installed external code, declaration-only implementations and escaping
 // paths are never treated as native runtime modules.
-import fs from 'node:fs';import path from 'node:path';
+import fs from 'node:fs';import path from 'node:path';import {createHash} from 'node:crypto';
 export function projectScope(ts,file,root,config,entries){
  if(!root){if(config)throw Error('projectConfig needs projectRoot');return null;}
  if(!entries?.length)throw Error('project mode requires explicit selected entries');
@@ -90,4 +90,84 @@ export function staticInitializer(ts,n,resolve,known,builtin,depth=0){
   if(n.expression.text==='Set'&&args.length===1&&ts.isArrayLiteralExpression(args[0])&&args[0].elements.length<=4096&&args[0].elements.every(e=>{const a=recur(e);return a&&a.kind!=='aggregate';}))return aggregate;
  }
  return null;
+}
+
+// Resolve the actual source-owning configuration of a TS solution.
+export function discoverOwnedProject(ts,file,fail=m=>{throw Error("AXS-OWNED-PROJECT "+m);}){
+ let dir=path.dirname(file),projectConfig;
+ while(true){const t=path.join(dir,'tsconfig.json');if(fs.existsSync(t)){projectConfig=t;break;}const next=path.dirname(dir);if(next===dir)break;dir=next;}
+ let projectRoot=projectConfig?path.dirname(projectConfig):path.dirname(file);
+ for(let d=projectRoot;;d=path.dirname(d)){if(fs.existsSync(path.join(d,'.git'))){projectRoot=d;break;}if(path.dirname(d)===d)break;}
+ if(projectConfig){
+  // A solution tsconfig often contains only project references. Choose the
+  // unique referenced config that actually includes the containing source.
+  const rootConfig=projectConfig,seen=new Set(),matches=[];
+  const realFile=fs.realpathSync(file);
+  function visit(config){
+   config=fs.realpathSync(config);if(seen.has(config))return;seen.add(config);
+   const rel=path.relative(projectRoot,config);
+   if(path.isAbsolute(rel)||rel==='..'||rel.startsWith('..'+path.sep)||rel.split(path.sep).includes('node_modules'))fail('project reference outside closed source scope');
+   const read=ts.readConfigFile(config,ts.sys.readFile);
+   if(read.error)fail('invalid project config '+config);
+   const parsed=ts.parseJsonConfigFileContent(read.config,ts.sys,path.dirname(config),undefined,config);
+   if(parsed.errors.length)fail('invalid project config '+config+': '+parsed.errors.map(d=>ts.flattenDiagnosticMessageText(d.messageText,' ')).join('; '));
+   if(parsed.fileNames.some(f=>path.resolve(f)===realFile)||parsed.fileNames.some(f=>fs.existsSync(f)&&fs.realpathSync(f)===realFile))matches.push(config);
+   for(const ref of parsed.projectReferences??[])visit(ts.resolveProjectReferencePath(ref));
+  }
+  visit(rootConfig);
+  if(matches.length>1)fail('ambiguous project configuration for source '+file);
+  if(matches.length===1)projectConfig=matches[0];
+ }
+ return {projectRoot,projectConfig};
+}
+
+// Both the owner HIR lowerer and its independent verifier create their own
+// checked program from the actual containing project. Without a config,
+// preserve the original closed-file type boundary; unresolved imports must
+// not silently become a trusted collection type.
+export function ownedTypeProgram(ts,file){
+ const absolute=fs.realpathSync(file),{projectRoot,projectConfig}=discoverOwnedProject(ts,absolute);
+ const defaults={target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,noEmit:true,skipLibCheck:true,strictNullChecks:true};
+ if(!projectConfig)return ts.createProgram([absolute],{...defaults,noResolve:true});
+ const project=projectScope(ts,absolute,projectRoot,projectConfig,['__owned_type_proof']);
+ const options={...defaults,moduleResolution:ts.ModuleResolutionKind.Bundler,types:[],...project.options,noResolve:false};
+ const host=ts.createCompilerHost(options);
+ host.getCurrentDirectory=()=>path.dirname(project.config);
+ const program=ts.createProgram([absolute],options,host);
+ const source=program.getSourceFile(absolute);
+ if(!source)throw Error('AXS-OWNED-PROJECT missing source');
+ const errors=[...program.getOptionsDiagnostics(),...program.getSyntacticDiagnostics(),...program.getSemanticDiagnostics()];
+ if(errors.length)throw Error('AXS-OWNED-PROJECT '+ts.formatDiagnosticsWithColorAndContext(errors,{getCanonicalFileName:f=>f,getCurrentDirectory:()=>project.root,getNewLine:()=> '\\n'}));
+ return program;
+}
+
+// A supplied imported const can use the callee's default slot only when the
+// source checker resolves BOTH reads to the very same immutable binding.
+// This avoids reifying a module aggregate in the resident caller. It does
+// not authorize arbitrary module state, identity substitution or callbacks.
+export function equivalentConstDefault(ts,checker,call,slot){
+ if(!ts.isCallExpression(call)||!ts.isIdentifier(call.expression)||call.questionDotToken||call.typeArguments?.length)return null;
+ const arg=call.arguments[slot];if(!arg||!ts.isIdentifier(arg))return null;
+ const alias=checker.getSymbolAtLocation(arg);
+ if(!alias||!(alias.flags&ts.SymbolFlags.Alias)||!alias.declarations?.some(ts.isImportSpecifier)||checker.getTypeOnlyAliasDeclaration?.(alias))return null;
+ const signature=checker.getResolvedSignature(call),fn=signature?.declaration;
+ if(!fn||!fn.body||!fn.parameters||!ts.isIdentifier(fn.parameters[slot]?.initializer??fn))return null;
+ const init=fn.parameters[slot].initializer;
+ const other=checker.getSymbolAtLocation(init),resolve=x=>x&&(x.flags&ts.SymbolFlags.Alias?checker.getAliasedSymbol(x):x);
+ const sym=resolve(alias);if(!sym||resolve(other)!==sym)return null;
+ const d=sym.valueDeclaration;
+ if(!d||!ts.isVariableDeclaration(d)||!d.initializer||!(d.parent.flags&ts.NodeFlags.Const)||d.getSourceFile().isDeclarationFile)return null;
+ // Only closed primitive/flat literal-array initializers are admitted. The
+ // child frontend separately proves its default and module initialization.
+ let value=d.initializer;
+ while(ts.isAsExpression(value)||ts.isSatisfiesExpression(value)||ts.isParenthesizedExpression(value)||ts.isTypeAssertionExpression(value))value=value.expression;
+ const scalar=n=>{const v=staticInitializer(ts,n,x=>checker.getSymbolAtLocation(x),new Map(),()=>false);return v&&['number','string','boolean','null'].includes(v.kind);};
+ if(!scalar(value)&&!(ts.isArrayLiteralExpression(value)&&value.elements.length<=4096&&value.elements.every(scalar)))return null;
+ const bind=d.getSourceFile(),def=init.getSourceFile(),src=arg.getSourceFile();
+ const {projectRoot,projectConfig}=discoverOwnedProject(ts,src.fileName);
+ if(!projectConfig)return null;
+ const p=projectScope(ts,src.fileName,projectRoot,projectConfig,['__default_binding_proof']);
+ if(!p.contains(bind.fileName)||!p.contains(def.fileName))return null;
+ const sha=x=>createHash('sha256').update(x.text).digest('hex');
+ return {slot,argumentSite:arg.getStart(src),bindingFile:fs.realpathSync(bind.fileName),bindingSite:d.getStart(bind),bindingSha256:sha(bind),defaultFile:fs.realpathSync(def.fileName),defaultSite:init.getStart(def),defaultSha256:sha(def)};
 }

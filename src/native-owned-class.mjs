@@ -763,7 +763,8 @@ class Generator{
    if(use){
     const child=this.callChildren.get(use.unit),signature=child?.exports.find(e=>e.name===use.name);
     if(!child||!signature||n.arguments.length<signature.min||n.arguments.length>signature.arity)this.loc(n,'missing call child proof');
-    const t='axs_call_'+this.tmp++,args=Array.from({length:signature.arity},(_,i)=>({name:t+'_'+i,code:n.arguments[i]?this.expr(n.arguments[i],env):'V{}'}));
+    const defaultSlots=new Set((use.implicitDefaults??[]).map(p=>p.slot));
+    const t='axs_call_'+this.tmp++,args=Array.from({length:signature.arity},(_,i)=>({name:t+'_'+i,code:n.arguments[i]&&!defaultSlots.has(i)?this.expr(n.arguments[i],env):'V{}'}));
     return '([&]()->V{'+args.map(a=>'V '+a.name+'='+a.code+';').join('')+'return axs_unit_'+use.unit+'::m_'+sanitize(use.name)+'(self,env'+args.map(a=>','+a.name).join('')+');}())';
    }
   }

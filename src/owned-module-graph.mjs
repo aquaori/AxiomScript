@@ -7,6 +7,7 @@ import {validateGraphState,graphResetSlots} from './graph-state-schema.mjs';
 import {createHash} from 'node:crypto';
 import {compileReadOnlyGraph} from './readonly-graph.mjs';
 import {verifyReadOnlyHIR} from './readonly-graph-hir.mjs';
+import {projectScope,discoverOwnedProject,ownedTypeProgram,equivalentConstDefault} from './project-modules.mjs';
 
 // Closed, statically constructed child owners. Every child has exactly one
 // readonly field owner, and may only be reached through a direct method call.
@@ -15,12 +16,27 @@ const fail=m=>{throw Error('AXS-OWNED-MODULE '+m);};
 const flag=(n,k)=>n.modifiers?.some(m=>m.kind===k);
 const parse=file=>ts.createSourceFile(file,fs.readFileSync(file,'utf8'),ts.ScriptTarget.ESNext,true,ts.ScriptKind.TS);
 const builtins=new Set(['Array','Map','Set','Uint32Array']);
-function resolveModule(sf,spec){
- const rel=spec;if(!rel.startsWith('.'))fail('nonlocal imported call module '+rel);
- const base=path.resolve(path.dirname(sf.fileName),rel);
- const candidates=[base,base+'.ts',base.replace(/\.js$/,'.ts'),path.join(base,'index.ts')];
- const target=candidates.find(f=>f.endsWith('.ts')&&fs.existsSync(f)&&fs.statSync(f).isFile());
- if(!target)fail('unresolved imported call module '+rel);
+function resolveModule(sf,spec,getProject=projectFor){
+ const rel=spec;
+ if(/^\.\.?\//.test(rel)){
+  const base=path.resolve(path.dirname(sf.fileName),rel);
+  const candidates=[base,base+'.ts',base.replace(/\.js$/,'.ts'),path.join(base,'index.ts')];
+  const target=candidates.find(f=>f.endsWith('.ts')&&!/\.d\.ts$/.test(f)&&fs.existsSync(f)&&fs.statSync(f).isFile());
+  if(!target)fail('unresolved imported call module '+rel);
+  return fs.realpathSync(target);
+ }
+ // Package aliases are resolved using the actual containing project's TS
+ // configuration, not a package-name table or a guessed source directory.
+ // A declaration, installed dependency, or symlink escaping the source
+ // root is not an executable source unit.
+ const {projectRoot,projectConfig}=getProject(sf.fileName);
+ if(!projectConfig)fail('nonlocal imported call requires checked project configuration '+rel);
+ const project=projectScope(ts,sf.fileName,projectRoot,projectConfig,['__module_resolution']);
+ const options={target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,...project.options};
+ const host=ts.createCompilerHost(options);
+ const resolved=ts.resolveModuleName(rel,sf.fileName,options,host).resolvedModule;
+ const target=resolved?.resolvedFileName;
+ if(!target||!target.endsWith('.ts')||/\.d\.ts$/.test(target)||!project.contains(target))fail('nonlocal imported call outside closed project source scope '+rel);
  return fs.realpathSync(target);
 }
 function importedFunctions(sf){
@@ -32,13 +48,7 @@ function importedFunctions(sf){
  }
  return out;
 }
-function projectFor(file){
- let dir=path.dirname(file),projectConfig;
- while(true){const t=path.join(dir,'tsconfig.json');if(fs.existsSync(t)){projectConfig=t;break;}const next=path.dirname(dir);if(next===dir)break;dir=next;}
- let projectRoot=projectConfig?path.dirname(projectConfig):path.dirname(file);
- for(let d=projectRoot;;d=path.dirname(d)){if(fs.existsSync(path.join(d,'.git'))){projectRoot=d;break;}if(path.dirname(d)===d)break;}
- return {projectRoot,projectConfig};
-}
+const projectFor=file=>discoverOwnedProject(ts,file,fail);
 function callGraphUnit(file,entries,id){
  const {projectRoot,projectConfig}=projectFor(file),result=compileReadOnlyGraph(file,{entries,owned:true,inoutRecords:true,projectRoot,projectConfig});
  const proof=verifyReadOnlyHIR(result.hir);
@@ -48,7 +58,7 @@ function callGraphUnit(file,entries,id){
  if(exports.length!==entries.length||entries.some(name=>!exports.some(e=>e.name===name)))fail('imported call export mismatch');
  return {id,callGraph:true,result,proof,source:file,sourceSha256,hirDigest,exports};
 }
-function resolveClass(sf,name){
+function resolveClass(sf,name,resolve=resolveModule){
  const local=sf.statements.filter(s=>ts.isClassDeclaration(s)&&s.name?.text===name);
  if(local.length===1)return {file:sf.fileName,name};
  const matches=[];
@@ -57,11 +67,7 @@ function resolveClass(sf,name){
   const b=i.importClause?.namedBindings;
   if(!b||!ts.isNamedImports(b))continue;
   for(const spec of b.elements)if(!spec.isTypeOnly&&spec.name.text===name){
-   const rel=i.moduleSpecifier.text;if(!rel.startsWith('.'))fail('nonlocal child class import '+name);
-   const base=path.resolve(path.dirname(sf.fileName),rel);
-   const candidates=[base,base+'.ts',base.replace(/\.js$/,'.ts'),path.join(base,'index.ts')];
-   const target=candidates.find(f=>f.endsWith('.ts')&&fs.existsSync(f)&&fs.statSync(f).isFile());
-   if(!target)fail('unresolved child class '+name);
+   const target=resolve(sf,i.moduleSpecifier.text);
    matches.push({file:target,name:spec.propertyName?.text??name,imported:true});
   }
  }
@@ -118,7 +124,9 @@ function graphUnit(target,methods,id,args,sf,parentClass,root){
  return {id,graph:true,result,state,ctor,source:target.file,sourceSha256,className:target.name,methods:methodsInfo};
 }
 export function lowerOwnedModuleGraph(file,{className,methods}){
- const units=[],stack=new Set();
+ const units=[],stack=new Set(),projects=new Map(),resolutions=new Map();
+ const getProject=file=>{if(!projects.has(file))projects.set(file,projectFor(file));return projects.get(file);};
+ const resolve=(sf,spec)=>{const key=sf.fileName+"\0"+spec;if(!resolutions.has(key))resolutions.set(key,resolveModule(sf,spec,getProject));return resolutions.get(key);};
  function visit(file,name,selected,imported=false,root=false){
   file=fs.realpathSync(file);const key=file+'#'+name;
   if(stack.has(key))fail('recursive child ownership');
@@ -132,7 +140,7 @@ export function lowerOwnedModuleGraph(file,{className,methods}){
    const init=member.initializer,ctor=init.expression.text;
    if(builtins.has(ctor))continue;
    if(!flag(member,ts.SyntaxKind.ReadonlyKeyword))fail('child requires readonly construction');
-   const target=resolveClass(sf,ctor);
+   const target=resolveClass(sf,ctor,resolve);
    links.set(member.name.text,{field:member.name.text,target,site:init.getStart(sf),args:init.arguments??[],methods:new Set()});
   }
   const methodsByName=new Map(cls.members.filter(m=>ts.isMethodDeclaration(m)&&ts.isIdentifier(m.name)&&m.body).map(m=>[m.name.text,m]));
@@ -142,7 +150,7 @@ export function lowerOwnedModuleGraph(file,{className,methods}){
   function scan(n,selectedScope=false){
    if(selectedScope&&ts.isCallExpression(n)&&ts.isIdentifier(n.expression)&&imports.has(n.expression.text)&&!n.questionDotToken&&!n.typeArguments&&!n.arguments.some(ts.isSpreadElement)){
     const binding=imports.get(n.expression.text);if(!checker.getSymbolAtLocation(n.expression)?.declarations?.includes(binding.decl))fail('shadowed imported call binding '+n.expression.text);
-    const target={file:resolveModule(sf,binding.module),name:binding.name};callSites.push({site:n.getStart(sf),local:n.expression.text,target,argc:n.arguments.length});return ts.forEachChild(n,x=>scan(x,selectedScope));
+    const target={file:resolve(sf,binding.module),name:binding.name};callSites.push({site:n.getStart(sf),local:n.expression.text,target,argc:n.arguments.length,hasImportedArg:n.arguments.some(a=>ts.isIdentifier(a)&&imports.has(a.text))});return ts.forEachChild(n,x=>scan(x,selectedScope));
    }
    if(ts.isPropertyAccessExpression(n)&&n.expression.kind===ts.SyntaxKind.ThisKeyword&&links.has(n.name.text)){
     const p=n.parent,c=p?.parent,link=links.get(n.name.text);
@@ -178,7 +186,19 @@ export function lowerOwnedModuleGraph(file,{className,methods}){
   const callUnits=[];
   for(const g of grouped.values()){const unit=callGraphUnit(g.file,[...g.entries],units.length+1);units.push(unit);callUnits.push({unit,g});}
   const callChildren=callUnits.map(({unit})=>({unit:unit.id,kind:'owned-call-graph-inout',sourceSha256:unit.sourceSha256,hirDigest:unit.hirDigest,exports:unit.exports}));
-  const callUses=callUnits.flatMap(({unit,g})=>g.sites.map(s=>({site:s.site,unit:unit.id,name:s.target.name,argc:s.argc})));
+  let defaultProofs=new Map();
+  if(callSites.some(s=>s.hasImportedArg)){
+   const checked=ownedTypeProgram(ts,file),checkedSource=checked.getSourceFile(file),types=checked.getTypeChecker(),candidates=new Set(callSites.filter(s=>s.hasImportedArg).map(s=>s.site));
+   function defaults(n){
+    if(ts.isCallExpression(n)&&candidates.has(n.getStart(checkedSource))){
+     const proofs=n.arguments.map((_,slot)=>equivalentConstDefault(ts,types,n,slot)).filter(Boolean);
+     if(proofs.length)defaultProofs.set(n.getStart(checkedSource),proofs);
+    }
+    ts.forEachChild(n,defaults);
+   }
+   defaults(checkedSource);
+  }
+  const callUses=callUnits.flatMap(({unit,g})=>g.sites.map(s=>({site:s.site,unit:unit.id,name:s.target.name,argc:s.argc,...(defaultProofs.has(s.site)?{implicitDefaults:defaultProofs.get(s.site)}:{})})));
   const children=[...links.values()].map(l=>l.unit.graph?{field:l.field,site:l.site,unit:l.unit.id,className:l.unit.className,sourceSha256:l.unit.sourceSha256,methods:l.unit.methods,graph:true,ctor:l.unit.ctor}:({field:l.field,site:l.site,unit:l.unit.id,className:l.unit.lowered.hir.className,sourceSha256:l.unit.lowered.hir.sourceSha256,methods:l.unit.lowered.hir.functions.filter(f=>l.methods.has(f.name)).map(f=>({name:f.name,arity:f.params.length,min:f.params.reduce((n,p,i)=>p.optional?n:i+1,0),reset:l.unit.proof.resetMethods.has(f.name)}))}));
   // A projection is only admitted at a synchronous lexical consumption site.
   const byField=new Map(children.map(c=>[c.field,c]));
@@ -221,6 +241,10 @@ export function lowerOwnedModuleGraph(file,{className,methods}){
   const child=graph.get(c.unit);
   if(!child?.callGraph||child.id>=u.id||child.sourceSha256!==c.sourceSha256||child.hirDigest!==c.hirDigest||JSON.stringify(child.exports)!==JSON.stringify(c.exports))fail('invalid call child binding');
   verifyReadOnlyHIR(child.result.hir);
+  for(const use of u.lowered.hir.callUses.filter(x=>x.unit===c.unit&&x.implicitDefaults?.length)){
+   const f=child.result.hir.functions.find(f=>f.exported&&f.name===use.name);
+   if(!f||use.implicitDefaults.some(p=>!f.defaults[p.slot]||f.defaults[p.slot].op==='default_closure'))fail('invalid linked constant default binding');
+  }
  }
  return {root,units};
 }

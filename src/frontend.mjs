@@ -36,6 +36,23 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   let sf=entry;
   if(!sf)throw Error('AXS frontend: file not found');
   const checker=program.getTypeChecker();
+  // A resident call child may be linked through a checked re-export barrel.
+  // Keep the barrel as the entry so every dependency and initializer is
+  // audited; bind the public export to the actual resolved implementation
+  // symbol instead of recompiling a leaf and skipping barrel initialization.
+  const reexportABI=!!project&&(readonlyGraph==='owned'||readonlyGraph==='owned-inout');
+  const entryExportNames=new Map();
+  if(reexportABI){
+    const entrySymbol=checker.getSymbolAtLocation(entry);
+    if(entrySymbol)for(const exp of checker.getExportsOfModule(entrySymbol)){
+      const name=exp.getName();if(!entries.includes(name))continue;
+      const sym=exp.flags&ts.SymbolFlags.Alias?checker.getAliasedSymbol(exp):exp;
+      if(checker.getTypeOnlyAliasDeclaration?.(exp)||!(sym.flags&ts.SymbolFlags.Value))throw Error('selected export must be a runtime value '+name);
+      if(entryExportNames.has(sym))throw Error('multiple selected exports for one implementation');
+      entryExportNames.set(sym,name);
+    }
+  }
+  const explicitExportNames=new Set(entryExportNames.values());
   const diagnostics=ts.getPreEmitDiagnostics(program);
   const diagnosticFailure=ds=>{if(ds.length)throw Error(ts.formatDiagnosticsWithColorAndContext(ds,{getCanonicalFileName:f=>f,getCurrentDirectory:()=>process.cwd(),getNewLine:()=>'\n'}));};
   if(!inferJS||!entries)diagnosticFailure(diagnostics);
@@ -113,7 +130,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         if(n.isTypeOnly||!project&&n.exportClause&&ts.isNamedExports(n.exportClause)&&n.exportClause.elements.length&&n.exportClause.elements.every(e=>e.isTypeOnly))continue;
         // Re-export barrels do not bypass source checking; every runtime
         // dependency is visited and its top-level initialization audited.
-        if(src===entry)fail(n,'entry re-export ABI is not supported');
+        if(src===entry&&!reexportABI)fail(n,'entry re-export ABI is not supported');
         if(n.exportClause&&!ts.isNamedExports(n.exportClause))fail(n,'namespace export unsupported');
         if(n.moduleSpecifier)dependency(n,n.moduleSpecifier);
       }
@@ -145,9 +162,12 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     if(!sym||funcs.has(sym)||constants.has(sym))fail(n,'duplicate or unresolved function');
     const localName=anonymous?'__default_'+next++:nameNode.text;
     if(localName.startsWith('__axs_mod_')||localName.startsWith('__axs_closure_')||localName.startsWith('__axs_persist_'))fail(n,'reserved function name');
-    const functionName=moduleId===0?localName:'__axs_mod_'+moduleId+'_'+localName;
+    const publicName=entryExportNames.get(sym);
+    if(publicName&&source===entry&&publicName!==localName&&entries.includes(localName)&&!explicitExportNames.has(localName))fail(n,'multiple selected names for one implementation');
+    if(publicName?.startsWith('__axs_mod_')||publicName?.startsWith('__axs_closure_')||publicName?.startsWith('__axs_persist_'))fail(n,'reserved exported function name');
+    const functionName=publicName??(moduleId===0&&!explicitExportNames.has(localName)?localName:'__axs_mod_'+moduleId+'_'+localName);
     funcs.set(sym,functionName);
-    const exported=source===entry&&(entries?entries.includes(nameNode.text):!!owner.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword));
+    const exported=!!publicName||source===entry&&(entries?entries.includes(nameNode.text)&&!explicitExportNames.has(localName):!!owner.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword));
     const valueABI=exported&&(valueEntries.includes(nameNode.text)||ts.getJSDocTags(owner).some(t=>t.tagName.text==='axsValue'))&&(n.parameters.some(p=>!scalarParam(p))||!returnKind(n));
     if(valueABI)valueFns.add(functionName);
     rows.push({n,source,functionName,exported,valueABI,unsupported});

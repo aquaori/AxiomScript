@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 import {createHash} from 'node:crypto';
+import {ownedTypeProgram,equivalentConstDefault} from './project-modules.mjs';
 
 const ident=s=>typeof s==='string'&&/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(s);
 const fail=m=>{throw Error('AXS-OWNED-HIR '+m);};
@@ -155,8 +156,8 @@ function iterationReceiver(n){
 export function lowerOwnedHIR(file,{className,methods,children=[],childUses=[],callChildren=[],callUses=[]}={}){
  if(!ident(className)||!Array.isArray(methods)||!methods.length)fail('invalid selection');
  const source=fs.readFileSync(file,'utf8');
- const absolute=path.resolve(file);
- const program=ts.createProgram([absolute],{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,noResolve:true,noEmit:true,skipLibCheck:true,strictNullChecks:true});
+ const absolute=fs.realpathSync(file);
+ const program=ownedTypeProgram(ts,absolute);
  const sf=program.getSourceFile(absolute),checker=program.getTypeChecker();
  if(!sf||sf.text!==source)fail('source identity');
  const loopPlans=[];
@@ -348,22 +349,29 @@ export function verifyOwnedHIR(hir){
  for(const u of hir.callUses){
   const c=callChildMap.get(u.unit),e=c?.exports.find(e=>e.name===u.name);
   if(!c||!e||!Number.isSafeInteger(u.site)||u.site<0||callUseIds.has(u.site)||childUseIds.has(u.site)||!Number.isSafeInteger(u.argc)||u.argc<e.min||u.argc>e.arity)fail('invalid call child use');
+  if(Object.hasOwn(u,'implicitDefaults')){
+   if(!Array.isArray(u.implicitDefaults)||!u.implicitDefaults.length||new Set(u.implicitDefaults.map(p=>p.slot)).size!==u.implicitDefaults.length||u.implicitDefaults.some(p=>!Number.isSafeInteger(p.slot)||p.slot<e.min||p.slot>=u.argc))fail('invalid imported constant default slot');
+  }
   callUseIds.add(u.site);
  }
  for(const c of hir.callChildren)if(!hir.callUses.some(u=>u.unit===c.unit))fail('unused call child');
  // Host capabilities are checked independently against the pinned source and
  // the exact initializer AST, not merely a forgeable capability label.
  if(!Array.isArray(hir.loops)||!Array.isArray(hir.spreads))fail('missing typed collection proof');
- if(hir.fields.some(f=>f.hostBoundary!==null)||hir.loops.some(l=>l.kind!=='graph')||hir.spreads.length){
-  const absolute=path.resolve(hir.source),source=fs.readFileSync(absolute,'utf8');
+ if(hir.fields.some(f=>f.hostBoundary!==null)||hir.loops.some(l=>l.kind!=='graph')||hir.spreads.length||hir.callUses.some(u=>u.implicitDefaults?.length)){
+  const absolute=fs.realpathSync(hir.source),source=fs.readFileSync(absolute,'utf8');
   if(createHash('sha256').update(source).digest('hex')!==hir.sourceSha256)fail('host capability source identity');
-  const program=ts.createProgram([absolute],{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,noResolve:true,noEmit:true,skipLibCheck:true,strictNullChecks:true});
+  const program=ownedTypeProgram(ts,absolute);
   const sf=program.getSourceFile(absolute),checker=program.getTypeChecker();
   const cls=sf?.statements.find(st=>ts.isClassDeclaration(st)&&st.name?.text===hir.className);
   if(!cls)fail('typed collection source class');
-  const nodes=new Map();
-  function scan(n){if(ts.isForOfStatement(n)||ts.isSpreadElement(n)&&ts.isArrayLiteralExpression(n.parent))nodes.set(n.getStart(sf),n);ts.forEachChild(n,scan);}
+  const nodes=new Map(),calls=new Map();
+  function scan(n){if(ts.isForOfStatement(n)||ts.isSpreadElement(n)&&ts.isArrayLiteralExpression(n.parent))nodes.set(n.getStart(sf),n);if(ts.isCallExpression(n))calls.set(n.getStart(sf),n);ts.forEachChild(n,scan);}
   scan(sf);
+  for(const u of hir.callUses.filter(x=>x.implicitDefaults?.length)){
+   const call=calls.get(u.site);
+   if(!call||call.arguments.length!==u.argc||u.implicitDefaults.some(p=>JSON.stringify(equivalentConstDefault(ts,checker,call,p.slot))!==JSON.stringify(p)))fail('invalid imported constant default source proof');
+  }
   for(const l of [...hir.loops.filter(l=>l.kind!=='graph'),...hir.spreads]){
    const n=nodes.get(l.site);
    if(!n||hir.loops.includes(l)!==ts.isForOfStatement(n))fail('invalid typed collection source site');
