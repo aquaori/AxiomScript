@@ -344,6 +344,66 @@ function boundedRing(f,a){
  }
  return null;
 }
+// Two-generation region certificate for heterogeneous closed object graphs.
+// Each shape allocates once per iteration; all loop-carried roots are
+// refreshed; reference edges are confined to their originating generation.
+// Thus generation t-2 is unreachable when generation t overwrites it.
+function closedGenerationRing(f,a){
+ const nodes=[],loops=[],allocs=[];
+ const scan=x=>{if(!x||typeof x!=='object')return;nodes.push(x);if(x.op==='while')loops.push(x);if(x.op==='object')allocs.push(x);for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(scan):scan(v);};
+ scan(f.body);
+ if(loops.length!==1||allocs.length<2||allocs.length!==a.schema.length||nodes.some(x=>x.op==='inline'))return null;
+ const l=loops[0];if(a.marks.has(l))return null;
+ const inside=new Set();
+ const collect=x=>{if(!x||typeof x!=='object')return;inside.add(x);for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(collect):collect(v);};
+ collect(l.body);
+ const ref=id=>isRef(a.bindings.get(id)?.kind);
+ const roots=new Set();
+ for(const x of nodes){
+  if(inside.has(x))continue;
+  if(x.op==='object'||x.op==='assign'&&ref(x.id)||x.op==='set'&&isRef(a.kinds.get(x.value)))return null;
+  if((x.op==='let'||x.op==='declare')&&ref(x.id)){
+   if(x.op!=='let'||x.value.op!=='null')return null;roots.add(x.id);
+  }
+ }
+ if(!roots.size)return null;
+ const fresh=new Set(),locals=new Set(),refreshed=new Set(),entries=[],shapes=new Set();
+ const newRef=e=>e?.op==='null'||e?.op==='var'&&fresh.has(e.id);
+ function scalarTree(x){
+  if(!x||typeof x!=='object')return true;
+  if(['object','inline','while','continue','break','return'].includes(x.op))return false;
+  if(['let','declare','assign'].includes(x.op)&&ref(x.id))return false;
+  if(x.op==='set'&&isRef(a.kinds.get(x.value)))return false;
+  return Object.values(x).every(v=>typeof v!=='object'||(Array.isArray(v)?v.every(scalarTree):scalarTree(v)));
+ }
+ if(!scalarTree(l.cond))return null;
+ for(const x of l.body){
+  if(x.op==='let'&&ref(x.id)){
+   if(x.value.op==='object'){
+    const kind=a.kinds.get(x.value),id=Number(kind.slice(1));
+    if(!kind.startsWith('r')||shapes.has(id))return null;
+    for(const fld of x.value.fields)if(isRef(a.kinds.get(fld.value))?!newRef(fld.value):!scalarTree(fld.value))return null;
+    shapes.add(id);entries.push({id,allocation:x.value,capacity:2,pinnedSlots:0});
+    fresh.add(x.id);
+   }else if(x.value.op==='var'&&fresh.has(x.value.id)){fresh.add(x.id);}
+   else return null;
+   locals.add(x.id);continue;
+  }
+  if(x.op==='assign'&&ref(x.id)){
+   if(!roots.has(x.id)||!newRef(x.value))return null;
+   refreshed.add(x.id);continue;
+  }
+  if(x.op==='set'&&isRef(a.kinds.get(x.value))){
+   if(x.object.op!=='var'||!fresh.has(x.object.id)||!newRef(x.value))return null;
+   continue;
+  }
+  if(!scalarTree(x))return null;
+ }
+ if(entries.length!==allocs.length||[...roots].some(id=>!refreshed.has(id)))return null;
+ if(allocs.some(x=>!entries.some(e=>e.allocation===x))||
+    [...a.bindings].some(([id,b])=>isRef(b.kind)&&!locals.has(id)&&!roots.has(id)))return null;
+ return {entries,loop:l,roots:[...roots]};
+}
 // Conservative integer certificates, derived only from definitions in HIR.
 // The induction rule uses JS binary64 round-to-nearest: 0,+1,...,2^53
 // are nonnegative exact integers; adding one at 2^53 leaves it unchanged.
@@ -421,7 +481,8 @@ function verifyPlan(a,p){
 // Separate checked emitter: all handles are one-based, zero is null,
 // accesses are guarded against the current region extent, all rows fully
 // initialized before publication. No raw addresses cross allocation calls.
-function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing){
+function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,group){
+ const rings=group?.entries??(ring?[{...ring,id:0}]:[]),byAllocation=new Map(rings.map(r=>[r.allocation,r])),stackIds=new Set(stackRing?rings.map(r=>r.id):[]);
  const lines=[],line=s=>lines.push(s);let seq=0;
  const u32=(e,v)=>integers?.fact(e)?'(uint32_t)(int64_t)('+v+')':'axs_u32('+v+')';
  const temp=(k,s)=>{const v='t'+seq++;line(ct(k)+' '+v+' = '+s+';');return v;};
@@ -439,10 +500,11 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing){
       const i=Number(k.slice(1)),s=p[i],v=new Map();
       for(const f of e.fields)v.set(f.name,expr(f.value));
       let h;
-      if(ring&&e===ring.allocation){
-        h=temp(k,'ring_cursor+1');
-        line('if('+h+'>r'+i+'.len){'+(stackRing?'':'if(!grow'+i+'(&r'+i+')){*status=2;goto done;}')+'r'+i+'.len='+h+';}');
-        line('ring_cursor='+h+'=='+ring.capacity+'?'+ring.pinnedSlots+':'+h+';');
+      const reuse=byAllocation.get(e);
+       if(reuse){
+        h=temp(k,'ring_cursor'+i+'+1');
+        line('if('+h+'>r'+i+'.len){'+(stackIds.has(i)?'':'if(!grow'+i+'(&r'+i+')){*status=2;goto done;}')+'r'+i+'.len='+h+';}');
+        line('ring_cursor'+i+'='+h+'=='+reuse.capacity+'?'+reuse.pinnedSlots+':'+h+';');
       }else{
         line('if(!grow'+i+'(&r'+i+')){*status=2;goto done;}');
         h=temp(k,'++r'+i+'.len');
@@ -504,34 +566,35 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing){
  line(ret+' axs_graph_checked_'+name+'(int *status'+(instrument?', AXSGraphStats *stats':'')+(params.length?', '+params.join(', '):'')+'){');
  line('*status=0; '+ret+' result=0;');if(instrument)line('*stats=(AXSGraphStats){0};');
  for(const s of p)line('Region'+s.id+' r'+s.id+'={0};');
- if(stackRing){
-  const s=p[0],cap=ring.capacity;
-  // The bounded-age certificate implies that no handle exceeds cap.
-  // Allocate once on the native frame; leave logical len initially zero.
-  if(s.layout==='aos'){line('Row0 ring_rows['+cap+'];');line('r0.rows=ring_rows;');}
-  else for(let j=0;j<s.fields.length;j++)if(s.fields[j].stored){line(ct(s.fields[j].kind)+' ring_f'+j+'['+cap+'];');line('r0.f'+j+'=ring_f'+j+';');}
-  line('r0.cap='+cap+';');
+ for(const r of rings){
+   const s=p[r.id],cap=r.capacity,i=r.id;
+   if(stackIds.has(i)){
+    if(s.layout==='aos'){line('Row'+i+' ring_rows'+i+'['+cap+'];');line('r'+i+'.rows=ring_rows'+i+';');}
+    else for(let j=0;j<s.fields.length;j++)if(s.fields[j].stored){line(ct(s.fields[j].kind)+' ring_f'+i+'_'+j+'['+cap+'];');line('r'+i+'.f'+j+'=ring_f'+i+'_'+j+';');}
+    line('r'+i+'.cap='+cap+';');
+   }
+   line('size_t ring_cursor'+i+'=0;');
  }
- if(ring)line('size_t ring_cursor=0;');
  block(f.body);line('*status=4;');line('done:');
- for(const s of p){if(stackRing&&s.id===0)continue;if(s.layout==='aos')line('free(r'+s.id+'.rows);');else for(let j=0;j<s.fields.length;j++)if(s.fields[j].stored)line('free(r'+s.id+'.f'+j+');');}
+ for(const s of p){if(stackIds.has(s.id))continue;if(s.layout==='aos')line('free(r'+s.id+'.rows);');else for(let j=0;j<s.fields.length;j++)if(s.fields[j].stored)line('free(r'+s.id+'.f'+j+');');}
  line('return result; }');
  line(ret+' axs_graph_'+name+'('+ (params.join(', ')||'void') +'){int status=0; '+(instrument?'AXSGraphStats stats; ':'')+ret+' v=axs_graph_checked_'+name+'(&status'+(instrument?', &stats':'')+(params.length?', '+f.params.map(x=>'v'+x.id).join(', '):'')+');if(status)abort();return v;}');
  return lines.join('\n');
 }
-function declarations(p,ring){
+function declarations(p,ring,group){
+ const capacities=new Map((group?.entries??(ring?[{...ring,id:0}]:[])).map(r=>[r.id,r.capacity]));
  const l=[];
  for(const s of p){const i=s.id,stored=s.fields.map((f,j)=>({...f,j})).filter(f=>f.stored);
   if(s.layout==='aos')l.push('typedef struct {'+(stored.map(f=>ct(f.kind)+' f'+f.j+';').join('')||'unsigned char unused;')+'} Row'+i+';');
   l.push('typedef struct {size_t len,cap;'+(s.layout==='aos'?'Row'+i+' *rows;':stored.map(f=>ct(f.kind)+' *f'+f.j+';').join(''))+'} Region'+i+';');
-  l.push('static int grow'+i+'(Region'+i+' *r){if(r->len<r->cap)return 1;if(r->cap>SIZE_MAX/2)return 0;size_t n=r->cap?r->cap*2:'+(ring&&i===0?ring.capacity:32)+';');
+  l.push('static int grow'+i+'(Region'+i+' *r){if(r->len<r->cap)return 1;if(r->cap>SIZE_MAX/2)return 0;size_t n=r->cap?r->cap*2:'+(capacities.get(i)??32)+';');
   const cols=s.layout==='aos'?[['rows','Row'+i]]:stored.map(f=>['f'+f.j,ct(f.kind)]);
   for(const [name,t] of cols)l.push('if(n>SIZE_MAX/sizeof('+t+'))return 0;'+t+' *p_'+name+'=realloc(r->'+name+',n*sizeof('+t+'));if(!p_'+name+')return 0;r->'+name+'=p_'+name+';');
   l.push('r->cap=n;return 1;}');
  }
  return l.join('\n');
 }
-export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=true,ringReuse=true,extentChecks=false,integerFacts=true,inlineScalar=true,ringStack=true,bitwiseBits=true,readOnlyMarks=true}={}){
+export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=true,ringReuse=true,extentChecks=false,integerFacts=true,inlineScalar=true,ringStack=true,bitwiseBits=true,readOnlyMarks=true,generationRing=true}={}){
  if(hir.version!==1||!Array.isArray(hir.functions)||!hir.functions.length)fail('unsupported HIR module or reference-valued call');
  if(hir.value_abi?.length)fail('value ABI is not supported by graph backend');
  const functions=[],chunks=[],signatures=new Map(),edges=new Map(),expanded=expandReferenceHelpers(hir,inlineScalar);
@@ -546,16 +609,17 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  for(const f of expanded){
   const a=infer(f,signatures,readOnlyMarks);audit(f,a,signatures);auditDefinite(f);const p=plan?plan.find(x=>x.name===f.name)?.schemas:planFor(a,layout,prune);
   verifyPlan(a,p);
-  const ring=ringReuse?boundedRing(f,a):null,integers=integerFacts?deriveIntegerFacts(f):null;
+  const ring=ringReuse?boundedRing(f,a):null,group=ringReuse&&generationRing&&!ring?closedGenerationRing(f,a):null,integers=integerFacts?deriveIntegerFacts(f):null;
   // Conservative upper bound: at most eight bytes per stored scalar field,
   // including row padding. Keep this local frame contribution <= 4096 B.
   // Larger rings retain the original checked heap-backed implementation.
-  const stackRing=!!(ring&&ringStack&&ring.capacity*Math.max(1,p[0].fields.filter(x=>x.stored).length)*8<=4096);
-  functions.push({ringStorage:ring?(stackRing?'stack':'heap'):null,integerCounters:integers?.counters??0,ringCapacity:ring?.capacity??null,pinnedSlots:ring?.pinnedSlots??0,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size});
+  const rings=group?.entries??(ring?[{...ring,id:0}]:[]);
+   const stackRing=!!(rings.length&&ringStack&&rings.reduce((n,r)=>n+r.capacity*Math.max(1,p[r.id].fields.filter(x=>x.stored).length)*8,0)<=4096);
+  functions.push({generationRing:group?{capacities:group.entries.map(r=>({shape:r.id,capacity:r.capacity})),roots:group.roots}:null,ringStorage:rings.length?(stackRing?'stack':'heap'):null,integerCounters:integers?.counters??0,ringCapacity:ring?.capacity??null,pinnedSlots:ring?.pinnedSlots??0,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size});
   // Different functions may use different schemas; scope generated helpers
   // via deterministic function prefix, not user-controlled identifiers.
   const prefix='g'+functions.length+'_';
-  const text=declarations(p,ring)+'\n'+emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing);
+  const text=declarations(p,ring,group)+'\n'+emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,group);
   chunks.push(text.replace(/\b(Region\d+|Row\d+|grow\d+)\b/g,prefix+'$1'));
  }
  if(new Set(functions.map(f=>f.name)).size!==functions.length||!functions.some(f=>f.exported))fail('invalid exports');

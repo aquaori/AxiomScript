@@ -130,6 +130,28 @@ try{
    }
   }
  }
+ // Heterogeneous generations: reference cycles stay within a generation.
+ const groupCases=[
+ ['cycle','let a:A|null=null;let s=0;for(let i=0;i<n;i++){const x:A={x:i,b:null};const y:B={y:i+1,a:x};x.b=y;if(a!==null&&a.b!==null){s+=a.b.y;if(a!==x&&a.b!==y){s+=1;}}a=x;}return s;',true],
+ ['alias-cycle','let a:A|null=null;let b:B|null=null;let s=0;for(let i=0;i<n;i++){const x:A={x:i,b:null};const y:B={y:i+2,a:x};const z=x;z.b=y;if(b!==null&&b.a!==null){b.a.x+=1;s+=b.a.x;}a=x;b=y;}if(a!==null)s+=a.x;return s;',true],
+ ['cross-generation','let a:A|null=null;let s=0;for(let i=0;i<n;i++){const x:A={x:i,b:null};const y:B={y:i+1,a:a};x.b=y;if(a!==null)s+=a.x;a=x;}return s;',false],
+ ['conditional-retain','let a:A|null=null;let s=0;for(let i=0;i<n;i++){const x:A={x:i,b:null};const y:B={y:i+1,a:x};x.b=y;if(a===null){a=x;}s+=a.x;}return s;',false],
+ ['old-write','let a:A|null=null;let s=0;for(let i=0;i<n;i++){const x:A={x:i,b:null};const y:B={y:i+1,a:x};x.b=y;if(a!==null){a.b=y;s+=a.x;}a=x;}return s;',false],
+ ['skipped','let a:A|null=null;let s=0;for(let i=0;i<n;i++){const x:A={x:i,b:null};const y:B={y:i+1,a:x};x.b=y;if(i%2===0){continue;}a=x;s+=y.y;}return s;',false]
+ ];
+ for(const [name,body,eligible] of groupCases){
+  const source='interface A{x:number;b:B|null} interface B{y:number;a:A|null} export function run(n:number):number{'+body+'}';
+  fs.writeFileSync(file,source);const oracle=await js(source);
+  for(const layout of ['aos','soa'])for(const options of [{generationRing:false},{},{ringStack:false}]){
+   const r=compileRegionGraph(file,{layout,instrument:true,...options}),fn=r.functions[0],active=eligible&&options.generationRing!==false;
+   assert.equal(!!fn.generationRing,active,name);
+   if(active){assert.deepEqual(fn.generationRing.capacities.map(x=>x.capacity),[2,2]);assert.equal(fn.ringStorage,options.ringStack===false?'heap':'stack');}
+   const src=path.join(dir,'generation-'+name+'-'+layout+'-'+checks+'.c'),bin=src.slice(0,-2);
+   fs.writeFileSync(src,r.c+'\n#include <stdio.h>\nint main(int argc,char **argv){int st=0;AXSGraphStats m;double v=axs_graph_checked_run(&st,&m,strtod(argv[1],0));printf("%d %.17g %zu %zu\\n",st,v,m.peakLive,m.peakBytes);return 0;}');
+   const b=spawnSync(process.env.CLANG||'clang',['-O1','-g','-fno-fast-math','-ffp-contract=off','-fsanitize=address,undefined',src,'-lm','-o',bin],{encoding:'utf8'});assert.equal(b.status,0,b.stderr);
+   for(const n of [0,1,2,3,17,100000]){const [st,v,live,bytes]=exec(bin,[n]).split(/\s+/).map(Number);assert.equal(st,0);assert.equal(v,oracle(n),name);checks++;if(n===100000){if(active)assert.equal(live,4);console.log('G3_GENERATION '+JSON.stringify({name,layout,active,storage:fn.ringStorage,live,bytes}));}}
+  }
+ }
  const hot='export function run(n:number):number{const a={x:n,y:2,z:3,w:4};let s=0;for(let i=0;i<n;i++){for(let j=0;j<n;j++){s+=a.x;}}return s+a.y+a.z+a.w;}';
  fs.writeFileSync(file,hot);const hr=compileRegionGraph(file);assert.equal(hr.functions[0].schemas[0].layout,'soa');assert.equal(hr.functions[0].schemas[0].storedFields,4);
  console.log('G3_TEST '+JSON.stringify({checks,ring:true,definiteAssignment:true,numeric:true,scalarCalls:true,hotLayout:true}));

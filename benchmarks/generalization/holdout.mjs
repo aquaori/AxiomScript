@@ -81,6 +81,12 @@ for(const c of cases){
  for(const a of row.attempts)if(a.status==='validated')engines[a.backend]=[a.bin];else missing[a.backend]=a.status;
  // This is a post-holdout follow-up ablation. The original corpus and
  // baseline remain frozen; only the optimization switch differs.
+ if(c.family==='mixed-shape'&&engines.graph){
+  const label='graph-no-generation-ring';
+  try{const result=compileRegionGraph(file,{entries:['run'],generationRing:false});
+   engines[label]=[linkRegionGraph(result,path.join(dir,'stress',c.id+'-'+label),{entry:'run',opt:'3'})];
+  }catch(e){missing[label]=msg(e);}
+ }
  if(c.family==='nested-lifetime'&&engines.graph){
   const label='graph-no-readonly-marks';
   try{const result=compileRegionGraph(file,{entries:['run'],readOnlyMarks:false});
@@ -98,7 +104,7 @@ for(const c of cases){
     out.results[engine]={wallMs:samples,rssKiB:rss};
     // Native-only 64 MiB virtual-address constraint; do not compare it with
     // V8's reserved virtual address space. An OOM or explicit rejection is recorded.
-    if(engine==='cir'||engine==='graph'||engine==='graph-no-readonly-marks'){try{const v=parse(run('prlimit',['--as=67108864','--',bin,...args,n],120000));assert(Object.is(v,expected));out.results[engine].native64MiB='validated';}catch(e){out.results[engine].native64MiB=msg(e);}}
+    if(engine==='cir'||engine==='graph'||engine==='graph-no-readonly-marks'||engine==='graph-no-generation-ring'){try{const v=parse(run('prlimit',['--as=67108864','--',bin,...args,n],120000));assert(Object.is(v,expected));out.results[engine].native64MiB='validated';}catch(e){out.results[engine].native64MiB=msg(e);}}
    }catch(e){out.missing[engine]=msg(e);}
   }
   console.log('G3_HOLDOUT_STRESS '+JSON.stringify(out));
