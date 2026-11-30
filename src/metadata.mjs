@@ -70,11 +70,11 @@ function writeValueFacade(result,out,valueABI,specializedFacade=false,reuseResul
   fs.writeFileSync(out+'.mjs',source.join('\n')+'\n');
   fs.writeFileSync(out+'.d.mts',specs.map(f=>'export function '+f.name+'('+f.params.map((p,i)=>'arg'+i+': '+paramType(p)).join(', ')+'): '+(f.output?(f.output.kind==='numeric_array'?'number[]':f.output.kind==='tuple'?'['+f.output.fields.map(f=>type(f.kind)).join(', ')+']':'{ '+f.output.fields.map(f=>JSON.stringify(f.name)+': '+type(f.kind)).join('; ')+' }')+(f.output.nullable?' | null':''):type(f.ret))+';').concat((result.batch_exports||[]).filter(f=>!logical.has(f.name)).map(batchDecl)).concat(aggregateBatches.map(aggregateDecl)).join('\n')+'\n');
 }
-export function writeMetadata(result,out,target,{lto=false,specializedFacade=false,reuseResultBuffer=false,dynamicResult=false,lookup=false,fastReserve=false,wasmLookup=false,recordArray=false}={}){
+export function writeMetadata(result,out,target,{lto=false,specializedFacade=false,reuseResultBuffer=false,dynamicResult=false,lookup=false,fastReserve=false,wasmLookup=false,recordArray=false,nativeStateHandle=false}={}){
   const hash=s=>createHash('sha256').update(s).digest('hex');
   const valueABI=result.hir?.value_abi||[];
   const aggregateBatches=target==='addon'?aggregateBatchSpecs(result.exports,valueABI):[];
-  const meta={version:1,target,linkOptions:{lto,specializedFacade,reuseResultBuffer,...(dynamicResult?{dynamicResult:true}:{}),...(lookup?{lookup:true}:{}),...(fastReserve?{fastReserve:true}:{}),...(recordArray?{recordArray:true}:{})},aggregateBatches,persistentABI:result.hir?.persistent_abi??null,exports:result.exports,batchExports:result.batch_exports||[],valueABI,checkedNative:!!result.checked_native,dependencies:result.hir?.dependencies||null,effects:result.effects||null,llvmSha256:hash(result.llvm),binarySha256:hash(fs.readFileSync(out))};
+  const meta={version:1,target,linkOptions:{lto,specializedFacade,reuseResultBuffer,...(dynamicResult?{dynamicResult:true}:{}),...(lookup?{lookup:true}:{}),...(fastReserve?{fastReserve:true}:{}),...(recordArray?{recordArray:true}:{}),...(nativeStateHandle?{nativeStateHandle:true}:{})},aggregateBatches,persistentABI:result.hir?.persistent_abi??null,exports:result.exports,batchExports:result.batch_exports||[],valueABI,checkedNative:!!result.checked_native,dependencies:result.hir?.dependencies||null,effects:result.effects||null,llvmSha256:hash(result.llvm),binarySha256:hash(fs.readFileSync(out))};
   fs.writeFileSync(out+'.manifest.json',JSON.stringify(meta,null,2)+'\n');
   if(target==='wasm'){writeWasmValueFacade(result,out);writeWasmPersistentFacade(result,out);if(wasmLookup){writeWasmValueFacade(result,out,{lookup:true,suffix:'.lookup'});writeWasmPersistentFacade(result,out,{lookup:true,fastReserve:true,suffix:'.lookup'});}}
   if(target==='addon'){
@@ -83,6 +83,6 @@ export function writeMetadata(result,out,target,{lto=false,specializedFacade=fal
     for(const f of aggregateBatches)declarations.push(aggregateDecl(f));
     fs.writeFileSync(out+'.d.ts',declarations.join('\n')+'\n');
     writeValueFacade(result,out,valueABI,specializedFacade,reuseResultBuffer,dynamicResult,lookup,recordArray);
-    const facade=persistentFacade(result,out,{specializedFacade,lookup,fastReserve});if(facade)fs.writeFileSync(out+'.class.mjs',facade);
+    const facade=persistentFacade(result,out,{specializedFacade,lookup,fastReserve,nativeStateHandle});if(facade)fs.writeFileSync(out+'.class.mjs',facade);
   }
 }

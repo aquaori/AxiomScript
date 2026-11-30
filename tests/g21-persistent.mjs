@@ -7,10 +7,11 @@ try{
  const a=new Store(),b=new JS(),c=new Store(),d=new JS();let seed=0x654321ab;const rand=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return seed>>>0;};
  for(let i=0;i<1024;i++){const x={x:rand()%31,y:(rand()%100)-50},[n,j]=i%3?[a,b]:[c,d];if(i%71===0){n.clear();j.clear();}else{n.add(x);j.add(x);}assert.deepEqual(n.list(),j.list());assert.equal(n.test(10),j.test(10));assert.equal(n.test(10,true),j.test(10,true));checks+=3;}
  if(process.platform==='linux'){
-  for(const [name,opts] of [['static',{specializedFacade:true}],['lto',{lto:true}],['combined',{specializedFacade:true,lto:true}],['row',{}],['rowCombined',{specializedFacade:true,lto:true}],['header',{specializedFacade:true,lto:true,lookup:true,fastReserve:true}]]){
-   const candidate=name.startsWith('row')||name==='header'?compilePersistentClass(file,{...options,persistentRowCoalesce:true,persistentHeaderCache:name==='header'}):r;
+  for(const [name,opts] of [['static',{specializedFacade:true}],['lto',{lto:true}],['combined',{specializedFacade:true,lto:true}],['row',{}],['rowCombined',{specializedFacade:true,lto:true}],['header',{specializedFacade:true,lto:true,lookup:true,fastReserve:true}],['handle',{specializedFacade:true,lto:true,nativeStateHandle:true}]]){
+   const candidate=name.startsWith('row')||name==='header'||name==='handle'?compilePersistentClass(file,{...options,persistentRowCoalesce:true,persistentHeaderCache:name==='header'||name==='handle'}):r;
    const bin=linkAddon(candidate,path.join(dir,name+'.node'),{opt:'3',...opts}),{Store:C}=await import(pathToFileURL(bin+'.class.mjs').href),x=new C(),y=new JS();
    for(let i=0;i<256;i++){const v={x:rand()%31,y:(rand()%100)-50};if(i%71===0){x.clear();y.clear();}else{x.add(v);y.add(v);}assert.deepEqual(x.list(),y.list());assert.equal(x.test(10),y.test(10));assert.equal(x.test(10,true),y.test(10,true));checks+=3;}
+   if(name==='handle'){const rawHandle=require(bin),h=rawHandle.__axs_state_create();assert.throws(()=>rawHandle.__axs_state_call_add({},1,2),TypeError);assert.throws(()=>rawHandle.__axs_state_call_add(h,'1',2),TypeError);rawHandle.__axs_state_call_add(h,1,2);assert.deepEqual([...rawHandle.__axs_state_call_list(h)],[1,2]);rawHandle.__axs_state_dispose(h);rawHandle.__axs_state_dispose(h);assert.throws(()=>rawHandle.__axs_state_call_list(h));checks+=4;}
    for(const bad of [{x:1,y:2,z:3},{y:2,x:1},new Proxy({x:1,y:2},{}),{get x(){throw Error('must not execute');},y:2}]){assert.throws(()=>x.add(bad),TypeError);checks++;}
    assert.throws(()=>x.test());assert.throws(()=>x.clear(1));x.dispose();assert.throws(()=>x.list());checks+=3;
   }

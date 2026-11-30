@@ -7,8 +7,13 @@ export function compilePersistentClass(file,{className,methods,projectRoot=path.
  if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(className??'')||!Array.isArray(methods)||!methods.length||new Set(methods).size!==methods.length||methods.some(m=>!/^[A-Za-z_][A-Za-z0-9_]*$/.test(m)))throw Error('invalid persistent class selection');
  return compileIR(file,{...opts,entries:methods.map(m=>'__axs_persist_'+className+'_'+m),persistentClass:className,projectRoot,projectConfig,batch:false,semanticAudit:true});
 }
-export function persistentFacade(result,out,{specializedFacade=false,lookup=false,fastReserve=false}={}){
+export function persistentFacade(result,out,{specializedFacade=false,lookup=false,fastReserve=false,nativeStateHandle=false}={}){
  const p=result.hir?.persistent_abi;if(!p)return null;
+ if(nativeStateHandle){
+  const src=["import {createRequire} from 'node:module';import {types} from 'node:util';",...(lookup?["const own=Object.hasOwn,enumerable=Function.call.bind(Object.prototype.propertyIsEnumerable),getter=Function.call.bind(Object.prototype.__lookupGetter__);"]:[]),"const raw=createRequire(import.meta.url)("+JSON.stringify('./'+path.basename(out))+");","const spec="+JSON.stringify(p)+";","export class "+p.className+" {"," #handle;constructor(){if(arguments.length)throw new TypeError('AXS persistent constructor arity');this.#handle=raw.__axs_state_create();}"," dispose(){if(this.#handle){raw.__axs_state_dispose(this.#handle);this.#handle=null;}}"];
+  for(const [i,m] of p.methods.entries())src.push(emitPersistentMethod({...m,recordFields:p.vector.fields},i,{lookup,nativeStateHandle:true}));
+  src.push('}');return src.join('\n')+'\n';
+ }
  const src=[
  "import {createRequire} from 'node:module';import {types} from 'node:util';",
  ...(lookup?["const own=Object.hasOwn,enumerable=Function.call.bind(Object.prototype.propertyIsEnumerable),getter=Function.call.bind(Object.prototype.__lookupGetter__);"]:[]),

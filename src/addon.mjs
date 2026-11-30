@@ -3,11 +3,14 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {writeMetadata} from './metadata.mjs';
 import {aggregateBatchSpecs,aggregateBatchBody} from './aggregate-batch.mjs';
+import {nativeStateCode} from './native-state-addon.mjs';
 const ctype=k=>k==='num'?'double':'int';
-export function wrapper(exports,batches=[],checked=false,valueABI=[],persistentABI=null){
+export function wrapper(exports,batches=[],checked=false,valueABI=[],persistentABI=null,{nativeStateHandle=false,tagSeed=''}={}){
   const aggregate=new Map(valueABI.filter(f=>f.output).map(f=>[f.name,f.output])),aggregateBatches=aggregateBatchSpecs(exports,valueABI);
   const names=[...exports.map(f=>f.name),...batches.flatMap(f=>[f.name+'_batch',...(f.soa?[f.name+'_soa']:[])]),...aggregateBatches.map(f=>f.name+'_aggregate_batch')];if(new Set(names).size!==names.length)throw Error('addon public export collision');
   const symbol=checked?'axs_checked_':'axs_fn_';
+  const state=nativeStateHandle?nativeStateCode(persistentABI,exports,symbol,checked,tagSeed):null;
+  if(state&&state.names.some(n=>names.includes(n)))throw Error('native state public export collision');
   const out=['#include <node_api.h>','#include <stdbool.h>','#include <stdint.h>','#define CHECK(x) do { if ((x)!=napi_ok) { napi_throw_error(env,0,"AXS N-API operation failed"); return NULL; } } while(0)'];
   out.push('static int buffer(napi_env,napi_value,double**,size_t*);');
   if(aggregate.size||persistentABI)out.push('static int overlaps(const double*,size_t,const double*,size_t);');
@@ -72,15 +75,18 @@ export function wrapper(exports,batches=[],checked=false,valueABI=[],persistentA
       'if(argc!=3||!buffer(env,args[0],&input,&n)||!buffer(env,args[1],&output,&m)||!buffer(env,args[2],&tags,&r)||r>'+f.maxRows+'u||n!=r*'+f.arity+'u||m!=r*'+f.width+'u||overlaps(input,n,output,m)||overlaps(input,n,tags,r)||overlaps(output,m,tags,r)){napi_throw_type_error(env,0,"AXS aggregate batch capacity or overlap");return NULL;}',
       'int status=aggregate_'+f.name+'(input,output,tags,(uint32_t)r);if(status==10){napi_throw_type_error(env,0,"AXS aggregate batch boolean lane");return NULL;}if(status){napi_throw_error(env,0,"AXS aggregate batch native error");return NULL;}CHECK(napi_get_undefined(env,&result));return result;}');
   }
+  if(state)out.push(...state.c);
   out.push('static napi_value init(napi_env env,napi_value exports){');
   for(const f of exports)out.push('  napi_value fn_'+f.name+';CHECK(napi_create_function(env,"'+f.name+'",NAPI_AUTO_LENGTH,wrap_'+f.name+',NULL,&fn_'+f.name+'));CHECK(napi_set_named_property(env,exports,"'+f.name+'",fn_'+f.name+'));');
   for(const f of batches){out.push('napi_value bulkfn_'+f.name+';CHECK(napi_create_function(env,"'+f.name+'_batch",NAPI_AUTO_LENGTH,bulk_'+f.name+',NULL,&bulkfn_'+f.name+'));CHECK(napi_set_named_property(env,exports,"'+f.name+'_batch",bulkfn_'+f.name+'));');if(f.soa)out.push('napi_value soafn_'+f.name+';CHECK(napi_create_function(env,"'+f.name+'_soa",NAPI_AUTO_LENGTH,soa_'+f.name+',NULL,&soafn_'+f.name+'));CHECK(napi_set_named_property(env,exports,"'+f.name+'_soa",soafn_'+f.name+'));');}
   for(const f of aggregateBatches)out.push('napi_value agg_'+f.name+';CHECK(napi_create_function(env,"'+f.name+'_aggregate_batch",NAPI_AUTO_LENGTH,aggregate_wrap_'+f.name+',NULL,&agg_'+f.name+'));CHECK(napi_set_named_property(env,exports,"'+f.name+'_aggregate_batch",agg_'+f.name+'));');
+  if(state)out.push(...state.register);
   out.push('  return exports;}','NAPI_MODULE(axs,init)');
   return out.join('\n')+'\n';
 }
-export function linkAddon(result,out,{opt='2',include=process.env.AXS_NODE_INCLUDE,lto=false,specializedFacade=false,reuseResultBuffer=false,dynamicResult=false,lookup=false,fastReserve=false,recordArray=false}={}){
+export function linkAddon(result,out,{opt='2',include=process.env.AXS_NODE_INCLUDE,lto=false,specializedFacade=false,reuseResultBuffer=false,dynamicResult=false,lookup=false,fastReserve=false,recordArray=false,nativeStateHandle=false}={}){
   if(!['linux','darwin'].includes(process.platform)||!['x64','arm64'].includes(process.arch))throw Error('addon backend currently supports 64-bit Linux/macOS');
+  if(nativeStateHandle&&(!result.hir?.persistent_abi||!specializedFacade))throw Error('native state handle requires specialized persistent class');
   if((reuseResultBuffer||dynamicResult||lookup||fastReserve||recordArray)&&!specializedFacade)throw Error('result scratch requires specialized facade');
   if(lto&&process.platform!=='linux')throw Error('addon LTO experiment currently requires Linux lld');
   if(!/^[0-3]$/.test(String(opt)))throw Error('invalid optimization level');
@@ -88,13 +94,13 @@ export function linkAddon(result,out,{opt='2',include=process.env.AXS_NODE_INCLU
   const headers=candidates.find(d=>fs.existsSync(path.join(d,'node_api.h')));if(!headers)throw Error('Node-API headers missing; set AXS_NODE_INCLUDE');
   out=path.resolve(out);if(!out.endsWith('.node'))throw Error('addon output must end in .node');
   fs.mkdirSync(path.dirname(out),{recursive:true});
-  fs.writeFileSync(out+'.ll',result.llvm);fs.writeFileSync(out+'.wrapper.c',wrapper(result.exports,result.batch_exports,result.checked_native,result.hir?.value_abi??[],result.hir?.persistent_abi??null));
+  fs.writeFileSync(out+'.ll',result.llvm);fs.writeFileSync(out+'.wrapper.c',wrapper(result.exports,result.batch_exports,result.checked_native,result.hir?.value_abi??[],result.hir?.persistent_abi??null,{nativeStateHandle,tagSeed:result.llvm+'\0'+out}));
   fs.writeFileSync(out+'.plan.json',JSON.stringify(result.memory_plan,null,2));fs.writeFileSync(out+'.cir.json',JSON.stringify(result.cir,null,2));
   const flags=['-O'+opt,'-fno-fast-math','-ffp-contract=off','-shared','-fPIC','-DNAPI_VERSION=8','-I',headers,out+'.ll',out+'.wrapper.c','-o',out];
   if(lto)flags.push('-flto','-fuse-ld=lld','-Wl,-Bsymbolic-functions');
   if(process.platform==='darwin')flags.push('-undefined','dynamic_lookup');
   const r=spawnSync(process.env.CLANG||'clang',flags,{encoding:'utf8',timeout:120000});
   if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'addon link failed');
-  writeMetadata(result,out,'addon',{lto,specializedFacade,reuseResultBuffer,dynamicResult,lookup,fastReserve,recordArray});
+  writeMetadata(result,out,'addon',{lto,specializedFacade,reuseResultBuffer,dynamicResult,lookup,fastReserve,recordArray,nativeStateHandle});
   return out;
 }

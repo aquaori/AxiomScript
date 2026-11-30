@@ -97,13 +97,19 @@ export function emitValueFunction(f,i,{reuseResultBuffer=false,wasm=false,dynami
  }
  return [...prefix,'function '+name+'('+params.join(',')+'){if(arguments.length!=='+params.length+')throw new TypeError("AXS argument count mismatch");',...lines,'}','export {'+name+' as '+f.name+'};'].join('\n');
 }
-export function emitPersistentMethod(m,i,{wasm=false,lookup=false,fastReserve=false}={}){
+export function emitPersistentMethod(m,i,{wasm=false,lookup=false,fastReserve=false,nativeStateHandle=false}={}){
  const params=m.params.map((_,j)=>'a'+j),lines=[],args=[];
  for(const [j,p] of m.params.entries()){
   const v=params[j];
   if(Object.hasOwn(p,'default'))lines.push('if('+v+'===undefined)'+v+'='+JSON.stringify(p.default)+';');
   if(p.kind==='num'||p.kind==='bool')lines.push('if(typeof '+v+'!=='+JSON.stringify(p.kind==='num'?'number':'boolean')+')throw new TypeError("AXS persistent scalar argument");');
   const s=emitSnapshot(p,v,'p'+j,{lookup});if(!s)throw Error('unsupported persistent facade parameter');lines.push(...s.lines);args.push(...s.args);
+ }
+ if(nativeStateHandle){
+  lines.push('let value;try{value=raw['+JSON.stringify('__axs_state_call_'+m.name)+'](this.#handle'+(args.length?','+args.join(','):'')+');}catch(e){this.dispose();throw e;}');
+  if(m.kind==='records')lines.push('const len=value.length/spec.vector.width,rows=new Array(len);for(let j=0;j<len;j++){const k=j*spec.vector.width;rows[j]={'+m.recordFields.map((f,k)=>JSON.stringify(f.name)+':value[k+'+k+']').join(',')+'};}return rows;');
+  else lines.push('return value;');
+  return [m.name+'('+params.join(',')+'){if(!this.#handle)throw new Error("AXS persistent instance disposed");if(arguments.length>'+params.length+')throw new TypeError("AXS persistent method arity");',...lines,'}'].join('\n');
  }
  const call=(wasm?'this.#raw':'raw')+'['+JSON.stringify(m.exportName)+']',a=wasm?['this.#base','spec.headerLength','this.#dataOffset','this.#capacity*spec.vector.width',...args]:['this.#header','this.#data',...args];
  if(!fastReserve||m.appendBound>0)lines.push('const len=this.#reserve('+m.appendBound+');');else if(m.kind==='records')lines.push('const len=this.#header[spec.countOffset];');
