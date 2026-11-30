@@ -15,10 +15,24 @@ const encode=x=>typeof x==='boolean'?x:Object.is(x,-0)?'-0':String(x);
 const decode=(x,k)=>k==='bool'?x:Number(x);
 const exact=(a,b)=>Object.is(a,b);
 function processRun(bin,args){const r=spawnSync(bin,args,{encoding:'utf8',timeout:120000,maxBuffer:8*1024*1024});if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'exit '+r.status);return r.stdout;}
-function analysis(file){
+function analysis(file,moduleMap){
  const p=ts.createProgram([file],{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,allowJs:true,checkJs:false,strict:true,types:[],skipLibCheck:true});
  const sf=p.getSourceFile(file),checker=p.getTypeChecker();if(!sf||!ts.isExternalModule(sf))throw Error('partition requires an explicit ESM source module');
- if(sf.statements.some(n=>ts.isImportDeclaration(n)||ts.isExportDeclaration(n)&&n.moduleSpecifier||ts.isImportEqualsDeclaration(n)))throw Error('G11 single-module input: imports/reexports must be bundled first');
+ const moduleEdits=[];
+ function spec(n){
+  if(!ts.isStringLiteral(n))throw Error('computed module specifier not supported');
+  const k=n.text;if(k.startsWith('node:'))return;
+  if(!moduleMap?.has(k))throw Error('unmapped module specifier '+k+'; use partition-project for relative modules');
+  moduleEdits.push({at:n.getStart(sf),end:n.end,code:JSON.stringify(moduleMap.get(k))});
+ }
+ function imports(n){
+  if(ts.isImportEqualsDeclaration(n))throw Error('CommonJS import= not supported');
+  if(ts.isImportDeclaration(n)){if(!n.importClause?.isTypeOnly&&!(n.importClause?.namedBindings&&ts.isNamedImports(n.importClause.namedBindings)&&!n.importClause.name&&n.importClause.namedBindings.elements.every(x=>x.isTypeOnly)))spec(n.moduleSpecifier);return;}
+  if(ts.isExportDeclaration(n)&&n.moduleSpecifier&&!n.isTypeOnly){spec(n.moduleSpecifier);return;}
+  if(ts.isCallExpression(n)&&n.expression.kind===ts.SyntaxKind.ImportKeyword){if(n.arguments.length!==1)throw Error('dynamic import options unsupported');spec(n.arguments[0]);}
+  ts.forEachChild(n,imports);
+ }
+ imports(sf);
  const names=new Set(),rows=[],types=sf.statements.filter(n=>ts.isInterfaceDeclaration(n)||ts.isTypeAliasDeclaration(n)).map(n=>n.getText(sf)).join('\n');
  for(const n of sf.statements)if(ts.isFunctionDeclaration(n)&&n.name&&n.body){
   const name=n.name.text;if(names.has(name))throw Error('overloads/duplicate declarations require residual-only module');names.add(name);
@@ -41,7 +55,7 @@ function analysis(file){
   visit(n.body);
   row.source=types+'\nexport function '+name+'('+params.map(p=>p.name+':'+typeName(p.kind)).join(',')+'):'+typeName(ret)+' '+n.body.getText(sf);
  }
- return {sf,rows};
+ return {sf,rows,moduleEdits};
 }
 function graphAddon(result,out,opt){
  const exports=result.functions.filter(x=>x.exported).map(x=>({name:x.name,params:x.params,ret:x.ret}));
@@ -58,7 +72,7 @@ function profileSource(source,rows,prefix){
  const edits=rows.filter(r=>!r.reason).map(r=>({at:r.n.body.getStart()+1,code:prefix+'record('+JSON.stringify(r.name)+',arguments);'}));
  return insert(source,edits)+ '\nexport const '+prefix+'profile='+prefix+'data;\n';
 }
-function insert(source,edits){for(const e of [...edits].sort((a,b)=>b.at-a.at))source=source.slice(0,e.at)+e.code+source.slice(e.at);return source;}
+function insert(source,edits){for(const e of [...edits].sort((a,b)=>b.at-a.at))source=source.slice(0,e.at)+e.code+source.slice(e.end??e.at);return source;}
 function collect(file,source,rows,prefix,out,training,digest){
  if(!training||typeof training.entry!=='string'||!Array.isArray(training.args)||training.args.length<4||training.args.length>128||training.args.some(x=>!Array.isArray(x)))throw Error('O4 training requires {entry,args:[...]} with 4..128 argument arrays');
  const signatures=Object.fromEntries(rows.filter(r=>!r.reason).map(r=>[r.name,r.params.map(p=>typeName(p.kind))]));
@@ -89,17 +103,18 @@ function matchBatch(r,chosen,sf){
  const init=loop.initializer.declarations[0],a=right.arguments[0];if(init.name.getText(sf)!==i||init.initializer?.getText(sf)!=='0'||loop.condition?.getText(sf).replace(/\s/g,'')!==i+'<'+input+'.length'||!['++'+i,i+'++'].includes(loop.incrementor?.getText(sf).replace(/\s/g,''))||!ts.isElementAccessExpression(a)||a.expression.getText(sf)!==input||a.argumentExpression.getText(sf)!==i)return null;
  return {at:loop.getStart(sf),end:loop.end,input,output,k};
 }
-export async function partitionBuild(file,out,{level='O2',profilePath,training,force=false}={}){
+export async function partitionBuild(file,out,{level='O2',profilePath,training,force=false,moduleMap}={}){
  const cfg=levelConfig(level);file=path.resolve(file);out=path.resolve(out);
  if(fs.existsSync(out)&&fs.readdirSync(out).length)throw Error('partition output directory must be empty');
- fs.mkdirSync(out,{recursive:true});const start=performance.now(),source=fs.readFileSync(file,'utf8'),digest=sha(source),{sf,rows}=analysis(file);
+ fs.mkdirSync(out,{recursive:true});const start=performance.now(),source=fs.readFileSync(file,'utf8'),digest=sha(source),{sf,rows,moduleEdits}=analysis(file,moduleMap);
  let prefix='__axs_'+digest.slice(0,10)+'_';while(source.includes(prefix))prefix+='_';
  let profile=null;
  if(profilePath&&cfg.profile){profile=JSON.parse(fs.readFileSync(profilePath,'utf8'));if(!validProfile(profile,digest))throw Error('partition profile source mismatch');}
+ if(cfg.train&&training&&moduleEdits.length)throw Error('O4 active training of multi-module graph is not supported; use O0-O3');
  if(cfg.train&&training)profile=collect(file,source,rows,prefix,out,training,digest);
  if(cfg.train&&!profile)throw Error('O4 requires explicit training or existing profile');
  if(/\b__axs_stats\b/.test(source))throw Error('reserved __axs_stats name');
- const decisions=[],chosen=new Map(),edits=[],imports=[],dir=path.join(out,'native');fs.mkdirSync(dir,{recursive:true});
+ const decisions=[],chosen=new Map(),edits=[...moduleEdits],imports=[],dir=path.join(out,'native');fs.mkdirSync(dir,{recursive:true});
  for(const [idx,r] of rows.entries()){
   const decision={name:r.name,sourceBytes:r.n.getWidth(sf),status:'host',reason:r.reason,candidates:[],calls:profile?.functions?.[r.name]?.calls??null};decisions.push(decision);
   if(r.reason||!cfg.partition){decision.reason=r.reason||'O0 host-only';continue;}
@@ -161,6 +176,6 @@ export async function partitionBuild(file,out,{level='O2',profilePath,training,f
  const selectedFiles=new Set(imports.flatMap(s=>[...s.matchAll(/\.\/native\/([^"']+\.node)/g)].map(m=>m[1])));for(const f of fs.readdirSync(dir))if(f.endsWith('.node')&&!selectedFiles.has(f))fs.rmSync(path.join(dir,f),{force:true});
  const entry=path.join(out,'app.mjs');fs.writeFileSync(entry,pre+transpile(insert(source,edits),file)+'\nexport { '+prefix+'stats as __axs_stats };\n');
  if(profile)fs.writeFileSync(path.join(out,'profile.json'),JSON.stringify(profile,null,2)+'\n');
- const report={version:1,sourceDigest:digest,level,buildMs:performance.now()-start,functions:rows.length,nativeFunctions:decisions.filter(d=>d.status==='native').length,batchOnlyFunctions:decisions.filter(d=>d.status==='batch-only').length,fusedLoops:fused,decisions,scope:'single ESM module; closed scalar ABI functions; original residual source; no automatic cross-module or escaping-reference ABI; no source reflection or intrinsic mutation equivalence claim'};
+ const report={version:1,sourceDigest:digest,level,buildMs:performance.now()-start,functions:rows.length,nativeFunctions:decisions.filter(d=>d.status==='native').length,batchOnlyFunctions:decisions.filter(d=>d.status==='batch-only').length,fusedLoops:fused,decisions,scope:'ESM module; closed scalar ABI functions; original residual source; no automatic cross-module or escaping-reference ABI; no source reflection or intrinsic mutation equivalence claim'};
  fs.writeFileSync(path.join(out,'partition.json'),JSON.stringify(report,null,2)+'\n');return {entry,report};
 }
