@@ -1,37 +1,35 @@
 # Research status
 
-Verified bounded research prototype; not a production or fully compatible TS compiler.
+Bounded research compiler. No claim of complete TypeScript compatibility or end-to-end formal correctness.
 
-## Acceptance baseline
+## Acceptance
 
-Commit 6bb91be: [CI run 46303750248](https://github.com/aquaori/AxiomScript/actions/runs/46303750248), Linux native/WASM, Windows and Lean all passed.
-21 Rust tests; 151 native, 599 WASM and 599 interpreter differential cases from the original IR/generated suites; additional suites cover 168 indexed cases, borrowed buffers, 24 branch decisions, 12 loop alias cases, module resolution and joint storage search. The joint example reduces logical object frame storage 16 to 8 bytes and retained site-steps 13 to 6. These are bounded test cases, not whole-program performance claims.
+- [CI 46326015440](https://github.com/aquaori/AxiomScript/actions/runs/46326015440), commit b9d398a: Linux native/WASM, Windows and Lean all passed.
+- Dynamic finite heap-edge domains: 36 differential cases.
+- Runtime-owned Float64Array: 40 differential cases; explicit native allocation/free and bounded WASM capacity.
+- Transitive effects and structured reference helpers: 10 differential cases.
+- Nullable finite aliases and heap edges: 10 differential cases.
+- Unique scalar-record replacement: six differential cases, one allocation across 100 iterations; escaping identity remains rejected.
+- Nested break/continue: 16 differential cases with release accounting.
+- PAC contextual query index, hotness-aware JRRS budget selection and bounded Agent verifier feedback covered by full regression.
+- New formal may-edge and tag-dispatch lemmas passed Lean.
+- Scalar early return through nested loops: committed as bd85571; check CI 46326184172 before marking accepted.
 
 ## Remaining research gates
 
 | Area | Implemented | Open |
 |---|---|---|
-| P0 / PRF | shared scalar continuation, guarded non-null local aliases, stable heap topology, finite loop alias fixed point, BDD and independent replay | predicate-valued heap edges, nullable joins, escaping allocations and general CFG/SSA, abstraction/widening |
-| P1 | fixed arrays, indexed numeric operations, borrowed Float64Array, named local modules, bounded reference helper inlining | owned runtime-sized collections, general object ABI and interprocedural effect summaries, early exits |
-| JRRS | checked placement, weighted region reuse, bounded joint release/layout search | global optimization, scalable constraints, layout transformations, calibrated cache/SIMD costs |
-| PAC | exact witness cache and repair over changed graphs, dependency manifests | incremental compiler query graph, amortization/scaling measurements |
-| Formal | graph reachability, abstract heap transitions, regions, loop invariant and index bounds in Lean | executable TS semantics, refinement of actual Rust checker/lowering/backend |
-| Toolchain | native/WASM/addon, ABI declarations, module graph and checked WASM handles | robust packaging, Windows addon, Electron integration, debugger/IDE |
-| Evaluation | Aevia early geometry benchmark and generic differential tests | full application workloads, allocation/GC pressure, memory/time scaling, performance regression budgets |
+| P0 / PRF | shared continuation, finite alias domains including null, conservative mutable heap edges, stable-topology loop invariants, unique record reuse, break/continue | arbitrary dynamically growing heap, escaping per-iteration identity, precise predicate edge/root correlation, general CFG/SSA and proof of abstraction |
+| P1 | fixed arrays, borrowed buffers, runtime-sized owned Float64Array, relative modules, structured internal reference helpers and transitive field effects | arbitrary owned collections, generic reference ABI, parameter-sensitive effect summaries, exceptions, unrestricted reference returns |
+| JRRS | bounded release/layout search, region reuse, identity-erasure optimization, static hotness-aware frame budget | calibrated cost models, general dynamic regions, SIMD/SoA transformations, scalable solver |
+| PAC | exact graph witness reuse/repair and persisted query-to-witness index | full dependency-aware incremental compiler, proof amortization scaling measurements |
+| Formal | graph, heap transition, region, loop, index and conservative reachability specification lemmas | executable TS semantics and refinement proofs for actual lowering/checker/LLVM |
+| Agent | verified candidate search and bounded diagnostic feedback | real external provider evaluation, generalized rewrite learning |
+| Toolchain | native/WASM/addon, ABI manifests and checked WASM handles | packaging, Windows addon, Electron validation, IDE/debugging |
+| Evaluation | Aevia initial geometry benchmark and independent differential tests | full Aevia module benchmark, representative corpus, allocation/GC/RSS and compile scaling |
 
-## Trust boundary
+## Safety and semantic boundary
 
-Frontend, lowering, CIR verifier, symbolic coverage audit, layout checker,
-LLVM emitter, linker and host ABI remain trusted. Formal specification lemmas
-do not establish end-to-end compiler correctness. Alias domains are conservative;
-the compiler does not represent arbitrary dynamically changing heap edges.
-Borrowed buffers cannot escape into compiled objects or return values.
-Native callers outside the checked addon must honor pointer/length contracts.
-No unsupported syntax should be silently lowered to a different language meaning.
+Finite reference domains are overapproximations; runtime tags retain identity. The cut checker verifies conservative graph safety, not correctness of source-to-tag lowering. Objects escaping a loop with newly allocated identity are rejected except for identity-erased scalar records. The owned Float64Array implementation supports lengths after truncation from 0 to 4096 (NaN maps to zero); unsupported lengths trap in generated code, including native process termination, rather than reproducing JavaScript RangeError handling. This is an experimental bounded contract, not a general-purpose addon API. WASM reserves 32768 logical bytes per owned site; the reported frame budget does not include all stack overhead. Native raw callers must obey allocation extent contracts. Host buffers cannot escape. No general GC is emitted.
 
-## Pending at documentation update
-
-Lazy scalar conditional expressions and effectful boolean short-circuit lowering
-were committed after the acceptance baseline. Their own CI must pass before
-claiming acceptance. No P0/P1 completion or numerical maturity threshold is
-claimed solely from the number of implemented features.
+The frontend, lowering, verifier, symbolic audit, memory planner/checker, backend, linker and host interface remain trusted. Lean theorems establish abstract obligations and are not an end-to-end refinement proof. Completion percentages are subjective and not acceptance tests. P0/P1 remain incomplete.
