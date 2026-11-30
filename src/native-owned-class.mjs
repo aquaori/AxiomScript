@@ -373,6 +373,21 @@ static V axs_persist(Owned*s,V v){
  std::vector<void*> seen;axs_check_transfer(v,seen);
  axs_transfer(s,v);return v;
 }
+static V axs_clone_rec(Owned*s,V v,std::vector<std::pair<V,V>>&seen,unsigned depth=0){
+ if(depth>128||seen.size()>100000)throw std::runtime_error("structuredClone bound");
+ if(v.k==K::Undef||v.k==K::Null||v.k==K::Num||v.k==K::Bool)return v;
+ if(v.k==K::Callback)throw std::runtime_error("structuredClone callback unsupported");
+ if(v.p){auto i=std::find_if(seen.begin(),seen.end(),[&](const auto&x){return x.first.k==v.k&&x.first.p==v.p;});if(i!=seen.end())return i->second;}
+ if(v.k==K::Str)return s->current->str(strv(v));
+ V out;
+ if(v.k==K::Arr){out=s->current->arr();seen.push_back({v,out});for(V x:as_arr(v)->a)as_arr(out)->a.push_back(axs_clone_rec(s,x,seen,depth+1));return out;}
+ if(v.k==K::Obj){Obj*src=as_obj(v);if(src->ownerTag)throw std::runtime_error("structuredClone child owner unsupported");out=s->current->obj();seen.push_back({v,out});for(const auto&kv:src->f)as_obj(out)->f.push_back({kv.first,axs_clone_rec(s,kv.second,seen,depth+1)});return out;}
+ if(v.k==K::Map){out=s->current->map();seen.push_back({v,out});MapV*d=as_map(out);for(const auto&e:as_map(v)->entries){d->entries.push_back({e.key,axs_clone_rec(s,e.value,seen,depth+1),e.id});d->next=std::max(d->next,e.id);}return out;}
+ if(v.k==K::Set){out=s->current->set();seen.push_back({v,out});as_set(out)->keys=as_set(v)->keys;return out;}
+ if(v.k==K::U32){out=s->current->u32(as_u32(v)->a.size());seen.push_back({v,out});as_u32(out)->a=as_u32(v)->a;return out;}
+ throw std::runtime_error("structuredClone value unsupported");
+}
+static V axs_structured_clone(Owned*s,V v){std::vector<std::pair<V,V>> seen;return axs_clone_rec(s,v,seen);}
 static V axs_empty_copy(Arena&next,V v,std::vector<std::pair<V,V>>&identities){
  if(v.p){auto i=std::find_if(identities.begin(),identities.end(),[v](const auto&x){return x.first.k==v.k&&x.first.p==v.p;});if(i!=identities.end())return i->second;}
  V w;
@@ -475,6 +490,18 @@ template<class F>static V axs_flatmap(Owned*s,bool perm,V in,F fn){V o=(perm?s->
 template<class F>static V axs_array_from_len(Owned*s,bool perm,size_t n,F fn){V o=(perm?s->persistent:*s->current).arr();for(size_t i=0;i<n;i++){V y=fn();as_arr(o)->a.push_back(axs_permanent(o)?axs_persist(s,y):y);}return o;}
 static V axs_array_from(Owned*s,bool perm,V in){V o=(perm?s->persistent:*s->current).arr();for(V x:axs_iter(s,in))as_arr(o)->a.push_back(axs_permanent(o)?axs_persist(s,x):x);return o;}
 
+// All key fields are checked before sorting. Comparator IR is a verified
+// finite numeric / UTF-8 lexicographic order; comparison cannot mutate owners.
+template<class F,class C>static V axs_order_sort(V in,F key,C cmp){
+ axs_collection_assert(in,K::Arr);auto&a=as_arr(in)->a;
+ if(a.size()>32768)throw std::runtime_error("sort bound");
+ std::vector<std::pair<V,V>> work;work.reserve(a.size());
+ for(V x:a)work.push_back({x,key(x)});
+ std::stable_sort(work.begin(),work.end(),[&](const auto&x,const auto&y){double d=num(cmp(x.second,y.second));if(isnan(d))throw std::runtime_error("invalid comparator result");return d<0;});
+ for(size_t i=0;i<work.size();i++)a[i]=work[i].first;
+ return in;
+}
+static V axs_set_from(Owned*s,bool perm,V in,K kind){axs_collection_assert(in,kind);V o=(perm?s->persistent:*s->current).set();uint64_t cursor=0;V x;while(axs_next(s,in,0,cursor,x))as_set(o)->keys.set(axs_key(x),V{});return o;}
 static V axs_method_vec(Owned*s,V recv,const char*m,const std::vector<V>&a){
  if(!strcmp(m,"push")){Arr*r=as_arr(recv);for(V x:a)r->a.push_back(axs_permanent(recv)?axs_persist(s,x):x);return V::num((double)r->a.size());}
  if(!strcmp(m,"includes")){if(a.size()!=1)throw std::runtime_error("includes arity");Arr*r=as_arr(recv);for(V x:r->a)if(same_zero(x,a[0]))return V::boolean(true);return V::boolean(false);}
@@ -524,6 +551,15 @@ static V from_js(napi_env env,Owned*s,napi_value x,int depth=0){
  if(t!=napi_object)throw std::runtime_error("unsupported input type");
  bool arr=false;if(napi_is_array(env,x,&arr)!=napi_ok)throw std::runtime_error("array probe");
  if(arr){uint32_t n=0;if(napi_get_array_length(env,x,&n)!=napi_ok||n>1000000)throw std::runtime_error("array length");V a=s->current->arr();for(uint32_t i=0;i<n;i++){napi_value y;if(napi_get_element(env,x,i,&y)!=napi_ok)throw std::runtime_error("array element");as_arr(a)->a.push_back(from_js(env,s,y,depth+1));}return a;}
+ napi_value global,setCtor;bool isSet=false;
+ if(napi_get_global(env,&global)==napi_ok&&napi_get_named_property(env,global,"Set",&setCtor)==napi_ok){napi_valuetype st;if(napi_typeof(env,setCtor,&st)==napi_ok&&st==napi_function&&napi_instanceof(env,x,setCtor,&isSet)==napi_ok&&isSet){
+  napi_value proto,valuesFn,iter,nextFn,actualProto,ownKeys;bool same=false;uint32_t ownCount=0;
+  if(napi_get_named_property(env,setCtor,"prototype",&proto)!=napi_ok||napi_get_prototype(env,x,&actualProto)!=napi_ok||napi_strict_equals(env,proto,actualProto,&same)!=napi_ok||!same||napi_get_all_property_names(env,x,napi_key_own_only,napi_key_all_properties,napi_key_numbers_to_strings,&ownKeys)!=napi_ok||napi_get_array_length(env,ownKeys,&ownCount)!=napi_ok||ownCount)throw std::runtime_error("only ordinary Set input");
+  if(napi_get_named_property(env,setCtor,"prototype",&proto)!=napi_ok||napi_get_named_property(env,proto,"values",&valuesFn)!=napi_ok||napi_call_function(env,x,valuesFn,0,nullptr,&iter)!=napi_ok||napi_get_named_property(env,iter,"next",&nextFn)!=napi_ok)throw std::runtime_error("set input");
+  V out=s->current->set();uint32_t count=0;
+  for(;;){if(++count>1000001)throw std::runtime_error("set size");napi_value step,done,value;if(napi_call_function(env,iter,nextFn,0,nullptr,&step)!=napi_ok||napi_get_named_property(env,step,"done",&done)!=napi_ok)throw std::runtime_error("set iterator");bool d=false;if(napi_get_value_bool(env,done,&d)!=napi_ok)throw std::runtime_error("set done");if(d)break;if(napi_get_named_property(env,step,"value",&value)!=napi_ok)throw std::runtime_error("set value");V v=from_js(env,s,value,depth+1);as_set(out)->keys.set(axs_key(v),V{});}
+  return out;
+ }}
  napi_value keys;if(napi_get_property_names(env,x,&keys)!=napi_ok)throw std::runtime_error("object keys");uint32_t n=0;if(napi_get_array_length(env,keys,&n)!=napi_ok||n>256)throw std::runtime_error("object size");
  V o=s->current->obj();for(uint32_t i=0;i<n;i++){napi_value k,y;size_t len=0;if(napi_get_element(env,keys,i,&k)!=napi_ok||napi_get_value_string_utf8(env,k,nullptr,0,&len)!=napi_ok)throw std::runtime_error("object key");std::string z(len,'\0');if(napi_get_value_string_utf8(env,k,z.data(),len+1,&len)!=napi_ok||napi_get_property(env,x,k,&y)!=napi_ok)throw std::runtime_error("object property");as_obj(o)->ref(Key(z.data(),z.size()))=from_js(env,s,y,depth+1);}return o;
 }
@@ -574,6 +610,7 @@ static V axs_decode(Owned*s,AXSRead&r,int depth=0){
  if(t==3){uint32_t n=rd32(r);if(n>1000000||(size_t)(r.e-r.p)<(size_t)n*2)throw std::runtime_error("abi string");std::u16string z;z.resize(n);for(uint32_t i=0;i<n;i++){z[i]=(char16_t)((uint16_t)r.p[0]|((uint16_t)r.p[1]<<8));r.p+=2;}return s->current->str(z);}
  if(t==4){uint32_t n=rd32(r);if(n>1000000)throw std::runtime_error("abi array");V a=s->current->arr();for(uint32_t i=0;i<n;i++)as_arr(a)->a.push_back(axs_decode(s,r,depth+1));return a;}
  if(t==5){uint32_t n=rd32(r);if(n>1024)throw std::runtime_error("abi object");V o=s->current->obj();for(uint32_t i=0;i<n;i++){uint32_t k=rd32(r);if(k>4096||(size_t)(r.e-r.p)<k)throw std::runtime_error("abi key");Key key((const char*)r.p,k);r.p+=k;as_obj(o)->ref(key)=axs_decode(s,r,depth+1);}return o;}
+ if(t==8){uint32_t n=rd32(r);if(n>1000000)throw std::runtime_error("abi set");V o=s->current->set();for(uint32_t i=0;i<n;i++){V v=axs_decode(s,r,depth+1);as_set(o)->keys.set(axs_key(v),V{});}return o;}
  if(t==6)return V::callback(rd32(r));
  throw std::runtime_error("abi tag");
 }
@@ -607,7 +644,7 @@ static V axs_call_cb(napi_env,Owned*s,V cb,V arg){
 }
 
 class Generator{
- constructor(sf,className,methods,persistentSites=new Set(),loops=new Map(),children=new Map(),childUses=new Map(),callChildren=new Map(),callUses=new Map(),hostSites=new Map(),spreads=new Map()){this.spreads=spreads;this.hostSites=hostSites;this.ctor=null;this.children=children;this.childUses=childUses;this.callChildren=callChildren;this.callUses=callUses;this.loops=loops;this.sf=sf;this.className=className;this.selected=new Set(methods);this.persistentSites=persistentSites;this.constants=new Map();this.helpers=new Map();this.methodDecls=new Map();this.fields=[];this.tmp=0;}
+ constructor(sf,className,methods,persistentSites=new Set(),loops=new Map(),children=new Map(),childUses=new Map(),callChildren=new Map(),callUses=new Map(),hostSites=new Map(),spreads=new Map(),hierarchy=null,semantic={}){this.sorts=semantic.sorts??new Map();this.generators=semantic.generators??new Map();this.builtins=semantic.builtins??new Map();this.iterableCtors=semantic.iterableCtors??new Map();this.yieldVisitor=null;this.hierarchy=hierarchy;this.spreads=spreads;this.hostSites=hostSites;this.ctor=null;this.children=children;this.childUses=childUses;this.callChildren=callChildren;this.callUses=callUses;this.loops=loops;this.sf=sf;this.className=className;this.selected=new Set(methods);this.persistentSites=persistentSites;this.constants=new Map();this.helpers=new Map();this.methodDecls=new Map();this.fields=[];this.tmp=0;}
  loc(n,m){fail(this.sf,n,m);}
  collect(){
   let cls=null;
@@ -619,7 +656,7 @@ class Generator{
     }
    }else if(ts.isClassDeclaration(st)&&st.name?.text===this.className)cls=st;
   }
-  if(!cls||cls.typeParameters||cls.heritageClauses?.some(h=>h.token!==ts.SyntaxKind.ImplementsKeyword))this.loc(cls??this.sf,'closed owned class required');
+  if(!cls||cls.typeParameters||cls.heritageClauses?.some(h=>h.token!==ts.SyntaxKind.ImplementsKeyword&&!(this.hierarchy?.role==='derived'&&h.token===ts.SyntaxKind.ExtendsKeyword)))this.loc(cls??this.sf,'closed owned class required');
   for(const m of cls.members){
    if(ts.isPropertyDeclaration(m)&&ts.isIdentifier(m.name))this.fields.push(m);
    else if(ts.isMethodDeclaration(m)&&ts.isIdentifier(m.name)&&m.body)this.methodDecls.set(m.name.text,m);
@@ -629,6 +666,7 @@ class Generator{
     const names=new Set(m.parameters.map(p=>p.name.text));
     for(const st of m.body?.statements??[]){
      const e=ts.isExpressionStatement(st)?st.expression:null;
+     if(this.hierarchy?.role==='derived'&&e&&ts.isCallExpression(e)&&e.expression.kind===ts.SyntaxKind.SuperKeyword)continue;
      if(!e||!ts.isBinaryExpression(e)||e.operatorToken.kind!==ts.SyntaxKind.EqualsToken||!ts.isPropertyAccessExpression(e.left)||e.left.expression.kind!==ts.SyntaxKind.ThisKeyword||!ts.isIdentifier(e.right)||!names.has(e.right.text))this.loc(st,'owned constructor must assign parameters directly to fields');
     }
     this.ctor=m;
@@ -737,6 +775,15 @@ class Generator{
    }
    return 'axs_new_obj(self,'+perm+',{'+ps.join(',')+'})';
   }
+  if(ts.isPropertyAccessExpression(n)&&n.name.text==='value'&&ts.isCallExpression(n.expression)&&ts.isPropertyAccessExpression(n.expression.expression)){
+   const call=n.expression.expression.expression,plan=ts.isCallExpression(call)?this.generators.get(call.getStart(this.sf)):null;
+   if(plan?.consume==='first_value'){
+    const ps=this.methodDecls.get(plan.generator)?.parameters,t='axs_first_'+this.tmp++;
+    if(!ps||call.arguments.length<minArity(ps)||call.arguments.length>ps.length)this.loc(n,'first generator arity');
+    const args=Array.from({length:ps.length},(_,i)=>({name:t+'_'+i,code:call.arguments[i]?this.expr(call.arguments[i],env):'V{}'}));
+    return '([&]()->V{'+args.map(a=>'V '+a.name+'='+a.code+';').join('')+'V '+t+';iter_'+sanitize(plan.generator)+'(self,env,[&](V x){'+t+'=x;return false;}'+args.map(a=>','+a.name).join('')+');return '+t+';}())';
+   }
+  }
   if(ts.isPropertyAccessExpression(n)){
    if(ts.isPropertyAccessExpression(n.expression)&&n.expression.expression.kind===ts.SyntaxKind.ThisKeyword&&this.children.has(n.expression.name.text)){
     const field=n.expression.name.text,child=this.children.get(field),use=this.childUses.get(n.getStart(this.sf));
@@ -783,7 +830,10 @@ class Generator{
   if(ts.isConditionalExpression(n))return '(truth('+this.expr(n.condition,env)+')?'+this.expr(n.whenTrue,env)+':'+this.expr(n.whenFalse,env)+')';
   if(ts.isNewExpression(n)){
    if(ts.isIdentifier(n.expression)&&n.expression.text==='Map'&&!n.arguments?.length)return '('+perm+'?self->persistent:*self->current).map()';
-   if(ts.isIdentifier(n.expression)&&n.expression.text==='Set'&&!n.arguments?.length)return '('+perm+'?self->persistent:*self->current).set()';
+   if(ts.isIdentifier(n.expression)&&n.expression.text==='Set'){
+    if(!n.arguments?.length)return '('+perm+'?self->persistent:*self->current).set()';
+    const proof=this.iterableCtors.get(n.getStart(this.sf));if(n.arguments?.length===1&&proof?.target==='set')return 'axs_set_from(self,'+perm+','+this.expr(n.arguments[0],env)+',K::'+(proof.sourceKind==='array'?'Arr':'Set')+')';
+   }
    if(ts.isIdentifier(n.expression)&&n.expression.text==='Uint32Array'&&n.arguments?.length===1)return '('+perm+'?self->persistent:*self->current).u32(axs_checked_length('+this.expr(n.arguments[0],env)+',true))';
    this.loc(n,'new expression unsupported');
   }
@@ -799,7 +849,8 @@ class Generator{
  }
  call(n,env){
   if(ts.isIdentifier(n.expression)){
-   const name=n.expression.text;
+   const name=n.expression.text,builtin=this.builtins.get(n.getStart(this.sf));
+   if(builtin?.kind==='structuredClone')return 'axs_structured_clone(self,'+this.expr(n.arguments[0],env)+')';
    if(this.helpers.has(name))return 'h_'+sanitize(name)+'(self,env'+n.arguments.map(a=>','+this.expr(a,env)).join('')+')';
    if(env.has(name))return 'axs_call_cb(env,self,'+this.expr(n.expression,env)+','+(n.arguments.length?this.expr(n.arguments[0],env):'V{}')+')';
    const use=this.callUses.get(n.getStart(this.sf));
@@ -840,6 +891,27 @@ class Generator{
     if(child.graph)return '([&]()->V{Obj*'+t+'=axs_owner(axs_field(self,'+q(field)+'),'+child.unit+');'+args.map(a=>'V '+a.name+'='+a.code+';').join('')+'return axs_unit_'+child.unit+'::m_'+sanitize(method)+'(self,'+t+',env'+args.map(a=>','+a.name).join('')+');}())';
     return '([&]()->V{Owned '+t+'(self,axs_owner(axs_field(self,'+q(field)+'),'+child.unit+'));'+args.map(a=>'V '+a.name+'='+a.code+';').join('')+'return axs_unit_'+child.unit+'::m_'+sanitize(method)+'(&'+t+',env'+args.map(a=>','+a.name).join('')+');}())';
    }
+   if(this.hierarchy&&(p.expression.kind===ts.SyntaxKind.SuperKeyword||p.expression.kind===ts.SyntaxKind.ThisKeyword)){
+    const h=this.hierarchy,superCall=p.expression.kind===ts.SyntaxKind.SuperKeyword;
+    let signature=null,target=null;
+    if(superCall&&h.role==='derived'){signature=h.plan.baseCalls.find(x=>x.name===method);target='axs_unit_'+h.baseId+'::m_'+sanitize(method);}
+    else if(!superCall&&h.role==='base'){signature=h.plan.virtual.find(x=>x.name===method);target='::axs_virtual_'+sanitize(method);}
+    else if(!superCall&&h.role==='derived'&&!this.methodDecls.has(method)){signature=h.plan.baseCalls.find(x=>x.name===method);target='axs_unit_'+h.baseId+'::m_'+sanitize(method);}
+    if(superCall&&!signature)this.loc(n,'unverified super dispatch');
+    if(signature){
+     if(n.arguments.length<signature.min||n.arguments.length>signature.arity)this.loc(n,'hierarchy call arity');
+     const t='axs_dispatch_'+this.tmp++,args=Array.from({length:signature.arity},(_,i)=>({name:t+'_'+i,code:n.arguments[i]?this.expr(n.arguments[i],env):'V{}'}));
+     return '([&]()->V{'+args.map(a=>'V '+a.name+'='+a.code+';').join('')+'return '+target+'(self,env'+args.map(a=>','+a.name).join('')+');}())';
+    }
+   }
+   if(p.expression.kind===ts.SyntaxKind.ThisKeyword&&this.methodDecls.get(method)?.asteriskToken){
+    const plan=this.generators.get(n.getStart(this.sf));
+    if(plan?.consume!=='array_from')this.loc(n,'unverified generator call');
+    const ps=this.methodDecls.get(method).parameters,t='axs_iter_'+this.tmp++;
+    if(n.arguments.length<minArity(ps)||n.arguments.length>ps.length)this.loc(n,'generator arity');
+    const args=Array.from({length:ps.length},(_,i)=>({name:t+'_'+i,code:n.arguments[i]?this.expr(n.arguments[i],env):'V{}'}));
+    return '([&]()->V{'+args.map(a=>'V '+a.name+'='+a.code+';').join('')+'V '+t+'=self->current->arr();iter_'+sanitize(method)+'(self,env,[&](V x){as_arr('+t+')->a.push_back(x);return true;}'+args.map(a=>','+a.name).join('')+');return '+t+';}())';
+   }
    if(p.expression.kind===ts.SyntaxKind.ThisKeyword&&this.methodDecls.has(method)){
     const ps=this.methodDecls.get(method).parameters;
     if(n.arguments.length<minArity(ps)||n.arguments.length>ps.length)this.loc(n,'method arity');
@@ -861,6 +933,18 @@ class Generator{
    let recv;
    if(ts.isPropertyAccessChain(p)){recv=chainValue(p.expression);if(p.questionDotToken)guard(recv);}else recv=this.expr(p.expression,env);
    const finish=x=>chain.length?'([&]()->V{'+chain.join('')+'return '+x+';}())':x;
+   if(method==='sort'){
+    const plan=this.sorts.get(n.getStart(this.sf));if(!plan)this.loc(n,'missing sort proof');
+    let key=plan.projection[0]==='param'?'x':null;
+    for(const step of plan.projection.slice(1)){
+     if(step.startsWith('field:'))key=key===null?'axs_field(self,'+q(step.slice(6))+')':'axs_prop('+key+','+q(step.slice(6))+')';
+     else if(step==='index:param'&&key!==null)key='axs_index('+key+',x)';
+     else this.loc(n,'invalid key projection');
+    }
+    if(key===null)this.loc(n,'invalid sort key');
+    const validate=plan.fields.map(f=>'{V v=axs_prop(k,'+q(f.field)+');if(v.k!=K::'+(f.kind==='number'?'Num||!isfinite(v.n)':'Str')+')throw std::runtime_error("sort key type");}').join('');
+    return finish('axs_order_sort('+recv+',[&](V x){V k='+key+';'+validate+'return k;},[&](V a,V b){return axs_unit_'+plan.unit+'::m_'+sanitize(plan.name)+'(self,env,'+(plan.reverse?'b,a':'a,b')+');})');
+   }
    if(method==='reduce'){
     if(n.arguments.length!==2||!ts.isArrowFunction(n.arguments[0])||n.arguments[0].parameters.length!==2)this.loc(n,'reduce callback shape');
     const t='axs_reduce_recv_'+this.tmp++;
@@ -906,6 +990,7 @@ class Generator{
   }
   if(ts.isExpressionStatement(n)){
    const e=n.expression;
+   if(ts.isYieldExpression(e)){if(!this.yieldVisitor||e.asteriskToken||!e.expression)this.loc(e,'unverified yield');return [indent+'if(!'+this.yieldVisitor+'('+this.expr(e.expression,env)+'))return V{};'];}
    if(ts.isBinaryExpression(e)&&e.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&e.operatorToken.kind<=ts.SyntaxKind.LastAssignment)return [indent+this.assignExpr(e,env)+';'];
    if((ts.isPostfixUnaryExpression(e)||ts.isPrefixUnaryExpression(e))&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(e.operator))return [indent+'(void)'+this.updateExpr(e,env,ts.isPrefixUnaryExpression(e))+';'];
    return [indent+'(void)'+this.expr(e,env)+';'];
@@ -929,6 +1014,15 @@ class Generator{
    if(ts.isCallExpression(recv)&&ts.isPropertyAccessExpression(recv.expression)&&['keys','values'].includes(recv.expression.name.text)&&recv.arguments.length===0){mode=recv.expression.name.text==='keys'?1:2;recv=recv.expression.expression;}
    const proof=this.loops.get(n.getStart(this.sf));
    if(!proof||proof.receiver!==recv.getStart(this.sf)||proof.mode!==['direct','keys','values'][mode])this.loc(n,'missing independently verified collection cursor');
+   if(proof.kind==='generator'){
+    const plan=this.generators.get(recv.getStart(this.sf)),m=this.methodDecls.get(plan?.generator);
+    if(!m?.asteriskToken||plan.consume!=='for_of_visitor'||!ts.isCallExpression(recv))this.loc(n,'missing generator visitor proof');
+    const ps=m.parameters,t='axs_gen_'+this.tmp++,item=t+'_item';
+    if(recv.arguments.length<minArity(ps)||recv.arguments.length>ps.length)this.loc(n,'generator arity');
+    const args=Array.from({length:ps.length},(_,i)=>({name:t+'_'+i,code:recv.arguments[i]?this.expr(recv.arguments[i],env):'V{}'}));
+    const out=[indent+'{',...args.map(a=>indent+'V '+a.name+'='+a.code+';'),indent+'iter_'+sanitize(plan.generator)+'(self,env,[&](V '+item+'){',...bind(item).map(x=>indent+'  '+x)];
+    out.push(...this.stmtAsBody(n.statement,e,indent+'  '));out.push(indent+'return true;}'+args.map(a=>','+a.name).join('')+');}');return out;
+   }
    if(proof.kind==='graph'){
     const use=this.childUses.get(recv.getStart(this.sf)),child=this.children.get(use?.field);
     if(!child?.graph||use.consume!=='for_of'||proof.cursor!=='stable_child')this.loc(n,'missing graph cursor proof');
@@ -957,23 +1051,24 @@ class Generator{
  stmtAsBody(n,env,indent){if(ts.isBlock(n)){const out=[];for(const s of n.statements)out.push(...this.stmt(s,env,indent));return out;}return this.stmt(n,env,indent);}
  functionCode(prefix,name,node,isMethod){
   const params=node.parameters.map(p=>{if(!ts.isIdentifier(p.name))this.loc(p,'parameter');return p.name.text;});
-  const env=new Set(params);
-  const sig='static V '+prefix+sanitize(name)+'(Owned*self,napi_env env'+params.map(x=>',V '+sanitize(x)).join('')+')';
+  const env=new Set(params),generator=isMethod&&!!node.asteriskToken,prior=this.yieldVisitor;
+  this.yieldVisitor=generator?'axs_yield':null;
+  const sig=(generator?'template<class F> static V iter_':'static V '+prefix)+sanitize(name)+'(Owned*self,napi_env env'+(generator?',F axs_yield':'')+params.map(x=>',V '+sanitize(x)).join('')+')';
   const out=[sig+'{'];
   for(const p of node.parameters){
    if(p.dotDotDotToken)this.loc(p,'rest parameter unsupported in owned class');
    if(p.initializer){
-    const x=p.initializer;if(!ts.isNumericLiteral(x)&&!ts.isStringLiteral(x)&&![ts.SyntaxKind.TrueKeyword,ts.SyntaxKind.FalseKeyword,ts.SyntaxKind.NullKeyword].includes(x.kind)&&!(ts.isPropertyAccessExpression(x)&&x.expression.kind===ts.SyntaxKind.ThisKeyword))this.loc(p,'default parameter must be scalar literal or receiver field');
+    const x=p.initializer,empty=this.builtins.get(x.getStart(this.sf))?.kind;if(!['emptySet','emptyMap'].includes(empty)&&!ts.isNumericLiteral(x)&&!ts.isStringLiteral(x)&&![ts.SyntaxKind.TrueKeyword,ts.SyntaxKind.FalseKeyword,ts.SyntaxKind.NullKeyword].includes(x.kind)&&!(ts.isPropertyAccessExpression(x)&&x.expression.kind===ts.SyntaxKind.ThisKeyword))this.loc(p,'default parameter must be scalar literal or receiver field');
     const id=this.name(p.name);out.push('  if('+id+'.k==K::Undef)'+id+'='+this.expr(x,env)+';');
    }
   }
-  for(const s of node.body.statements)out.push(...this.stmt(s,env,'  '));out.push('  return V{};','}');return out.join('\n');
+  for(const s of node.body.statements)out.push(...this.stmt(s,env,'  '));out.push('  return V{};','}');this.yieldVisitor=prior;return out.join('\n');
  }
  generate(includeRuntime=true){
   this.collect();
   const helperDefs=[],helperDecls=[],methodDefs=[],methodDecls=[];
   for(const [name,a] of this.helpers){const ps=a.parameters.map(p=>{if(!ts.isIdentifier(p.name))this.loc(p,'helper parameter');return p.name.text;});helperDecls.push('static V h_'+sanitize(name)+'(Owned*,napi_env'+ps.map(()=>',V').join('')+');');const fake={parameters:a.parameters,body:ts.isBlock(a.body)?a.body:ts.factory.createBlock([ts.factory.createReturnStatement(a.body)],true)};methodDefs.push(this.functionCode('h_',name,fake,false));}
-  for(const [name,m] of this.methodDecls){const ps=m.parameters.map(p=>{if(!ts.isIdentifier(p.name))this.loc(p,'method parameter');return p.name.text;});methodDecls.push('static V m_'+sanitize(name)+'(Owned*,napi_env'+ps.map(()=>',V').join('')+');');methodDefs.push(this.functionCode('m_',name,m,true));}
+  for(const [name,m] of this.methodDecls){const ps=m.parameters.map(p=>{if(!ts.isIdentifier(p.name))this.loc(p,'method parameter');return p.name.text;});methodDecls.push((m.asteriskToken?'template<class F> static V iter_':'static V m_')+sanitize(name)+'(Owned*,napi_env'+(m.asteriskToken?',F':'')+ps.map(()=>',V').join('')+');');methodDefs.push(this.functionCode('m_',name,m,true));}
   const ctorParams=this.ctor?.parameters.map(p=>p.name.text)??[],ctorEnv=new Set(ctorParams);
   const init=['static void axs_init(Owned*self,napi_env env'+ctorParams.map(x=>',V '+sanitize(x)).join('')+'){self->current=&self->persistent;'];
   for(const p of this.ctor?.parameters??[]){
@@ -981,6 +1076,12 @@ class Generator{
    const kind=kinds.get(p.type?.kind);if(!kind)this.loc(p,'unsupported constructor parameter type');
    const id=this.name(p.name);
    init.push('  if('+id+'.k!=K::'+kind+(p.questionToken?'&&'+id+'.k!=K::Undef':'')+')throw std::runtime_error("constructor parameter type");');
+  }
+  if(this.hierarchy?.role==='derived'){
+   const h=this.hierarchy,call=this.ctor?.body?.statements[0]?.expression;
+   if(!call||!ts.isCallExpression(call)||call.expression.kind!==ts.SyntaxKind.SuperKeyword)this.loc(this.ctor,'missing verified super constructor');
+   const args=h.plan.superArgs.map(a=>a.kind==='literal'?this.expr(call.arguments[a.slot],ctorEnv):'V{}');
+   init.push('  axs_unit_'+h.baseId+'::axs_init(self,env'+args.map(x=>','+x).join('')+');self->current=&self->persistent;');
   }
   for(const f of this.fields){
    const child=this.children.get(f.name.text);
@@ -993,7 +1094,8 @@ class Generator{
    else init.push('  axs_set_field(self,'+q(f.name.text)+',V{});');
   }
   if(this.ctor)for(const st of this.ctor.body?.statements??[]){
-   const e=ts.isExpressionStatement(st)?st.expression:null,param=e&&ts.isBinaryExpression(e)&&ts.isIdentifier(e.right)?this.ctor.parameters.find(p=>ts.isIdentifier(p.name)&&p.name.text===e.right.text):null;
+   const e=ts.isExpressionStatement(st)?st.expression:null;if(this.hierarchy?.role==='derived'&&e&&ts.isCallExpression(e)&&e.expression.kind===ts.SyntaxKind.SuperKeyword)continue;
+   const param=e&&ts.isBinaryExpression(e)&&ts.isIdentifier(e.right)?this.ctor.parameters.find(p=>ts.isIdentifier(p.name)&&p.name.text===e.right.text):null;
    if(param&&ts.isFunctionTypeNode(param.type))continue;
    init.push(...this.stmt(st,ctorEnv,'  '));
   }
@@ -1034,17 +1136,43 @@ function facade(className,methods,binary,ctor=null){
 }
 
 function generateOwnedGraph(file,className,methods){
- const graph=lowerOwnedModuleGraph(file,{className,methods});const fragments=[runtime()],cUnits=[];let gen;
+ const graph=lowerOwnedModuleGraph(file,{className,methods});const fragments=[runtime()],cUnits=[];let gen,baseGen;const h=graph.hierarchy;
+ if(h&&h.virtual.some(m=>graph.base.lowered.hir.generators.some(g=>g.generator===m.name)))throw Error('AXS virtual generator override unsupported');
+ if(h)for(const m of h.virtual)fragments.push('static V axs_virtual_'+sanitize(m.name)+'(Owned*,napi_env'+Array.from({length:m.arity},()=>',V').join('')+');');
  for(const unit of graph.units){
   if(unit.graph){const part=emitGraphChild(unit);cUnits.push(part.c);fragments.push(part.cpp);continue;}
   if(unit.callGraph){const part=emitOwnedCallChild(unit);cUnits.push(part.c);fragments.push(part.cpp);continue;}
   const {lowered,proof}=unit;
-  const g=new Generator(lowered.sf,lowered.hir.className,lowered.hir.publicMethods,proof.persistentSites,proof.loops,proof.children,proof.childUses,proof.callChildren,proof.callUses,new Map(lowered.hir.fields.filter(f=>f.hostBoundary).map(f=>[f.site,f.hostBoundary])),proof.spreads);
+  const g=new Generator(lowered.sf,lowered.hir.className,lowered.hir.publicMethods,proof.persistentSites,proof.loops,proof.children,proof.childUses,proof.callChildren,proof.callUses,new Map(lowered.hir.fields.filter(f=>f.hostBoundary).map(f=>[f.site,f.hostBoundary])),proof.spreads,h&&(unit===graph.root||unit===graph.base)?{role:unit===graph.root?'derived':'base',plan:h,baseId:graph.base.id}:null,proof);
   const part=g.generate(false);
-  if(unit===graph.root){gen=part;fragments.push(part.cpp);}
+  if(unit===graph.base)baseGen={part,g};
+  if(unit===graph.root){gen={...part,g};fragments.push(part.cpp);}
   else fragments.push('namespace axs_unit_'+unit.id+' {\n'+part.cpp+'\n}');
  }
- return {lowered:graph.root.lowered,proof:graph.root.proof,gen:{...gen,cpp:fragments.join('\n')},cUnits,units:graph.units.map(u=>u.graph?{id:u.id,source:u.source,sourceSha256:u.sourceSha256,hirDigest:createHash('sha256').update(JSON.stringify(u.result.hir)).digest('hex'),className:u.className,backend:'graph-c'}:u.callGraph?{id:u.id,source:u.source,sourceSha256:u.sourceSha256,hirDigest:u.hirDigest,exports:u.exports,backend:'owned-call-region-c'}:({id:u.id,source:u.lowered.hir.source,sourceSha256:u.lowered.hir.sourceSha256,hirDigest:u.proof.digest,className:u.lowered.hir.className}))};
+ let proof=graph.root.proof;
+ if(h){
+  for(const m of h.virtual){
+   const params=Array.from({length:m.arity},(_,i)=>'V a'+i),args=Array.from({length:m.arity},(_,i)=>',a'+i).join('');
+   fragments.push('static V axs_virtual_'+sanitize(m.name)+'(Owned*self,napi_env env'+params.map(p=>','+p).join('')+'){return m_'+sanitize(m.name)+'(self,env'+args+');}');
+  }
+  const exposed=[];
+  for(const name of h.publicMethods){
+   const own=gen.g.methodDecls.get(name);
+   if(own){exposed.push(own);continue;}
+   const m=h.baseCalls.find(x=>x.name===name),decl=baseGen?.g.methodDecls.get(name);
+   if(!m||!decl)throw Error('AXS hierarchy missing inherited method');
+   const params=Array.from({length:m.arity},(_,i)=>'V a'+i),args=Array.from({length:m.arity},(_,i)=>',a'+i).join('');
+   fragments.push('static V m_'+sanitize(name)+'(Owned*self,napi_env env'+params.map(p=>','+p).join('')+'){return axs_unit_'+graph.base.id+'::m_'+sanitize(name)+'(self,env'+args+');}');
+   exposed.push(decl);
+  }
+  gen.methods=exposed;
+  // Both the base's aggregate-clear proof and the hierarchy's independently
+  // checked scalar/virtual-effect proof are required for reclamation.
+  proof={...proof,resetMethods:new Set([...graph.base.proof.resetMethods].filter(n=>h.barriers.includes(n)))};
+ }
+ if(gen.methods.some(m=>m.asteriskToken))throw Error('AXS generator cannot be exported');
+ const hasHostEpoch=graph.units.some(u=>!u.graph&&!u.callGraph&&u.lowered.hir.fields.some(f=>f.hostBoundary));
+ return {lowered:graph.root.lowered,proof,hasHostEpoch,gen:{...gen,cpp:fragments.join('\n')},cUnits,units:graph.units.map(u=>u.graph?{id:u.id,source:u.source,sourceSha256:u.sourceSha256,hirDigest:createHash('sha256').update(JSON.stringify(u.result.hir)).digest('hex'),className:u.className,backend:'graph-c'}:u.callGraph?{id:u.id,source:u.source,sourceSha256:u.sourceSha256,hirDigest:u.hirDigest,exports:u.exports,backend:'owned-call-region-c'}:({id:u.id,source:u.lowered.hir.source,sourceSha256:u.lowered.hir.sourceSha256,hirDigest:u.proof.digest,className:u.lowered.hir.className}))};
 }
 function compileChildObjects(cUnits,out,opt,flags=[]){
  const clang=process.env.CLANG??(process.env.CXX?.includes('clang++-')?process.env.CXX.replace('clang++-','clang-'):'clang');
@@ -1053,7 +1181,7 @@ function compileChildObjects(cUnits,out,opt,flags=[]){
 export function compileOwnedClass(file,{className,methods,out,opt='2',sanitize=false}={}){
  if(!ident(className)||!Array.isArray(methods)||!methods.length||new Set(methods).size!==methods.length||methods.some(x=>!ident(x)))throw Error('invalid owned class selection');
  if(!/^[0-3]$/.test(String(opt))||![false,true,'address,undefined'].includes(sanitize))throw Error('invalid opt');
- const {lowered,proof,gen,units,cUnits}=generateOwnedGraph(file,className,methods);
+ const {lowered,proof,gen,units,cUnits,hasHostEpoch}=generateOwnedGraph(file,className,methods);
  out=path.resolve(out);if(!out.endsWith('.node'))throw Error('owned output must be .node');fs.mkdirSync(path.dirname(out),{recursive:true});
  const cpp=out+'.cpp';fs.writeFileSync(cpp,gen.cpp+'\n'+wrapper(className,gen.methods,proof.resetMethods,out+proof.digest,gen.ctor));
  const include=[process.env.AXS_NODE_INCLUDE,path.resolve(path.dirname(process.execPath),'../include/node'),'/usr/include/node','/usr/local/include/node'].filter(Boolean).find(x=>fs.existsSync(path.join(x,'node_api.h')));if(!include)throw Error('Node-API headers missing');const args=['-std=c++20','-O'+opt,'-fno-fast-math','-ffp-contract=off','-shared','-fPIC','-DNAPI_VERSION=8','-I',include];if(sanitize)args.push('-fsanitize=address,undefined','-fno-sanitize=vptr','-fno-omit-frame-pointer');args.push(cpp,...compileChildObjects(cUnits,out,opt,['-fPIC',...(sanitize?['-fsanitize=address,undefined']:[])]),'-o',out);
@@ -1134,7 +1262,7 @@ class Writer{
  b(x){if(this.p>=this.e)throw new RangeError("AXS WASM ABI overflow");this.u[this.p++]=x;}
  u32(x){if(this.p+4>this.e)throw new RangeError("AXS WASM ABI overflow");new DataView(this.u.buffer).setUint32(this.p,x,true);this.p+=4;}
  f64(x){if(this.p+8>this.e)throw new RangeError("AXS WASM ABI overflow");new DataView(this.u.buffer).setFloat64(this.p,x,true);this.p+=8;}
- value(v,d=0){if(d>12)throw new RangeError("AXS WASM ABI depth");if(v===undefined){this.b(0);return;}if(v===null){this.b(7);return;}if(typeof v==="number"){this.b(1);this.f64(v);return;}if(typeof v==="boolean"){this.b(2);this.b(v?1:0);return;}if(typeof v==="string"){this.b(3);this.u32(v.length);for(let i=0;i<v.length;i++){const c=v.charCodeAt(i);this.b(c);this.b(c>>>8);}return;}if(typeof v==="function"){this.b(6);this.u32(this.callbacks.push(v)-1);return;}if(Array.isArray(v)){this.b(4);this.u32(v.length);for(const x of v)this.value(x,d+1);return;}if(typeof v==="object"){const keys=Object.keys(v);this.b(5);this.u32(keys.length);for(const k of keys){const kb=te.encode(k);this.u32(kb.length);if(this.p+kb.length>this.e)throw new RangeError("AXS WASM ABI overflow");this.u.set(kb,this.p);this.p+=kb.length;this.value(v[k],d+1);}return;}throw new TypeError("AXS WASM ABI input");}
+ value(v,d=0){if(d>12)throw new RangeError("AXS WASM ABI depth");if(v===undefined){this.b(0);return;}if(v===null){this.b(7);return;}if(typeof v==="number"){this.b(1);this.f64(v);return;}if(typeof v==="boolean"){this.b(2);this.b(v?1:0);return;}if(typeof v==="string"){this.b(3);this.u32(v.length);for(let i=0;i<v.length;i++){const c=v.charCodeAt(i);this.b(c);this.b(c>>>8);}return;}if(typeof v==="function"){this.b(6);this.u32(this.callbacks.push(v)-1);return;}if(Array.isArray(v)){this.b(4);this.u32(v.length);for(const x of v)this.value(x,d+1);return;}if(v instanceof Set){if(Object.getPrototypeOf(v)!==Set.prototype||Reflect.ownKeys(v).length||v.size>1000000)throw new TypeError("AXS ordinary Set input");this.b(8);this.u32(v.size);for(const x of Set.prototype.values.call(v)){if(typeof x!=="string"&&typeof x!=="number")throw new TypeError("AXS Set primitive key");this.value(x,d+1);}return;}if(typeof v==="object"){const keys=Object.keys(v);this.b(5);this.u32(keys.length);for(const k of keys){const kb=te.encode(k);this.u32(kb.length);if(this.p+kb.length>this.e)throw new RangeError("AXS WASM ABI overflow");this.u.set(kb,this.p);this.p+=kb.length;this.value(v[k],d+1);}return;}throw new TypeError("AXS WASM ABI input");}
 }
 class Reader{
  constructor(view,start,len){this.u=view;this.p=start;this.e=start+len;}
@@ -1163,14 +1291,14 @@ export class ${className}{
 export function compileOwnedClassWasm(file,{className,methods,out,opt='2',sysroot=process.env.AXS_WASI_SYSROOT}={}){
  if(!ident(className)||!Array.isArray(methods)||!methods.length||new Set(methods).size!==methods.length||methods.some(x=>!ident(x)))throw Error('invalid owned class selection');
  if(!/^[0-3]$/.test(String(opt)))throw Error('invalid opt');
- const {lowered,proof,gen,units,cUnits}=generateOwnedGraph(file,className,methods);
+ const {lowered,proof,gen,units,cUnits,hasHostEpoch}=generateOwnedGraph(file,className,methods);
  out=path.resolve(out);if(!out.endsWith('.wasm'))throw Error('owned WASM output must be .wasm');if(!sysroot)throw Error('AXS WASI sysroot required');sysroot=path.resolve(sysroot);
  const cpp=out+'.cpp',entryAsm=out+'.entry.s';fs.mkdirSync(path.dirname(out),{recursive:true});fs.writeFileSync(entryAsm,wasmTrapEntries(gen.methods));let wasmCore=gen.cpp.replace(/throw std::runtime_error\([^;]*\);/g,'axs_fail();');fs.writeFileSync(cpp,wasmCore+'\n'+wasmWrapper(gen.methods,proof.resetMethods,gen.ctor));
  const cxxInclude=path.join(sysroot,'lib/llvm-18/include/wasm32-wasi/c++/v1'),libCxx=path.join(sysroot,'lib/llvm-18/lib/wasm32-wasi'),libC=path.join(sysroot,'lib/wasm32-wasi');
  const childObjects=compileChildObjects(cUnits,out,opt,['--target=wasm32-wasi','--sysroot='+sysroot,'-isystem',path.join(sysroot,'include/wasm32-wasi')]);
  const args=['--target=wasm32-wasi','--sysroot='+sysroot,'-std=c++20','-stdlib=libc++','-DAXS_WASM','-O'+opt,'-fno-fast-math','-ffp-contract=off','-fwasm-exceptions','-fexceptions','-D_LIBCPP_HAS_NO_EXCEPTIONS','-nostdinc','-isystem',cxxInclude,'-isystem','/usr/lib/llvm-18/lib/clang/18/include','-isystem',path.join(sysroot,'include/wasm32-wasi'),cpp,entryAsm,...childObjects,'-nostdlib','-Wl,--no-entry','-Wl,--export-memory','-Wl,--export=__wasm_call_ctors','-Wl,--allow-undefined-file='+out+'.allowed','-L',libCxx,'-L',libC,'-lc++','-lc++abi','-lc','-lm',path.join(sysroot,'lib/llvm-18/lib/clang/18/lib/wasi/libclang_rt.builtins-wasm32.a'),'-o',out];
- fs.writeFileSync(out+'.allowed','axs_callback\n'+(lowered.hir.fields.some(f=>f.hostBoundary)?'axs_host_epoch\n':''));const r=spawnSync(process.env.CXX||'clang++',args,{encoding:'utf8',timeout:120000});if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'owned wasm clang failed');
- const mod=new WebAssembly.Module(fs.readFileSync(out)),imports=WebAssembly.Module.imports(mod),exports=new Set(WebAssembly.Module.exports(mod).map(x=>x.name));if(imports.some(x=>x.module!=='env'||!(x.name==='axs_callback'||x.name==='axs_host_epoch'&&lowered.hir.fields.some(f=>f.hostBoundary))||x.kind!=='function'))throw Error('owned WASM unexpected import '+JSON.stringify(imports));
+ fs.writeFileSync(out+'.allowed','axs_callback\n'+(hasHostEpoch?'axs_host_epoch\n':''));const r=spawnSync(process.env.CXX||'clang++',args,{encoding:'utf8',timeout:120000});if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'owned wasm clang failed');
+ const mod=new WebAssembly.Module(fs.readFileSync(out)),imports=WebAssembly.Module.imports(mod),exports=new Set(WebAssembly.Module.exports(mod).map(x=>x.name));if(imports.some(x=>x.module!=='env'||!(x.name==='axs_callback'||x.name==='axs_host_epoch'&&hasHostEpoch)||x.kind!=='function'))throw Error('owned WASM unexpected import '+JSON.stringify(imports));
  for(const name of ['memory','__axs_owned_create','__axs_owned_dispose','__axs_owned_status','__axs_owned_busy','__axs_owned_input','__axs_owned_output',...methods.map(x=>'__axs_owned_call_'+x)])if(!exports.has(name))throw Error('owned WASM missing export '+name);
  fs.writeFileSync(out+'.mjs',wasmFacade(className,gen.methods,out,gen.ctor));
  fs.writeFileSync(out+'.owned.json',JSON.stringify({className,methods,source:path.resolve(file),sourceSha256:lowered.hir.sourceSha256,hirDigest:proof.digest,units,backend:'aot-wasm-owned-arena',gc:false,rc:false,resetMethods:[...proof.resetMethods],imports},null,2)+'\n');

@@ -375,3 +375,29 @@ export function verifyReadOnlyHIR(hir){
  for(const n of defs.keys())visit(n);
  return {functions:hir.functions.length,nodes,ownership:owned?(inout?'one bounded call region; explicit borrowed-record shadow/writeback plus owned local mutation; result materialization':'one bounded call region; mutation only of direct local collections or runtime-checked owned records; result materialization'):'one immutable call region; no heap writes or reference escapes'};
 }
+
+// Derive a total-preorder comparator certificate from independently checked IR,
+// not a function name. Numeric fields are validated finite at the call site.
+export function lexicographicComparator(hir,name){
+ const f=hir.functions.find(f=>f.name===name);
+ if(!f||f.ret!=='num'||f.params.length!==2||f.defaults?.some(d=>d!==null))return null;
+ const [l,r]=f.params,fields=[];
+ const varIs=(x,id)=>x?.op==='var'&&x.id===id;
+ const pair=(a,b)=>a?.op==='get'&&b?.op==='get'&&!a.optional&&!b.optional&&a.field===b.field&&varIs(a.object,l)&&varIs(b.object,r)?a.field:null;
+ const diff=x=>x?.op==='bin'&&x.operator==='-'?pair(x.left,x.right):null;
+ const ret=x=>x?.op==='return'?x.value:null;
+ for(let i=0;i<f.body.length;i++){
+  const x=f.body[i];
+  if(x.op==='if'&&x.no.length===0&&x.yes.length===1&&x.condition.op==='bin'&&x.condition.operator==='!=='){
+   const k=pair(x.condition.left,x.condition.right);
+   if(k&&diff(ret(x.yes[0]))===k){fields.push({field:k,kind:'number'});continue;}
+  }
+  if(x.op==='let'&&!x.mutable&&x.value.op==='call'&&x.value.args.length===2){
+   const k=pair(...x.value.args),g=hir.functions.find(g=>g.name===x.value.name),y=f.body[i+1],v=g?.body?.length===1&&ret(g.body[0]);
+   if(k&&g?.params.length===2&&g.ret==='num'&&!g.defaults?.some(d=>d!==null)&&v?.op==='utf8_compare'&&varIs(v.left,g.params[0])&&varIs(v.right,g.params[1])&&y?.op==='if'&&y.no.length===0&&y.yes.length===1&&y.condition.op==='bin'&&y.condition.operator==='!=='&&varIs(y.condition.left,x.id)&&y.condition.right.op==='num'&&y.condition.right.bits==='0000000000000000'&&varIs(ret(y.yes[0]),x.id)){fields.push({field:k,kind:'string'});i++;continue;}
+  }
+  if(i===f.body.length-1&&diff(ret(x))){fields.push({field:diff(ret(x)),kind:'number'});return new Set(fields.map(f=>f.field)).size===fields.length?fields:null;}
+  return null;
+ }
+ return null;
+}

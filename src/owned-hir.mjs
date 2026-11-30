@@ -3,6 +3,7 @@ import path from 'node:path';
 import ts from 'typescript';
 import {createHash} from 'node:crypto';
 import {ownedTypeProgram,equivalentConstDefault} from './project-modules.mjs';
+import {verifyClosedHierarchy} from './owned-hierarchy.mjs';
 
 const ident=s=>typeof s==='string'&&/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(s);
 const fail=m=>{throw Error('AXS-OWNED-HIR '+m);};
@@ -210,12 +211,84 @@ function collectionKind(node,checker,program){
   return classify(type);
  }
 
-const collectionModes={array:['direct'],map:['direct','keys','values'],set:['direct','keys','values'],graph:['direct']};
+// Lexically fused generator consumers never allocate a suspended iterator.
+function lexicalGeneratorPlans(cls,allFns,sf,checker,program,kindOf){
+ const generators=new Map(cls.members.filter(m=>ts.isMethodDeclaration(m)&&ts.isIdentifier(m.name)&&m.asteriskToken).map(m=>[m.name.text,m]));
+ const plans=[],builtins=[],ctors=[];
+ const builtin=(n,name)=>{const sym=ts.isIdentifier(n)&&checker.getSymbolAtLocation(n);return !!sym&&n.text===name&&sym.name===name&&!!sym.declarations?.length&&sym.declarations.every(d=>program.isSourceFileDefaultLibrary(d.getSourceFile()));};
+ const used=new Set();
+ const scan=(owner,fn)=>{
+  const walk=n=>{
+   if(ts.isYieldExpression(n)&&(!fn.asteriskToken||n.asteriskToken||!n.expression||!ts.isExpressionStatement(n.parent)))fail('unsupported generator yield');
+   if(fn.asteriskToken&&ts.isReturnStatement(n)&&n.expression)fail('generator return value unsupported');
+   if(ts.isCallExpression(n)&&ts.isIdentifier(n.expression)&&n.expression.text==='structuredClone'){
+    if(!builtin(n.expression,'structuredClone')||n.questionDotToken||n.typeArguments?.length||n.arguments.length!==1)fail('structuredClone builtin proof');
+    builtins.push({owner,site:n.getStart(sf),kind:'structuredClone'});
+   }
+   if(ts.isNewExpression(n)&&ts.isIdentifier(n.expression)&&['Set','Map'].includes(n.expression.text)&&ts.isParameter(n.parent)){
+    if(!builtin(n.expression,n.expression.text)||n.arguments?.length)fail('collection default proof');
+    builtins.push({owner,site:n.getStart(sf),kind:'empty'+n.expression.text});
+   }
+   if(ts.isNewExpression(n)&&ts.isIdentifier(n.expression)&&n.expression.text==='Set'&&n.arguments?.length===1){
+    const arg=n.arguments[0],kind=kindOf(arg);
+    if(!builtin(n.expression,'Set')||!['array','set'].includes(kind))fail('Set iterable constructor proof');
+    ctors.push({owner,site:n.getStart(sf),target:'set',source:arg.getStart(sf),sourceKind:kind});
+   }
+   if(ts.isPropertyAccessExpression(n)&&n.expression.kind===ts.SyntaxKind.ThisKeyword&&generators.has(n.name.text)){
+    const call=n.parent,p=call.parent;
+    if(!ts.isCallExpression(call)||call.expression!==n||call.questionDotToken||call.arguments.some(ts.isSpreadElement))fail('generator escape unsupported');
+    let consume;
+    if(ts.isCallExpression(p)&&p.arguments.length===1&&p.arguments[0]===call&&ts.isPropertyAccessExpression(p.expression)&&p.expression.name.text==='from'&&builtin(p.expression.expression,'Array'))consume='array_from';
+    else if(ts.isForOfStatement(p)&&p.expression===call&&!p.awaitModifier){
+     let safe=true;
+     const check=x=>{if(ts.isBreakStatement(x)||ts.isContinueStatement(x)||ts.isReturnStatement(x)||ts.isYieldExpression(x))safe=false;else if(!ts.isFunctionLike(x))ts.forEachChild(x,check);};
+     check(p.statement);if(!safe)fail('generator visitor abrupt exit unsupported');
+     consume='for_of_visitor';
+    }else if(ts.isPropertyAccessExpression(p)&&p.expression===call&&p.name.text==='next'&&!p.questionDotToken&&ts.isCallExpression(p.parent)&&p.parent.expression===p&&p.parent.arguments.length===0&&!p.parent.questionDotToken&&ts.isPropertyAccessExpression(p.parent.parent)&&p.parent.parent.expression===p.parent&&p.parent.parent.name.text==='value'&&!p.parent.parent.questionDotToken)consume='first_value';
+    else fail('generator must be consumed lexically');
+    plans.push({owner,site:call.getStart(sf),generator:n.name.text,consume});used.add(n.name.text);
+   }
+   ts.forEachChild(n,walk);
+  };for(const p of fn.parameters)if(p.initializer)walk(p.initializer);walk(fn.body);
+ };
+ for(const [name,fn] of allFns)scan(name,fn);
+ for(const [name,fn] of allFns)if(fn.asteriskToken&&!used.has(name))fail('unconsumed generator');
+ return {generators:plans,builtins,iterableCtors:ctors};
+}
+
+function sortPlansFor(allFns,sf,checker,program,callUses,callChildren){
+ const plans=[];
+ const project=(n,param)=>{
+  while(ts.isNonNullExpression(n)||ts.isParenthesizedExpression(n))n=n.expression;
+  if(ts.isIdentifier(n)&&checker.getSymbolAtLocation(n)===checker.getSymbolAtLocation(param))return ['param'];
+  if(n.kind===ts.SyntaxKind.ThisKeyword)return ['this'];
+  if(ts.isPropertyAccessExpression(n)&&!n.questionDotToken){const p=project(n.expression,param);return p&&[...p,'field:'+n.name.text];}
+  if(ts.isElementAccessExpression(n)&&!n.questionDotToken&&ts.isIdentifier(n.argumentExpression)&&checker.getSymbolAtLocation(n.argumentExpression)===checker.getSymbolAtLocation(param)){const p=project(n.expression,param);return p&&[...p,'index:param'];}
+  return null;
+ };
+ for(const [,fn] of allFns){
+  const walk=n=>{
+   if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&n.expression.name.text==='sort'){
+    const cb=n.arguments[0],sym=checker.getSymbolAtLocation(n.expression.name);
+    if(!sym?.declarations?.length||!sym.declarations.every(d=>program.isSourceFileDefaultLibrary(d.getSourceFile()))||collectionKind(n.expression.expression,checker,program)!=='array'||n.questionDotToken||n.arguments.length!==1||!ts.isArrowFunction(cb)||cb.modifiers?.length||cb.parameters.length!==2||cb.parameters.some(p=>!ts.isIdentifier(p.name)||p.initializer||p.dotDotDotToken)||!ts.isCallExpression(cb.body)||cb.body.arguments.length!==2)fail('sort requires verified comparator');
+    const u=callUses.find(u=>u.site===cb.body.getStart(sf)),e=callChildren.find(c=>c.unit===u?.unit)?.exports.find(e=>e.name===u?.name);
+    if(!e?.orderFields?.length||e.inout)fail('sort requires verified lexicographic comparator');
+    let reverse=false,a=project(cb.body.arguments[0],cb.parameters[0].name),b=project(cb.body.arguments[1],cb.parameters[1].name);
+    if(!a||!b){reverse=true;a=project(cb.body.arguments[1],cb.parameters[0].name);b=project(cb.body.arguments[0],cb.parameters[1].name);}
+    if(!a||!b||JSON.stringify(a)!==JSON.stringify(b)||!(a[0]==='param'||a.includes('index:param')))fail('sort comparator projection');
+    plans.push({site:n.getStart(sf),unit:u.unit,name:u.name,reverse,projection:a,fields:e.orderFields.map(f=>({...f}))});
+   }
+   ts.forEachChild(n,walk);
+  };walk(fn.body);
+ }
+ return plans;
+}
+const collectionModes={generator:['direct'],array:['direct'],map:['direct','keys','values'],set:['direct','keys','values'],graph:['direct']};
 function iterationReceiver(n){
  if(ts.isCallExpression(n)&&!n.questionDotToken&&!n.typeArguments?.length&&ts.isPropertyAccessExpression(n.expression)&&!n.expression.questionDotToken&&['keys','values'].includes(n.expression.name.text)&&n.arguments.length===0)return {receiver:n.expression.expression,mode:n.expression.name.text};
  return {receiver:n,mode:'direct'};
 }
-export function lowerOwnedHIR(file,{className,methods,children=[],childUses=[],callChildren=[],callUses=[]}={}){
+export function lowerOwnedHIR(file,{className,methods,children=[],childUses=[],callChildren=[],callUses=[],hierarchy=null}={}){
  if(!ident(className)||!Array.isArray(methods)||!methods.length)fail('invalid selection');
  const source=fs.readFileSync(file,'utf8');
  const absolute=fs.realpathSync(file);
@@ -239,6 +312,7 @@ export function lowerOwnedHIR(file,{className,methods,children=[],childUses=[],c
   if(ts.isClassDeclaration(st)&&st.name?.text===className)cls=st;
  }
  if(!cls)fail('class not found');
+ if(hierarchy){verifyClosedHierarchy(hierarchy);if(hierarchy.derived.file!==absolute||hierarchy.derived.className!==className||JSON.stringify(hierarchy.derived.methods)!==JSON.stringify(methods))fail('invalid derived hierarchy binding');}
  for(const m of cls.members){
   if(ts.isPropertyDeclaration(m)&&ts.isIdentifier(m.name))fieldInitializers.push([m.name.text,m.initializer??null,fieldTypeKind(m.type,m.initializer),m.getStart(sf)]);
   if(ts.isMethodDeclaration(m)&&ts.isIdentifier(m.name)&&m.body)methodMap.set(m.name.text,m);
@@ -248,7 +322,7 @@ export function lowerOwnedHIR(file,{className,methods,children=[],childUses=[],c
  if(ctor){
   const names=new Map();
   for(let i=0;i<ctor.parameters.length;i++){const p=ctor.parameters[i];if(!ts.isIdentifier(p.name)||p.dotDotDotToken||p.initializer)fail('constructor parameter shape');const type=typeNodeKind(p.type);ctorProof.params.push({name:p.name.text,type,optional:Boolean(p.questionToken)});names.set(p.name.text,i);}
-  for(const st of ctor.body?.statements??[]){const e=ts.isExpressionStatement(st)?st.expression:null;if(!e||!ts.isBinaryExpression(e)||e.operatorToken.kind!==ts.SyntaxKind.EqualsToken||!ts.isPropertyAccessExpression(e.left)||e.left.expression.kind!==ts.SyntaxKind.ThisKeyword||!ts.isIdentifier(e.right)||!names.has(e.right.text))fail('constructor assignment shape');ctorProof.assignments.push({field:e.left.name.text,param:e.right.text});}
+  for(const st of ctor.body?.statements??[]){const e=ts.isExpressionStatement(st)?st.expression:null;if(hierarchy&&ts.isCallExpression(e)&&e.expression.kind===ts.SyntaxKind.SuperKeyword)continue;if(!e||!ts.isBinaryExpression(e)||e.operatorToken.kind!==ts.SyntaxKind.EqualsToken||!ts.isPropertyAccessExpression(e.left)||e.left.expression.kind!==ts.SyntaxKind.ThisKeyword||!ts.isIdentifier(e.right)||!names.has(e.right.text))fail('constructor assignment shape');ctorProof.assignments.push({field:e.left.name.text,param:e.right.text});}
  }
  for(const name of methods)if(!methodMap.has(name))fail('missing method '+name);
 
@@ -278,6 +352,8 @@ export function lowerOwnedHIR(file,{className,methods,children=[],childUses=[],c
  }
  const childMap=new Map(children.map(c=>[c.field,c])),childUseMap=new Map(childUses.map(u=>[u.site,u]));
  const allFns=[...helpers].filter(([name])=>reachableHelpers.has(name)).concat([...methodMap].filter(([name])=>reachableMethods.has(name)));
+ const semanticPlans=lexicalGeneratorPlans(cls,allFns,sf,checker,program,kindOf);
+ const sorts=sortPlansFor(allFns,sf,checker,program,callUses,callChildren);
  for(const [name,fn] of allFns){
   params.set(name,fn.parameters.map(p=>({name:ts.isIdentifier(p.name)?p.name.text:'?',type:typeNodeKind(p.type),optional:Boolean(p.initializer||p.questionToken)})));
   const rs=[];returns.set(name,rs);
@@ -288,11 +364,11 @@ export function lowerOwnedHIR(file,{className,methods,children=[],childUses=[],c
     const {receiver,mode}=iterationReceiver(n.expression);
     const use=childUseMap.get(receiver.getStart(sf)),child=childMap.get(use?.field),method=child?.methods.find(m=>m.name===use.method);
     const graphCursor=method?.projection==='grid_iterator'&&use.consume==='for_of';
-    const kind=graphCursor?'graph':kindOf(receiver);
+    const kind=graphCursor?'graph':semanticPlans.generators.some(g=>g.site===receiver.getStart(sf)&&g.consume==='for_of_visitor')?'generator':kindOf(receiver);
     const binder=ts.isVariableDeclarationList(n.initializer)&&n.initializer.declarations.length===1?n.initializer.declarations[0].name:null;
     if(!binder||!ts.isIdentifier(binder)&&!(kind==='map'&&mode==='direct'&&ts.isArrayBindingPattern(binder)))fail('unsupported typed collection binder');
     if(n.awaitModifier||!kind||!collectionModes[kind].includes(mode))fail('unsupported typed collection iteration at '+n.getStart(sf));
-    loopPlans.push({owner:name,site:n.getStart(sf),receiver:receiver.getStart(sf),kind,receiverKind:kind,mode,scope:'lexical',cursor:graphCursor?'stable_child':'monotonic'});
+    loopPlans.push({owner:name,site:n.getStart(sf),receiver:receiver.getStart(sf),kind,receiverKind:kind,mode,scope:'lexical',cursor:graphCursor?'stable_child':kind==='generator'?'lexical_generator':'monotonic'});
    }
    if(ts.isVariableDeclaration(n)&&ts.isIdentifier(n.name)&&n.initializer)vars.set(name+':'+n.name.text,n.initializer);
    if(ts.isReturnStatement(n))rs.push(n.expression??null);
@@ -368,9 +444,9 @@ export function lowerOwnedHIR(file,{className,methods,children=[],childUses=[],c
   version:1,className,source:path.resolve(file),sourceSha256:createHash('sha256').update(source).digest('hex'),
   fields:fieldInitializers.map(([name,init,type,site])=>childMap.has(name)?{name,type:'owner:'+childMap.get(name).className,initializerKind:'child',site:init.getStart(sf),resetKind:'child_reset',scalarInit:null,hostBoundary:null}:({name,type,initializerKind:init?(allocationKind(init)??(hostIntrinsicKind(init,checker,program)?'host_intrinsic':'scalar')):'uninitialized',site:init?init.getStart(sf):site,resetKind:(init&&allocationKind(init)==='array_from'?'rows_truncate':init&&allocationKind(init)==='array'?'truncate':init&&['map','set'].includes(allocationKind(init))?'clear':init&&allocationKind(init)==='u32'?'fill_zero':'scalar_init'),scalarInit:(!init?'undefined':allocationKind(init)||hostIntrinsicKind(init,checker,program)?null:init.getText(sf)),hostBoundary:init?hostIntrinsicKind(init,checker,program):null})),
   constructor:ctorProof,
-  functions:allFns.map(([name,fn])=>({name,params:params.get(name),returnCount:(returns.get(name)??[]).length,resets:collectResetEffects(fn,sf,childMap),regionBarrier:collectRegionBarrier(fn,cls,sf,childMap,checker,program)})),
+  functions:allFns.map(([name,fn])=>({name,params:params.get(name),returnCount:(returns.get(name)??[]).length,resets:collectResetEffects(fn,sf,childMap),regionBarrier:collectResetEffects(fn,sf,childMap).length===0?collectRegionBarrier(fn,cls,sf,childMap,checker,program):null})),
   sites:sites.sort((a,b)=>a.id-b.id),callbacks:callbackCalls,callbackEscapes,
-  children,childUses,callChildren,callUses,loops:loopPlans,spreads:spreadPlans,publicMethods:[...methods]
+  children,childUses,callChildren,callUses,loops:loopPlans,spreads:spreadPlans,...semanticPlans,sorts,publicMethods:[...methods],...(hierarchy?{hierarchy}:{})
  };
  return {hir,sf,source,persistentSites:new Set(hir.sites.filter(s=>s.region==='persistent').map(s=>s.id))};
 }
@@ -379,6 +455,7 @@ export function verifyOwnedHIR(hir){
  if(!hir||hir.version!==1||!ident(hir.className)||!Array.isArray(hir.fields)||!Array.isArray(hir.functions)||!Array.isArray(hir.sites)||!Array.isArray(hir.callbacks)||!Array.isArray(hir.callbackEscapes))fail('malformed HIR');
  if(!Array.isArray(hir.children)||!Array.isArray(hir.childUses)||!Array.isArray(hir.callChildren)||!Array.isArray(hir.callUses))fail('missing child owner graph');
  if(!hir.constructor||!Array.isArray(hir.constructor.params)||!Array.isArray(hir.constructor.assignments))fail('missing constructor proof');
+ if(hir.hierarchy){const h=verifyClosedHierarchy(hir.hierarchy);if(h.derived.file!==fs.realpathSync(hir.source)||h.derived.className!==hir.className||h.derived.sourceSha256!==hir.sourceSha256||JSON.stringify(h.derived.methods)!==JSON.stringify(hir.publicMethods)||hir.constructor.params.length||hir.constructor.assignments.length)fail('invalid derived hierarchy HIR');}
  const ctorParams=new Map();for(const p of hir.constructor.params){if(!ident(p.name)||ctorParams.has(p.name)||!['number','boolean','string','callback'].includes(p.type)||typeof p.optional!=='boolean')fail('invalid constructor parameter');ctorParams.set(p.name,p);}
  const assigned=new Set();for(const a of hir.constructor.assignments){const f=hir.fields.find(f=>f.name===a.field),param=ctorParams.get(a.param);if(!ident(a.field)||!param||!f||assigned.has(a.field)||f.initializerKind!=='uninitialized'||f.type!==param.type)fail('invalid constructor assignment');assigned.add(a.field);}
  const childMap=new Map(),childUnits=new Set();
@@ -421,8 +498,8 @@ export function verifyOwnedHIR(hir){
  for(const c of hir.callChildren)if(!hir.callUses.some(u=>u.unit===c.unit))fail('unused call child');
  // Host capabilities are checked independently against the pinned source and
  // the exact initializer AST, not merely a forgeable capability label.
- if(!Array.isArray(hir.loops)||!Array.isArray(hir.spreads))fail('missing typed collection proof');
- if(hir.fields.some(f=>f.hostBoundary!==null)||hir.loops.some(l=>l.kind!=='graph')||hir.spreads.length||hir.callUses.some(u=>u.implicitDefaults?.length)||hir.functions.some(f=>f.regionBarrier!==undefined&&f.regionBarrier!==null)){
+ if(!Array.isArray(hir.loops)||!Array.isArray(hir.spreads)||!Array.isArray(hir.generators)||!Array.isArray(hir.builtins)||!Array.isArray(hir.iterableCtors)||!Array.isArray(hir.sorts))fail('missing typed collection proof');
+ if(hir.fields.some(f=>f.hostBoundary!==null)||hir.loops.some(l=>l.kind!=='graph')||hir.spreads.length||hir.generators.length||hir.builtins.length||hir.iterableCtors.length||hir.sorts.length||hir.callUses.some(u=>u.implicitDefaults?.length)||hir.functions.some(f=>f.regionBarrier!==undefined&&f.regionBarrier!==null)){
   const absolute=fs.realpathSync(hir.source),source=fs.readFileSync(absolute,'utf8');
   if(createHash('sha256').update(source).digest('hex')!==hir.sourceSha256)fail('host capability source identity');
   const program=ownedTypeProgram(ts,absolute);
@@ -432,6 +509,13 @@ export function verifyOwnedHIR(hir){
   const nodes=new Map(),calls=new Map();
   function scan(n){if(ts.isForOfStatement(n)||ts.isSpreadElement(n)&&(ts.isArrayLiteralExpression(n.parent)||ts.isCallExpression(n.parent)&&n.parent.arguments.includes(n)))nodes.set(n.getStart(sf),n);if(ts.isCallExpression(n))calls.set(n.getStart(sf),n);ts.forEachChild(n,scan);}
   scan(sf);
+  const selected=new Set(hir.functions.map(f=>f.name));
+  const fns=[];
+  for(const st of sf.statements)if(ts.isVariableStatement(st))for(const d of st.declarationList.declarations)if(ts.isIdentifier(d.name)&&selected.has(d.name.text)&&d.initializer&&ts.isArrowFunction(d.initializer))fns.push([d.name.text,d.initializer]);
+  for(const m of cls.members)if(ts.isMethodDeclaration(m)&&ts.isIdentifier(m.name)&&selected.has(m.name.text)&&m.body)fns.push([m.name.text,m]);
+  if(JSON.stringify(sortPlansFor(fns,sf,checker,program,hir.callUses,hir.callChildren))!==JSON.stringify(hir.sorts))fail('invalid sort source proof');
+  const actualPlans=lexicalGeneratorPlans(cls,fns,sf,checker,program,n=>collectionKind(n,checker,program));
+  for(const key of ['generators','builtins','iterableCtors'])if(JSON.stringify(actualPlans[key])!==JSON.stringify(hir[key]))fail('invalid lexical '+key+' proof');
   for(const u of hir.callUses.filter(x=>x.implicitDefaults?.length)){
    const call=calls.get(u.site);
    if(!call||call.arguments.length!==u.argc||u.implicitDefaults.some(p=>JSON.stringify(equivalentConstDefault(ts,checker,call,p.slot))!==JSON.stringify(p)))fail('invalid imported constant default source proof');
@@ -440,7 +524,7 @@ export function verifyOwnedHIR(hir){
    const n=nodes.get(l.site);
    if(!n||hir.loops.includes(l)!==ts.isForOfStatement(n))fail('invalid typed collection source site');
    const {receiver,mode}=iterationReceiver(n.expression);
-   if(receiver.getStart(sf)!==l.receiver||mode!==l.mode||collectionKind(receiver,checker,program)!==l.kind)fail('invalid typed collection cursor source proof');
+   if(receiver.getStart(sf)!==l.receiver||mode!==l.mode||(hir.generators.some(g=>g.site===receiver.getStart(sf)&&g.consume==='for_of_visitor')?'generator':collectionKind(receiver,checker,program))!==l.kind)fail('invalid typed collection cursor source proof');
    if(ts.isSpreadElement(n)){
     const context=ts.isArrayLiteralExpression(n.parent)?'array':ts.isCallExpression(n.parent)&&n.parent.arguments.includes(n)?'call':null;
     if(context!==l.context)fail('invalid typed spread source context');
@@ -453,7 +537,7 @@ export function verifyOwnedHIR(hir){
   for(const f of hir.functions.filter(f=>f.regionBarrier!==undefined&&f.regionBarrier!==null)){
    const member=cls.members.find(m=>ts.isMethodDeclaration(m)&&ts.isIdentifier(m.name)&&m.name.text===f.name);
    const actual=member&&collectRegionBarrier(member,cls,sf,childMap,checker,program);
-   if(!actual||JSON.stringify(actual)!==JSON.stringify(f.regionBarrier)||f.returnCount!==0||
+   if(!actual||collectResetEffects(member,sf,childMap).length!==0||f.resets.length!==0||JSON.stringify(actual)!==JSON.stringify(f.regionBarrier)||f.returnCount!==0||
       cls.members.filter(ts.isPropertyDeclaration).length!==hir.fields.length||
       cls.members.filter(ts.isPropertyDeclaration).some(m=>!ts.isIdentifier(m.name)||!hir.fields.some(h=>h.name===m.name.text)))fail('invalid region barrier proof');
   }
@@ -483,7 +567,7 @@ export function verifyOwnedHIR(hir){
  if(!Array.isArray(hir.loops))fail('missing typed collection loops');
  const loopIds=new Set(),loopModes=collectionModes;
  for(const l of hir.loops){
-  if(!fnNames.has(l.owner)||!Number.isSafeInteger(l.site)||l.site<0||loopIds.has(l.site)||!Number.isSafeInteger(l.receiver)||l.receiver<=l.site||l.receiverKind!==l.kind||!Object.hasOwn(loopModes,l.kind)||!loopModes[l.kind].includes(l.mode)||l.scope!=='lexical'||l.cursor!==(l.kind==='graph'?'stable_child':'monotonic')||l.kind==='graph'&&!hir.childUses.some(u=>u.site===l.receiver&&u.consume==='for_of'))fail('invalid typed collection cursor');
+  if(!fnNames.has(l.owner)||!Number.isSafeInteger(l.site)||l.site<0||loopIds.has(l.site)||!Number.isSafeInteger(l.receiver)||l.receiver<=l.site||l.receiverKind!==l.kind||!Object.hasOwn(loopModes,l.kind)||!loopModes[l.kind].includes(l.mode)||l.scope!=='lexical'||l.cursor!==(l.kind==='graph'?'stable_child':l.kind==='generator'?'lexical_generator':'monotonic')||l.kind==='graph'&&!hir.childUses.some(u=>u.site===l.receiver&&u.consume==='for_of'))fail('invalid typed collection cursor');
   loopIds.add(l.site);
  }
  const spreadIds=new Set();
@@ -510,5 +594,5 @@ export function verifyOwnedHIR(hir){
   if(ok||f.regionBarrier!==undefined&&f.regionBarrier!==null)resetMethods.add(f.name);
  }
  const digest=createHash('sha256').update(JSON.stringify(hir)).digest('hex');
- return {digest,persistentSites:new Set(hir.sites.filter(s=>s.region==='persistent').map(s=>s.id)),callbacks:hir.callbacks.length,resetMethods,loops:new Map(hir.loops.map(l=>[l.site,l])),spreads:new Map(hir.spreads.map(l=>[l.site,l])),children:childMap,childUses:new Map(hir.childUses.map(u=>[u.site,u])),callChildren:callChildMap,callUses:new Map(hir.callUses.map(u=>[u.site,u]))};
+ return {digest,persistentSites:new Set(hir.sites.filter(s=>s.region==='persistent').map(s=>s.id)),callbacks:hir.callbacks.length,resetMethods,loops:new Map(hir.loops.map(l=>[l.site,l])),spreads:new Map(hir.spreads.map(l=>[l.site,l])),generators:new Map(hir.generators.map(g=>[g.site,g])),builtins:new Map(hir.builtins.map(b=>[b.site,b])),iterableCtors:new Map(hir.iterableCtors.map(c=>[c.site,c])),sorts:new Map(hir.sorts.map(p=>[p.site,p])),children:childMap,childUses:new Map(hir.childUses.map(u=>[u.site,u])),callChildren:callChildMap,callUses:new Map(hir.callUses.map(u=>[u.site,u]))};
 }

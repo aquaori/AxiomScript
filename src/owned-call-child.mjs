@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {emitReadOnlyGraph} from './readonly-graph.mjs';
-import {verifyReadOnlyHIR} from './readonly-graph-hir.mjs';
+import {verifyReadOnlyHIR,lexicographicComparator} from './readonly-graph-hir.mjs';
 
 const ident=s=>typeof s==='string'&&/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(s);
 const san=s=>'v_'+String(s).replace(/[^A-Za-z0-9_]/g,'_');
@@ -12,7 +12,7 @@ export function emitOwnedCallChild(unit){
  if(digest!==unit.hirDigest)throw Error('AXS call child HIR changed');
  const emitted=emitReadOnlyGraph(unit.result.hir);
  if(emitted.hasHost)throw Error('AXS parent call child cannot import host callbacks');
- const actual=emitted.exports.map(e=>({name:e.name,arity:e.arity,min:e.minArity,inout:!!e.inout}));
+ const actual=emitted.exports.map(e=>({name:e.name,arity:e.arity,min:e.minArity,inout:!!e.inout,...(lexicographicComparator(unit.result.hir,e.name)?{orderFields:lexicographicComparator(unit.result.hir,e.name)}:{})}));
  if(JSON.stringify(actual)!==JSON.stringify(unit.exports))throw Error('AXS call child export order or signature mismatch');
  const prefix='axs_child_call_'+unit.id+'_';
  // Resident C units share the parent's WASI libc; only standalone

@@ -6,8 +6,9 @@ import {compileGraphState} from './graph-state.mjs';
 import {validateGraphState,graphResetSlots} from './graph-state-schema.mjs';
 import {createHash} from 'node:crypto';
 import {compileReadOnlyGraph} from './readonly-graph.mjs';
-import {verifyReadOnlyHIR} from './readonly-graph-hir.mjs';
+import {verifyReadOnlyHIR,lexicographicComparator} from './readonly-graph-hir.mjs';
 import {projectScope,discoverOwnedProject,ownedTypeProgram,equivalentConstDefault} from './project-modules.mjs';
+import {discoverClosedHierarchy,verifyClosedHierarchy} from './owned-hierarchy.mjs';
 
 // Closed, statically constructed child owners. Every child has exactly one
 // readonly field owner, and may only be reached through a direct method call.
@@ -54,7 +55,7 @@ function callGraphUnit(file,entries,id){
  const proof=verifyReadOnlyHIR(result.hir);
  if(result.hir.kind!=='owned-call-graph-inout')fail('imported call child must use inout owned graph');
  const source=fs.readFileSync(file,'utf8'),sourceSha256=createHash('sha256').update(source).digest('hex'),hirDigest=createHash('sha256').update(JSON.stringify(result.hir)).digest('hex');
- const exports=result.exports.filter(e=>entries.includes(e.name)).map(e=>({name:e.name,arity:e.arity,min:e.minArity,inout:!!e.inout}));
+ const exports=result.exports.filter(e=>entries.includes(e.name)).map(e=>({name:e.name,arity:e.arity,min:e.minArity,inout:!!e.inout,...(lexicographicComparator(result.hir,e.name)?{orderFields:lexicographicComparator(result.hir,e.name)}:{})}));
  if(exports.length!==entries.length||entries.some(name=>!exports.some(e=>e.name===name)))fail('imported call export mismatch');
  return {id,callGraph:true,result,proof,source:file,sourceSha256,hirDigest,exports};
 }
@@ -125,9 +126,10 @@ function graphUnit(target,methods,id,args,sf,parentClass,root){
 }
 export function lowerOwnedModuleGraph(file,{className,methods}){
  const units=[],stack=new Set(),projects=new Map(),resolutions=new Map();
+ const hierarchy=discoverClosedHierarchy(file,className,methods);
  const getProject=file=>{if(!projects.has(file))projects.set(file,projectFor(file));return projects.get(file);};
  const resolve=(sf,spec)=>{const key=sf.fileName+"\0"+spec;if(!resolutions.has(key))resolutions.set(key,resolveModule(sf,spec,getProject));return resolutions.get(key);};
- function visit(file,name,selected,imported=false,root=false){
+ function visit(file,name,selected,imported=false,root=false,derivedProof=null){
   file=fs.realpathSync(file);const key=file+'#'+name;
   if(stack.has(key))fail('recursive child ownership');
   stack.add(key);
@@ -219,12 +221,13 @@ export function lowerOwnedModuleGraph(file,{className,methods}){
    ts.forEachChild(n,verifyConsumption);
   }
   verifyConsumption(cls);
-  const lowered=lowerOwnedHIR(file,{className:name,methods:selected,children,childUses:uses,callChildren,callUses});
+  const lowered=lowerOwnedHIR(file,{className:name,methods:selected,children,childUses:uses,callChildren,callUses,hierarchy:derivedProof});
   const proof=verifyOwnedHIR(lowered.hir);
   const unit={id:units.length+1,lowered,proof,links};
   units.push(unit);stack.delete(key);return unit;
  }
- const root=visit(file,className,methods,false,true);
+ const base=hierarchy?visit(hierarchy.base.file,hierarchy.base.className,hierarchy.base.methods,false,true):null;
+ const root=hierarchy?visit(file,className,hierarchy.derived.methods,false,true,hierarchy):visit(file,className,methods,false,true);
  // Verify module binding, selected callable signature, and reset proof against
  // independently verified child HIR rather than trusting the parent's labels.
  const graph=new Map(units.map(u=>[u.id,u]));
@@ -246,5 +249,6 @@ export function lowerOwnedModuleGraph(file,{className,methods}){
    if(!f||use.implicitDefaults.some(p=>!f.defaults[p.slot]||f.defaults[p.slot].op==='default_closure'))fail('invalid linked constant default binding');
   }
  }
- return {root,units};
+ if(hierarchy){verifyClosedHierarchy(hierarchy);if(base.lowered.hir.sourceSha256!==hierarchy.base.sourceSha256||root.lowered.hir.sourceSha256!==hierarchy.derived.sourceSha256||JSON.stringify(base.lowered.hir.publicMethods)!==JSON.stringify(hierarchy.base.methods))fail('invalid hierarchy module binding');}
+ return {root,units,...(hierarchy?{hierarchy,base}:{})};
 }
