@@ -419,13 +419,14 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     // Opt into dynamic storage only when a supported dynamic method is used.
     function mark(n){if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)){
       const v=out.get(resolve(n.expression.expression));if(v&&['push','pop','reduce'].includes(n.expression.name.text))v.used=true;
-    }ts.forEachChild(n,mark);}mark(owner.body);
+    }if(ts.isForOfStatement(n)&&ts.isIdentifier(n.expression)){const v=out.get(resolve(n.expression));if(v)v.used=true;}ts.forEachChild(n,mark);}mark(owner.body);
     for(const [k,v] of out)if(!v.used)out.delete(k);
     function uses(n){
       if(ts.isIdentifier(n)&&out.has(resolve(n))){
         const a=out.get(resolve(n));if(n!==a.decl.name){
           const p=n.parent;
-          if(ts.isElementAccessExpression(p)&&p.expression===n&&!p.questionDotToken){
+          if(ts.isForOfStatement(p)&&p.expression===n&&!p.awaitModifier){/* local dense iterator */}
+          else if(ts.isElementAccessExpression(p)&&p.expression===n&&!p.questionDotToken){
             const q=p.parent;if(!ts.isBinaryExpression(q)||q.left!==p||q.operatorToken.kind!==ts.SyntaxKind.QuestionQuestionToken)fail(p,'vector indexed read needs explicit nullish fallback');
           }else if(ts.isPropertyAccessExpression(p)&&p.expression===n&&!p.questionDotToken){
             const q=p.parent,method=p.name.text;
@@ -434,8 +435,8 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
               if((ts.isPostfixUnaryExpression(q)||ts.isPrefixUnaryExpression(q))&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(q.operator))fail(p,'vector length update unsupported');
             }else{
               if(!ts.isCallExpression(q)||q.expression!==p||q.questionDotToken||q.typeArguments||q.arguments.some(ts.isSpreadElement)||!['push','pop','reduce'].includes(method))fail(p,'unsupported vector method');
-              if(method==='push'&&(q.arguments.length!==1||!ts.isExpressionStatement(q.parent)))fail(q,'vector push requires one argument and statement call');
-              if(method==='pop'&&(q.arguments.length!==0||!ts.isBinaryExpression(q.parent)||q.parent.left!==q||q.parent.operatorToken.kind!==ts.SyntaxKind.QuestionQuestionToken))fail(q,'vector pop needs explicit nullish fallback');
+              if(method==='push'&&!ts.isExpressionStatement(q.parent))fail(q,'vector push currently requires statement call');
+              if(method==='pop'&&(q.arguments.length!==0||!ts.isExpressionStatement(q.parent)&&(!ts.isBinaryExpression(q.parent)||q.parent.left!==q||q.parent.operatorToken.kind!==ts.SyntaxKind.QuestionQuestionToken)))fail(q,'vector pop needs explicit nullish fallback or discarded result');
               if(method==='reduce'&&(q.arguments.length!==2||!ts.isArrowFunction(q.arguments[0])))fail(q,'vector reduce requires scalar arrow and explicit initial value');
             }
           }else fail(n,'dynamic vector alias, escape or iteration unsupported');
@@ -592,7 +593,18 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   function effect(n){
     if(optionalRecords&&ts.isDeleteExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&!n.expression.questionDotToken&&optionalField(checker.getTypeAtLocation(n.expression.expression),n.expression.name.text))return node(n,{op:'delete_optional',object:expr(n.expression.expression),field:n.expression.name.text});
     const view=viewCall(n);if(view){if(view.write)return writeView(n,view);return node(n,{op:'eval',value:readView(view)});}
-    const vec=vectorCall(n);if(vec){if(n.expression.name.text==='push')return node(n,{op:'vec_push',id:vec.id,value:expr(n.arguments[0])});fail(n,'unsupported vector statement');}
+    const vec=vectorCall(n);if(vec){
+      if(n.expression.name.text==='push'){
+        // Evaluate all argument expressions before the first mutation,
+        // including arguments that read length or pop the same vector.
+        if(n.arguments.length===1)return node(n,{op:'vec_push',id:vec.id,value:expr(n.arguments[0])});
+        const args=n.arguments.map(a=>({id:next++,value:expr(a)}));
+        return node(n,{op:'block',body:[...args.map(a=>node(n,{op:'let',id:a.id,mutable:false,value:a.value})),...args.map(a=>node(n,{op:'vec_push',id:vec.id,value:variable(a.id)}))]});
+      }
+      if(n.expression.name.text==='pop')return node(n,{op:'eval',value:{op:'vec_pop',id:vec.id,fallback:num(0)}});
+      if(n.expression.name.text==='reduce')return node(n,{op:'eval',value:expr(n)});
+      fail(n,'unsupported vector statement');
+    }
     const m=mapCall(n);
     if(m){
       const method=n.expression.name.text;if(m.dynamic){if(method==='clear')return node(n,{op:'map_clear',id:m.head});if(method==='set'||method==='add')return node(n,{op:'map_set',id:m.head,key:mapKey(n.arguments[0],m),value:method==='set'?expr(n.arguments[1]):num(1)});if(method==='delete')return node(n,{op:'map_delete',id:m.head,key:mapKey(n.arguments[0],m)});fail(n,'unsupported collection statement');}const key=next++,val=next++;
@@ -638,7 +650,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   let early=null;
   function loopReturn(n,depth=0){
     if(ts.isReturnStatement(n))return depth>0;
-    const d=depth+(ts.isForStatement(n)||ts.isWhileStatement(n)?1:0);
+    const d=depth+(ts.isForStatement(n)||ts.isForOfStatement(n)||ts.isWhileStatement(n)?1:0);
     return !!ts.forEachChild(n,x=>loopReturn(x,d)||undefined);
   }
   function afterLoop(n,outer){
@@ -660,6 +672,16 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     }
     if(ts.isIfStatement(n))return [node(n,{op:'if',cond:expr(n.expression),yes:stmts(n.thenStatement,loop),no:n.elseStatement?stmts(n.elseStatement,loop):[]})];
     if(ts.isWhileStatement(n))return [node(n,{op:'while',cond:expr(n.expression),body:stmts(n.statement,{increment:null})}),...afterLoop(n,loop)];
+    if(ts.isForOfStatement(n)){
+      const vec=ts.isIdentifier(n.expression)?vectors.get(resolve(n.expression)):null,init=n.initializer;
+      if(!vec||n.awaitModifier||!ts.isVariableDeclarationList(init)||init.declarations.length!==1||!(init.flags&(ts.NodeFlags.Const|ts.NodeFlags.Let)))fail(n,'for-of requires local dense numeric vector and let/const binding');
+      const d=init.declarations[0];if(!ts.isIdentifier(d.name)||d.initializer)fail(n,'for-of requires scalar iterator binding');
+      const i=next++,v=id(d.name),step=node(n,{op:'assign',id:i,value:arith('+',variable(i),num(1))});
+      const iter=[node(d,{op:'let',id:v,mutable:!(init.flags&ts.NodeFlags.Const),value:{op:'vec_get',id:vec.id,index:variable(i),fallback:num(0)}}),step,...stmts(n.statement,{increment:null})];
+      // JS ArrayIterator advances its index before the body, and observes
+      // the current length on every next() call, including mutations.
+      return [node(n,{op:'block',body:[node(n,{op:'let',id:i,mutable:true,value:num(0)}),node(n,{op:'while',cond:arith('<',variable(i),{op:'vec_size',id:vec.id}),body:iter}),...afterLoop(n,loop)]})];
+    }
     if(ts.isForStatement(n)){
       const init=n.initializer?(ts.isVariableDeclarationList(n.initializer)?declarations(n.initializer):[effect(n.initializer)]):[];
       const body=stmts(n.statement,{increment:n.incrementor});
@@ -725,7 +747,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     sf=c.source;
     inline_functions.push({name:c.name+'_new',params:(c.ctor?.parameters??[]).map(p=>id(p.name)),body:[{span:span(c.ctor??c.symbol.valueDeclaration),op:'return',value:{op:'object',fields:c.fields.map(f=>({name:f.name,value:structuredClone(f.value)}))}}]});
     for(const m of c.methods){
-      thisId=m.receiver;activeClass=c;recordBindings=new Map();recordArrays=new Map();recordViews=new Map();maps=new Map();closures=new Map();narrow=new Map();vectors=new Map();
+      thisId=m.receiver;activeClass=c;recordBindings=new Map();recordArrays=new Map();recordViews=new Map();maps=new Map();closures=new Map();narrow=new Map();views=new Map();vectors=new Map();
       // No closure captures of this; no early/void returns; method calls
       // are restricted to exact receivers. A void body gets an unobservable
       // scalar result only for a statement call.

@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {spawnSync} from 'node:child_process';import {ts} from '../src/compiler.mjs';import {compileRegionGraph,linkRegionGraph} from '../src/region-graph.mjs';
+import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {spawnSync} from 'node:child_process';import {ts} from '../src/compiler.mjs';import {compileGraphHIR,compileRegionGraph,linkRegionGraph} from '../src/region-graph.mjs';
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'axs-vector-')),file=path.join(dir,'source.ts');let checks=0;
 const arg=x=>Object.is(x,-0)?'-0':String(x),decode=x=>/^[+-]?nan$/i.test(x)?NaN:/^-inf$/i.test(x)?-Infinity:/^\+?inf$/i.test(x)?Infinity:Number(x);
 function run(bin,args){const r=spawnSync(bin,args.map(arg),{encoding:'utf8',timeout:30000,env:{...process.env,ASAN_OPTIONS:'detect_leaks=1:halt_on_error=1',UBSAN_OPTIONS:'halt_on_error=1'}});assert.equal(r.status,0,r.stderr||String(r.error));return r.stdout.trim();}
@@ -8,7 +8,12 @@ try{
  'export function run(n:number):number{const a=[n,3,-2];a.push(7);return a.reduce((x,y)=>x-y*2,1);}',
  'export function run(n:number):number{const a:number[]=[];a.push(n);a.push(7);const x=a.pop()??-1;const y=a.pop()??-2;return (a.pop()??x)+y+a.length;}',
  'export function run(n:number):number{const a=[3,7,11];a.push(13);return a[n]??19;}',
- 'export function run(n:number):number{const a:number[]=[];for(let i=0;i<n;i++)a.push(i);for(let j=0;j<n-1;j++){const x=a.pop()??0;}return a.length;}'
+ 'export function run(n:number):number{const a:number[]=[];for(let i=0;i<n;i++)a.push(i);for(let j=0;j<n-1;j++){const x=a.pop()??0;}return a.length;}',
+ 'export function run(n:number):number{const a=[n,1,2];a.push(a.length,a.pop()??0,a.length);a.push();a.pop();return a.reduce((x,y)=>x+y,0);}',
+ 'export function run(n:number):number{const a=[n,1,2];let s=0;for(const x of a){if(x===1)continue;s+=x;if(x===2)break;}return s;}',
+ 'export function run(n:number):number{const a=[n,1,2];let s=0;for(let x of a){x+=2;s+=x;if(a.length===3)a.push(7);if(x===3)a.pop();}return s+a.length;}',
+ 'export function run(n:number):number{const a=[n,1,2];for(const x of a){if(x>2)return x+3;}return -1;}',
+ 'export function run(n:number):number{const a=[n,1,2];let s=0;for(const x of a){for(const y of a){if(y===1)continue;s+=x+y;}}return s;}'
  ];
  for(const [i,s] of cases.entries()){
   fs.writeFileSync(file,s);const ref=(await import('data:text/javascript;base64,'+Buffer.from(ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText).toString('base64'))).run;
@@ -18,5 +23,9 @@ try{
  for(const s of ['export function run(n:number):number{const a:number[]=[];a.push(n);const b=a;return b.length;}','export function run(n:number):number{const a:number[]=[];a.push(n);return a.reduce((x,y)=>x+y+n,0);}','export function run(n:number):number{const a:number[]=[];a.push(n);a[n]=2;return a.length;}']){
   fs.writeFileSync(file,s);assert.throws(()=>compileRegionGraph(file,{entries:['run'],nativeVectors:true}));checks++;
  }
- console.log('G20_VECTOR '+JSON.stringify({checks,negative:3,asanUbsan:true,scope:'dense nonescaping numeric vectors with pure scalar reducer and function-scope release'}));
+ // Direct forged HIR: reducer edges are real calls, including cycles.
+ const bits={op:'num',bits:'0000000000000000'};
+ const forged={version:1,functions:[{name:'f',exported:true,params:[{id:0,kind:'num'},{id:1,kind:'num'}],ret:'num',body:[{op:'vec_init',id:2,items:[bits]},{op:'return',value:{op:'vec_reduce',id:2,function:'f',initial:bits}}]}]};
+ assert.throws(()=>compileGraphHIR(forged),/recursive/);checks++;
+ console.log('G20_VECTOR '+JSON.stringify({checks,negative:4,asanUbsan:true,scope:'dense nonescaping numeric vectors with live-length iteration, ordered variadic push, pure scalar reducer and function-scope release'}));
 }finally{fs.rmSync(dir,{recursive:true,force:true});}
