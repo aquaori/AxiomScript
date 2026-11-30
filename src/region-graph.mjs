@@ -13,6 +13,7 @@ const fail=m=>{throw Error('AXS-G2: '+m)};
 const isRef=t=>typeof t==='string'&&(t==='null'||t.startsWith('r'));
 const ct=t=>t==='num'?'double':t==='bool'?'int':'size_t';
 const primitive=t=>t==='num'||t==='bool';
+const optionalPrefix='__axs_optional_';
 const bitOps={'&':'and','|':'or','^':'xor','<<':'shl','>>':'shr','>>>':'ushr'};
 // Region-preserving specialization of internal reference helpers. This is
 // bounded HIR inlining, not a reference ABI across separately compiled code.
@@ -146,6 +147,7 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks){
     case 'map_size':case 'map_get':case 'map_has':case 'map_remove':if(!env.has(e.id)||root(vars.get(e.id).t).k!=='map')fail('map not in scope');bind(t,['map_has','map_remove'].includes(e.op)?'bool':'num');if(e.op!=='map_size')bind(sub(e.key),'num');if(e.op==='map_get')bind(sub(e.fallback),'num');break;
     case 'object':{const s=shape(e.fields);bind(t,'r'+s.id);for(const fld of e.fields)unify(s.fields.get(fld.name),sub(fld.value));break;}
     case 'get':{const a=ref(sub(e.object));pending.push({a,key:e.field,t,read:true,depth});break;}
+    case 'get_optional':case 'has_optional':{const a=ref(sub(e.object)),marker=bind(tv(),'bool');pending.push({a,key:optionalPrefix+e.field,t:marker,read:true,depth});if(e.op==='get_optional'){bind(t,'num');bind(sub(e.fallback),'num');pending.push({a,key:e.field,t,read:true,depth});}else bind(t,'bool');break;}
     case 'unary':{if(!['-','!','~'].includes(e.operator))fail('unsupported unary');const a=sub(e.value);if(e.operator==='!'){bind(t,'bool');}else{bind(a,'num');bind(t,'num');}break;}
     case 'binary':{
       const a=sub(e.left),b=sub(e.right),op=e.operator;
@@ -172,6 +174,7 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks){
       case 'map_set':case 'map_delete':case 'map_clear':if(!env.has(x.id)||root(vars.get(x.id).t).k!=='map')fail('map not in scope');if(x.op!=='map_clear')bind(sub(x.key),'num');if(x.op==='map_set')bind(sub(x.value),'num');break;
       case 'declare':declare(x.id,tv(),true,env);break;
       case 'assign':if(!env.has(x.id)||!vars.get(x.id).mutable)fail('invalid assignment');unify(vars.get(x.id).t,sub(x.value));break;
+      case 'delete_optional':{const a=ref(sub(x.object));pending.push({a,key:optionalPrefix+x.field,t:bind(tv(),'bool'),read:true,depth});break;}
       case 'set':case 'update_field':{
        const a=ref(sub(x.object)),t=sub(x.value);
        if(x.op==='update_field'){if(!['+','-','*','/'].includes(x.operator))fail('invalid update');bind(t,'num');}
@@ -206,7 +209,7 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks){
  function resolved(t){const a=root(t);if(a.k)return a.k;if(a.ref)return 'null';fail('unresolved value type');}
  const kinds=new Map([...types].map(([e,t])=>[e,resolved(t)]));
  const bindings=new Map([...vars].map(([id,v])=>[id,{kind:resolved(v.t),mutable:v.mutable}]));
- const schema=shapes.map(s=>({id:s.id,fields:s.keys.map(k=>({name:k,kind:resolved(s.fields.get(k)),reads:s.reads.get(k)}))}));
+ const schema=shapes.map(s=>({id:s.id,fields:s.keys.map(k=>({name:k,kind:resolved(s.fields.get(k)),reads:s.reads.get(k)+(k.startsWith(optionalPrefix)?1:0)}))}));
  // A region rollback can preserve preexisting objects even when their
  // scalar fields are read or mutated. With external handles in scope,
  // conservatively forbid all reference-valued field writes and assignments
@@ -255,6 +258,7 @@ function audit(f,a,signatures){
     if(x.fields.length!==fields.length||new Set(x.fields.map(f=>f.name)).size!==fields.length)fail('audit: incomplete initializer');
     for(const f of x.fields)same(sub(f.value),field(t,f.name));break;}
    case 'get':same(t,field(sub(x.object),x.field));break;
+   case 'get_optional':case 'has_optional':{const k=sub(x.object);same(field(k,optionalPrefix+x.field),'bool');same(t,x.op==='get_optional'?'num':'bool');if(x.op==='get_optional'){same(field(k,x.field),'num');same(sub(x.fallback),'num');}break;}
    case 'unary':{const k=sub(x.value);if(x.operator==='!'){same(t,'bool');if(!primitive(k)&&!isRef(k))fail('audit: invalid truthiness');}else if(x.operator==='-'||x.operator==='~'){same(t,'num');same(k,'num');}else fail('audit: invalid unary');break;}
    case 'binary':{
     const l=sub(x.left),r=sub(x.right);same(l,r);
@@ -283,6 +287,7 @@ function audit(f,a,signatures){
     case 'map_set':case 'map_delete':case 'map_clear':same(env.get(x.id),'map');if(x.op!=='map_clear')same(sub(x.key),'num');if(x.op==='map_set')same(sub(x.value),'num');break;
     case 'declare':decl(x.id,a.bindings.get(x.id)?.kind,env);break;
     case 'assign':if(!env.has(x.id)||forbidden.has(x.id)||!a.bindings.get(x.id).mutable)fail('audit: invalid assignment');same(env.get(x.id),sub(x.value));break;
+    case 'delete_optional':same(field(sub(x.object),optionalPrefix+x.field),'bool');break;
     case 'set':case 'update_field':{
      const t=field(sub(x.object),x.field);same(t,sub(x.value));if(x.op==='update_field')same(t,'num');break;}
     case 'if':same(sub(x.cond),'bool');block(x.yes,env,forbidden,depth);block(x.no,env,forbidden,depth);break;
@@ -630,6 +635,7 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
  const temp=(k,s,int=false)=>{const v='t'+seq++;line((k==='num'&&int?'int64_t':ct(k))+' '+v+' = '+s+';');return v;};
  const nv=(e,v)=>a.kinds.get(e)==='num'?'((double)'+v+')':v;
  const field=(e,k)=>{const t=a.kinds.get(e);if(!t?.startsWith('r'))fail('invalid field base');const i=Number(t.slice(1)),j=p[i].fields.findIndex(f=>f.name===k);if(j<0)fail('unknown field');return [i,j];};
+ const marker=(i,j)=>p[i].fields.findIndex(f=>f.name===optionalPrefix+p[i].fields[j].name);
  const cell=(i,j,v)=>p[i].layout==='aos'?'r'+i+'.rows['+v+'-1].f'+j:'r'+i+'.f'+j+'['+v+'-1]';
  const guard=(i,v)=>line('if(!'+v+(extentChecks||!ring?' || '+v+'>r'+i+'.len':'')+(gc?' || !r'+i+'.alive['+v+'-1]':'')+'){*status=3;goto done;}');
  const expr=e=>{
@@ -663,7 +669,8 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
       for(let j=0;j<s.fields.length;j++)if(s.fields[j].stored)line(cell(i,j,h)+' = '+v.get(s.fields[j].name)+';');
       return h;
     }
-    case 'get':{const v=expr(e.object),[i,j]=field(e.object,e.field);guard(i,v);event('read',i,j);return temp(k,cell(i,j,v));}
+    case 'get':{const v=expr(e.object),[i,j]=field(e.object,e.field);guard(i,v);const m=marker(i,j);if(m>=0)line('if(!'+cell(i,m,v)+'){*status=3;goto done;}');event('read',i,j);return temp(k,cell(i,j,v));}
+    case 'has_optional':case 'get_optional':{const v=expr(e.object),[i,j]=field(e.object,optionalPrefix+e.field);guard(i,v);if(e.op==='has_optional')return temp(k,cell(i,j,v));const [,payload]=field(e.object,e.field),out=temp(k,'0');line('if('+cell(i,j,v)+'){'+out+'='+cell(i,payload,v)+';}else{');line(out+'='+expr(e.fallback)+';');line('}');return out;}
     case 'unary':{const v=expr(e.value);if(e.operator==='~')return temp(k,(integerStorage?'axs_signed_i':'axs_signed')+'(~'+u32(e.value,v)+')',exact(e));if(e.operator==='!'&&a.kinds.get(e.value)==='num')return temp(k,'('+v+'==0 || isnan((double)'+v+'))');return temp(k,e.operator+'('+nv(e.value,v)+')');}
     case 'binary':{
       const l=expr(e.left),op=e.operator;
@@ -704,9 +711,10 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
    case 'let':{const v=expr(x.value);line((a.bindings.get(x.id).kind==='num'&&intBinding(x.id)?'int64_t':ct(a.bindings.get(x.id).kind))+' v'+x.id+' = '+v+';');scope.add(x.id);break;}
    case 'declare':line((a.bindings.get(x.id).kind==='num'&&intBinding(x.id)?'int64_t':ct(a.bindings.get(x.id).kind))+' v'+x.id+(gc&&isRef(a.bindings.get(x.id).kind)?'=0':'')+';');scope.add(x.id);break;
    case 'assign':{const v=expr(x.value);line('v'+x.id+' = '+v+';');break;}
-   case 'set':case 'update_field':{const v=expr(x.object),[i,j]=field(x.object,x.field);guard(i,v);
+   case 'delete_optional':{const v=expr(x.object),[i,j]=field(x.object,optionalPrefix+x.field);guard(i,v);line(cell(i,j,v)+'=0;');break;}
+   case 'set':case 'update_field':{const v=expr(x.object),[i,j]=field(x.object,x.field);guard(i,v);const m=marker(i,j);if(m>=0&&x.op==='update_field')line('if(!'+cell(i,m,v)+'){*status=3;goto done;}');
      event('write',i,j);if(x.op==='update_field')event('read',i,j);const old=x.op==='update_field'?temp('num',cell(i,j,v)):null;
-     const rhs=expr(x.value);if(p[i].fields[j].stored)line(cell(i,j,v)+' = '+(old!==null?old+' '+x.operator+' '+rhs:rhs)+';');break;}
+     const rhs=expr(x.value);if(p[i].fields[j].stored)line(cell(i,j,v)+' = '+(old!==null?old+' '+x.operator+' '+rhs:rhs)+';');if(m>=0)line(cell(i,m,v)+'=1;');break;}
    case 'if':{const c=expr(x.cond);line('if('+c+'){');event('branchTrue');block(x.yes,mark,scope,loopScope);line('}else{');event('branchFalse');block(x.no,mark,scope,loopScope);line('}');break;}
    case 'block':line('{');block(x.body,mark,scope,loopScope);line('}');break;
    case 'while':{line('for(;;){');const c=expr(x.cond);line('if(!'+c+')break;');event('loopIteration');const m=!gc&&a.marks.has(x)?seq++:null;
@@ -849,7 +857,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  const feedbackCode=feedback?'static uint64_t axs_feedback_counts['+Math.max(1,trace.length)+'];\nstatic void axs_feedback_hit(size_t i){if(axs_feedback_counts[i]<UINT64_MAX)axs_feedback_counts[i]++;}\nstatic void axs_feedback_max(size_t i,size_t n){if(n>axs_feedback_counts[i])axs_feedback_counts[i]=n;}\nuint64_t axs_feedback_value(size_t i){return i<'+trace.length+'?axs_feedback_counts[i]:0;}\n':'';
  return {version:1,backend:'region-graph-c',instrument,feedback,feedbackEvents:trace,hir,functions,c:pre+numeric+(functions.some(f=>f.nativeMaps)?nativeMapC:'')+feedbackCode+(instrument?'typedef struct {size_t objects,resets,peakLive,peakBytes;} AXSGraphStats;\nstatic void axs_graph_peak(AXSGraphStats *s,size_t live,size_t bytes){if(live>s->peakLive)s->peakLive=live;if(bytes>s->peakBytes)s->peakBytes=bytes;}\n':'')+prototypes+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; acyclic scalar calls and bounded internal reference helper specialization; no external references; checked handles; function/iteration region lifetime and bounded-age ring; not end-to-end formally verified'};
 }
-export function compileRegionGraph(file,{entries,dynamicMaps=false,...opts}={}){return compileGraphHIR(extractHIR(file,{entries,graphNumeric:true,dynamicMaps}),{...opts,referenceLoops:opts.referenceLoops||dynamicMaps});}
+export function compileRegionGraph(file,{entries,dynamicMaps=false,optionalRecords=false,...opts}={}){return compileGraphHIR(extractHIR(file,{entries,graphNumeric:true,dynamicMaps,optionalRecords}),{...opts,referenceLoops:opts.referenceLoops||dynamicMaps});}
 export function linkRegionGraph(result,out,{entry,opt='3',pgoTrain}={}){
  if(result.instrument||result.feedback)fail('instrumented graph requires explicit stats driver');
  if(!/^[0-3]$/.test(String(opt)))fail('invalid optimization level');

@@ -3,7 +3,7 @@
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {ts} from './compiler.mjs';
-export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false,dynamicMaps=false}={}) {
+export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false,dynamicMaps=false,optionalRecords=false}={}) {
   if(!Array.isArray(valueEntries)||new Set(valueEntries).size!==valueEntries.length||valueEntries.some(x=>typeof x!=='string'))throw Error('invalid value entries');
   if(entries!==undefined&&(!Array.isArray(entries)||!entries.length||new Set(entries).size!==entries.length||entries.some(x=>typeof x!=='string'||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(x))))throw Error('invalid selected entries');
   file=path.resolve(file);
@@ -23,6 +23,9 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     if(!syms.has(sym))syms.set(sym,next++);
     return syms.get(sym);
   }
+  const optionalPrefix='__axs_optional_';
+  const optionalField=(t,key)=>{const p=t&&checker.getPropertyOfType(t,key);if(!p||!(p.flags&ts.SymbolFlags.Optional))return false;const d=p.valueDeclaration||p.declarations?.[0];if(!d)return false;const v=checker.getTypeOfSymbolAtLocation(p,d),parts=v.isUnion()?v.types:[v];return parts.some(x=>x.flags&ts.TypeFlags.NumberLike)&&parts.every(x=>x.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.Undefined));};
+  if(optionalRecords){function reserved(n){if((ts.isIdentifier(n)||ts.isStringLiteral(n))&&n.text.startsWith(optionalPrefix))fail(n,'reserved optional-field marker');ts.forEachChild(n,reserved);}reserved(entry);}
   const num=x=>{if(!Number.isFinite(x))throw Error('AXS non-finite literal');const b=Buffer.alloc(8);b.writeDoubleBE(x);return {op:'num',bits:b.toString('hex')};};
   const kind=n=>{
     if(n?.kind===ts.SyntaxKind.NumberKeyword)return 'num';
@@ -277,11 +280,13 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     if(ts.isArrayLiteralExpression(n)){if(n.elements.length>4096||n.elements.some(e=>ts.isOmittedExpression(e)||ts.isSpreadElement(e)))fail(n,'only dense fixed arrays');return {op:'array',items:n.elements.map(expr)};}
     if(ts.isElementAccessExpression(n)&&!n.questionDotToken)return {op:'get_index',object:expr(n.expression),index:index(n.argumentExpression)};
     if(ts.isObjectLiteralExpression(n)){
-      return {op:'object',fields:n.properties.map(p=>{
+      const fields=n.properties.map(p=>{
         if(ts.isPropertyAssignment(p))return {name:name(p.name),value:expr(p.initializer)};
         if(ts.isShorthandPropertyAssignment(p)&&!p.objectAssignmentInitializer)return {name:p.name.text,value:{op:'var',id:id(p,true)}};
         fail(p,'unsupported object member');
-      })};
+      });
+      if(optionalRecords){const t=checker.getContextualType(n);if(t){for(const p of checker.getPropertiesOfType(t)){const key=p.getName();if(!(p.flags&ts.SymbolFlags.Optional))continue;if(!optionalField(t,key)||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(key)||key==='__proto__')fail(n,'optional records require statically declared optional numeric fields');const present=fields.some(f=>f.name===key);if(!present)fields.push({name:key,value:num(0)});fields.push({name:optionalPrefix+key,value:{op:'bool',value:present}});}}}
+      return {op:'object',fields};
     }
     if(ts.isPropertyAccessExpression(n)&&!n.questionDotToken){
       const map=ts.isIdentifier(n.expression)?maps.get(resolve(n.expression)):null;
@@ -313,9 +318,11 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         let left=n.left;while(ts.isParenthesizedExpression(left))left=left.expression;
         const m=mapCall(left);
         if(m&&left.expression.name.text==='get'){const key=expr(left.arguments[0]);if(m.dynamic)return {op:'map_get',id:m.head,key,fallback:expr(n.right)};return {op:'conditional',cond:occupied(m,key),yes:loadMap(m.values,structuredClone(key)),no:expr(n.right)};}
+        if(optionalRecords&&ts.isPropertyAccessExpression(left)&&!left.questionDotToken&&optionalField(checker.getTypeAtLocation(left.expression),left.name.text))return {op:'get_optional',object:expr(left.expression),field:left.name.text,fallback:expr(n.right)};
         if(!ts.isElementAccessExpression(left)||left.questionDotToken)fail(n,'nullish fallback currently requires a local indexed numeric array');
         return {op:'index_or',object:expr(left.expression),index:expr(left.argumentExpression),fallback:expr(n.right)};
       }
+      if(optionalRecords&&op==='in'&&ts.isStringLiteral(n.left)&&optionalField(checker.getTypeAtLocation(n.right),n.left.text))return {op:'has_optional',object:expr(n.right),field:n.left.text};
       if(op==='**'&&(!ts.isNumericLiteral(n.right)||Number(n.right.text)!==2))fail(n,'only exponent 2 supported');
       if(!['+','-','*','/','%','<','>','<=','>=','===','!==','&&','||','**'].includes(op)&&!(graphNumeric&&['&','|','^','<<','>>','>>>'].includes(op)))fail(n,'unsupported expression operator '+op);
       return {op:'binary',operator:op,left:expr(n.left),right:expr(n.right)};
@@ -363,6 +370,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     });
   }
   function effect(n){
+    if(optionalRecords&&ts.isDeleteExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&!n.expression.questionDotToken&&optionalField(checker.getTypeAtLocation(n.expression.expression),n.expression.name.text))return node(n,{op:'delete_optional',object:expr(n.expression.expression),field:n.expression.name.text});
     const m=mapCall(n);
     if(m){
       const method=n.expression.name.text;if(m.dynamic){if(method==='clear')return node(n,{op:'map_clear',id:m.head});if(method==='set'||method==='add')return node(n,{op:'map_set',id:m.head,key:expr(n.arguments[0]),value:method==='set'?expr(n.arguments[1]):num(1)});if(method==='delete')return node(n,{op:'map_delete',id:m.head,key:expr(n.arguments[0])});fail(n,'unsupported collection statement');}const key=next++,val=next++;

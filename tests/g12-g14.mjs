@@ -15,11 +15,13 @@ try{
  ['map-growth','export function run(n:number):number{const m=new Map<number,number>();let s=0;for(let i=0;i<n;i++)m.set(i-7,i);for(let i=0;i<n;i++){if(i%2===0)m.delete(i-7);s+=m.get(i-7)??-1;}for(let i=0;i<n;i++)m.set(i+n,i+1);return s+m.size;}',[0,1,17,127,1024,10000]],
  ['map-has-clear','export function run(n:number):number{const m=new Map<number,number>();m.set(n,7);let s=m.has(n)?1:0;s+=m.delete(n)?2:0;s+=m.delete(n)?4:0;m.set(n,9);m.clear();return s+m.size+(m.has(n)?8:0);}',[-0,NaN,Infinity,1,0.5]],
  ['map-set','export function run(n:number):number{const s=new Set<number>();s.add(n);s.add(0);let v=s.size*10+(s.has(n)?1:0);v+=s.delete(n)?2:0;s.clear();return v+s.size;}',[-0,NaN,Infinity,1,0.5]],
+ ['optional-shape','interface R{x:number;y?:number} export function run(n:number):number{const a:R={x:1};const b=a;let s=a.y??7;if(n>0)b.y=n;s+=(a.y??11);if("y" in a)s+=5;delete b.y;return s+(a.y??13)+("y" in a?100:0);}',[0,1,7,-1,-0,NaN,Infinity]],
+ ['optional-join','interface R{x:number;y?:number} export function run(n:number):number{let a:R={x:n};if(n>0)a={x:n,y:3};return a.x+(a.y??2);}',[0,1,7,-1,0.5]],
  ['map-cycle','export function run(n:number):number{const m=new Map<number,number>();m.set(1,n);return m.get(1)??0;}',[NaN,-0,Infinity,-Infinity,1]]
  ];
  for(const [id,s,inputs] of cases){
-  fs.writeFileSync(file,s);const ref=await oracle(s),r=compileRegionGraph(file,{entries:['run'],dynamicMaps:id.startsWith('map'),referenceLoops:true});
-  assert(id.startsWith('map')?r.functions.find(f=>f.name==='run').nativeMaps===1:r.functions.find(f=>f.name==='run').referenceLoops);
+  fs.writeFileSync(file,s);const ref=await oracle(s),r=compileRegionGraph(file,{entries:['run'],dynamicMaps:id.startsWith('map'),optionalRecords:id.startsWith('optional'),referenceLoops:true});
+  if(id.startsWith('optional'))assert(r.functions.find(f=>f.name==='run').schemas.some(s=>s.fields.some(f=>f.name.startsWith('__axs_optional_'))));else assert(id.startsWith('map')?r.functions.find(f=>f.name==='run').nativeMaps===1:r.functions.find(f=>f.name==='run').referenceLoops);
   const bin=linkRegionGraph(r,path.join(dir,id),{entry:'run'}),san=bin+'-san';
   run(process.env.CLANG||'clang',['-O1','-fsanitize=address,undefined',bin+'.c','-lm','-o',san]);
   for(const x of inputs)for(const exe of [bin,san]){assert(Object.is(num(run(exe,[x])),ref(x)),id+' '+arg(x));checks++;}

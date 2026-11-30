@@ -37,13 +37,13 @@ export function sdkSources(result,backend){
  header.push('#ifdef __cplusplus','}','#endif','#endif');
  return {header:header.join('\n')+'\n',body:body.join('\n')+'\n',exports,batch};
 }
-export function buildSDK(file,out,{backend='cir',entries,valueEntries,opt='3',triple,simd=false,wasm=false,dynamicMaps=false,referenceLoops=false}={}){
+export function buildSDK(file,out,{backend='cir',entries,valueEntries,opt='3',triple,simd=false,wasm=false,dynamicMaps=false,referenceLoops=false,optionalRecords=false}={}){
  if(!['cir','graph'].includes(backend)||!['0','1','2','3'].includes(String(opt)))throw Error('invalid SDK options');
  if(triple&&!/^(aarch64|x86_64)-(unknown-)?linux-gnu$/.test(triple))throw Error('supported cross-target object triples: aarch64-linux-gnu/x86_64-linux-gnu');
  if(triple&&backend!=='cir')throw Error('cross SDK requires freestanding CIR');
  if(triple&&simd)throw Error('cross SDK cannot use host SIMD flags');
  out=path.resolve(out);fs.mkdirSync(out,{recursive:true});
- const r=backend==='cir'?compileIR(file,{entries,valueEntries,batch:true,scalarInline:true,joint:true,boundedMaps:true}):compileRegionGraph(file,{entries,dynamicMaps,referenceLoops,integerStorage:true});
+ const r=backend==='cir'?compileIR(file,{entries,valueEntries,batch:true,scalarInline:true,joint:true,boundedMaps:true}):compileRegionGraph(file,{entries,dynamicMaps,referenceLoops,optionalRecords,integerStorage:true});
  if(backend==='cir')invoke(['--verify-cir'],JSON.stringify(r.cir));
  if(triple&&(r.checked_native||/\b(?:malloc|free)\b/.test(r.llvm)))throw Error('cross SDK only supports freestanding unchecked CIR');
  const s=sdkSources(r,backend),src=path.join(out,backend==='cir'?'kernel.ll':'kernel.c'),wrap=path.join(out,'abi.c');
