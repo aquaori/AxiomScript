@@ -6,6 +6,7 @@ on:
       - 'src/**'
       - 'crates/**'
       - 'benchmarks/aevia/scene-manifest.json'
+      - 'benchmarks/aevia/project-kernels.mjs'
       - '.github/workflows/scene-audit.yml'
   workflow_dispatch:
 permissions:
@@ -32,6 +33,8 @@ jobs:
           git -C build/aevia-project fetch --depth=1 origin 8e2f00bab647c07805552da520f13e227a0a7707
           git -C build/aevia-project checkout --detach FETCH_HEAD
           npm ci --prefix build/aevia-project --ignore-scripts --no-audit --no-fund
+      - name: Differential tests against original project types and source
+        run: node benchmarks/aevia/project-kernels.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/scene-audit/kernels
       - name: Audit complete frozen Scene directory
         run: node benchmarks/project-audit/run.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/scene-audit
       - uses: actions/upload-artifact@v4
