@@ -587,3 +587,10 @@ G11-D：partition CLI O0–O4，O2 默认有效 Profile 复用，O4 明确训练
 ## G18–G29 / R2：融合研究与工程路线（2026-11-30）
 
 用户明确科研服务于覆盖率和性能，不为科研而科研；保留 G18–G29 主线，R2 假设按需嵌入。三份自包含 HTML： [工程原案](AXS-G18-G29-Engineering-Roadmap.html)、[R2 科研原案](AXS-R2-Research-Prototype.html)、[正式融合方案](AXS-G18-G29-Integrated-Plan.html)。原始 OwnerScript 的严格模式禁止追踪 GC 和运行时 RC；PRF-II/HTE/RBS/JRRS-II/PAC-II 为待证研究候选，未宣称原创或已证。G15 和 QuickJS 暂停；G16/G17贯穿。Aevia 仅作为 G29 独立终验，完整 Scene Engine SDK，V8 吞吐 60% 下限/80% 目标；不特化。G18 首先共享语义 schema、CFG、may-effect 和验证入口；研究成果有证据才驱动优化。当前此提交仅文档，下一提交为 G18 首批代码。
+
+### G18.1 实际开发检查点
+
+- 612486e：新增 src/semantic.mjs，共享 HIR v1 op schema、词法 binding/category 与调用 arity 检查、statement CFG（含 break/continue/return 和保守 may-fail 边）、直接/传递 may-effect 固定点和 callsite 实参绑定。CIR 与 Graph API 的 semanticAudit:true 可选接入；默认行为不变。CLI: node src/axs.mjs semantic FILE --out build/semantic.json；Graph 特性使用 --backend graph --dynamic-maps on --optional-records on。摘要不代表完整 HTE、引用 SSA、类型/definite-init、语义保持或回收证明，不授权任何内存优化。
+- 46379616258 / 141715301550 已通过：43 项检查、6 个非法 HIR 负例，CIR/Graph 原生结果对照、CLI、递归 effects 和既有 npm run test:ir。仅针对上述检查点。
+- 625ed14：冻结 benchmarks/native-kernel/shard-01.json，24 定向 authored + 3 独立上游源码驱动（d3-polygon、robust-predicates、d3-quadtree，均 commit 固定），6 输入；CIR-first / Graph fallback 是原生后端选择，不是 JS 回退。全部失败保留分母。不是 230 项完整语料、不是上游全套测试，也不宣称有代表性。run 46379909907 新 corpus 与语义复测已启动，记录时未完成。
+- 下一步 G18.2：扩展 SIR 值/引用/类型契约与可重放的独立语义校验，再逐步实现跨函数对象 identity/alias/escape 的 HTE 摘要；以真实失败类别推动 G19–G21。没有新增 AI/QuickJS 依赖、没有为 Aevia 特化、未合并 main。
