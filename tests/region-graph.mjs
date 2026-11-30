@@ -38,6 +38,23 @@ try{
    }
   }
  }
+ // Instrumentation is built separately from timing. Repeated regions must
+ // retain only one frame's high-water capacity, while an escaping list
+ // remains live until return. Compare exact counts and checked result.
+ for(const [name,n,objects,resets,peak] of [['reset',1000,50000,1000,50],['escape',1000,1000,0,1000],['cross',1000,2000,0,2000]]){
+  const c=cases.find(x=>x.name===name);fs.writeFileSync(p,c.source);
+  for(const layout of ['aos','soa']){
+   const result=compileRegionGraph(p,{layout,instrument:true});
+   const src=path.join(dir,name+'-stats-'+layout+'.c'),bin=src.slice(0,-2);
+   fs.writeFileSync(src,result.c+'\n#include <stdio.h>\nint main(void){int s=0;AXSGraphStats m;double v=axs_graph_checked_run(&s,&m,'+n+');printf("%d %.17g %zu %zu %zu %zu\\n",s,v,m.objects,m.resets,m.peakLive,m.peakBytes);return 0;}');
+   const b=spawnSync(process.env.CLANG||'clang',['-O2',src,'-o',bin],{encoding:'utf8'});assert.equal(b.status,0,b.stderr);
+   const out=spawnSync(bin,[],{encoding:'utf8'});assert.equal(out.status,0,out.stderr);const [status,value,o,r,l,bytes]=out.stdout.trim().split(/\s+/).map(Number);
+   assert.equal(status,0);assert.equal(o,objects);assert.equal(r,resets);assert.equal(l,peak);assert(bytes>0);
+   if(name==='reset')assert(bytes<=1024);
+   const js=await import('data:text/javascript;base64,'+Buffer.from(ts.transpileModule(c.source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText).toString('base64'));
+   assert.equal(value,js.run(n));console.log('G2_GRAPH_MEMORY '+JSON.stringify({name,layout,n,objects:o,resets:r,peakLive:l,peakBytes:bytes}));
+  }
+ }
  // Reject a reference returned through an untrusted HIR, unknown fields,
  // references passed to an unsupported external call, and invalid mutation.
  fs.writeFileSync(p,cases[0].source);const good=compileRegionGraph(p).hir;
