@@ -573,7 +573,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         if(!graphNumeric||!(n.flags&ts.NodeFlags.Let))fail(d,'initialized local identifier required');
         return node(d,{op:'declare',id:id(d.name)});
       }
-      const view=views.get(resolve(d.name));if(view)return node(d,{op:'let',id:view.id,mutable:false,value:{op:'typed_array',items:[],length:view.len}});
+      const dataView=views.get(resolve(d.name));if(dataView)return node(d,{op:'let',id:dataView.id,mutable:false,value:{op:'typed_array',items:[],length:dataView.len}});
       const vec=vectors.get(resolve(d.name));if(vec)return node(d,{op:'vec_init',id:vec.id,items:d.initializer.elements.map(expr)});
       const a=narrow.get(resolve(d.name));if(a){const arg=d.initializer.arguments[0],value=ts.isArrayLiteralExpression(arg)?{op:'typed_array',items:arg.elements.map(e=>convert(a.op,expr(e))),length:null}:{op:'typed_array',items:[],length:a.len};return node(d,{op:'let',id:id(d.name),mutable:false,value});}
       const m=maps.get(resolve(d.name));
