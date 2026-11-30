@@ -11,7 +11,7 @@ export function interpret(module,name,args,{fuel=1000000,depthLimit=128}={}){
     const get=(map,k)=>{if(!map.has(k))throw Error('missing runtime value '+k);return map.get(k);};
     const scalar=s=>get(regs,s.reg);
     const val=v=>v.kind==='ref'?get(heap,v.object):v.kind==='null'?null:scalar(v);
-    for(let i=0;i<args.length;i++){const p=f.params[i];if(typeof args[i]!== (p.kind==='num'?'number':'boolean'))throw Error('argument kind mismatch');regs.set(p.reg,args[i]);}
+    for(let i=0;i<args.length;i++){const p=f.params[i];if(p.kind==='buffer'?!(args[i] instanceof Float64Array)||!(args[i].buffer instanceof ArrayBuffer)||args[i].length>10000000:typeof args[i]!== (p.kind==='num'?'number':'boolean'))throw Error('argument kind mismatch');regs.set(p.reg,args[i]);}
     function block(xs){
       for(const x of xs){tick();switch(x.op){
         case 'number':regs.set(x.dst,Buffer.from(x.bits,'hex').readDoubleBE());break;
@@ -19,13 +19,26 @@ export function interpret(module,name,args,{fuel=1000000,depthLimit=128}={}){
         case 'unary':regs.set(x.dst.reg,x.operator==='-'?-scalar(x.value):!scalar(x.value));break;
         case 'binary':{
           const a=scalar(x.left),b=scalar(x.right);
-          const ops={'+':()=>a+b,'-':()=>a-b,'*':()=>a*b,'/':()=>a/b,'<':()=>a<b,'>':()=>a>b,'<=':()=>a<=b,'>=':()=>a>=b,'===':()=>a===b,'!==':()=>a!==b};
+          const ops={'+':()=>a+b,'-':()=>a-b,'*':()=>a*b,'/':()=>a/b,'<':()=>a<b,'>':()=>a>b,'<=':()=>a<=b,'>=':()=>a>=b,'min':()=>Math.min(a,b),'max':()=>Math.max(a,b),'&&':()=>a&&b,'||':()=>a||b,'===':()=>a===b,'!==':()=>a!==b};
           if(!Object.hasOwn(ops,x.operator))throw Error('invalid binary operation');
           regs.set(x.dst.reg,ops[x.operator]());break;
         }
+        case 'select':regs.set(x.dst.reg,scalar(x.cond)?scalar(x.yes):scalar(x.no));break;
+        case 'owned_alloc':{
+          const n=Math.trunc(scalar(x.length)||0);if(n<0||n>4096)throw RangeError('AXS owned length contract');
+          if(heap.has(x.object))throw Error('double allocation');heap.set(x.object,new Map([['$axs$owned64',new Float64Array(n)]]));allocations++;live++;peak=Math.max(peak,live);break;
+        }
+        case 'owned_length':regs.set(x.dst.reg,get(get(heap,x.object),'$axs$owned64').length);break;
+        case 'owned_load':regs.set(x.dst.reg,get(get(heap,x.object),'$axs$owned64')[scalar(x.index)]??scalar(x.fallback));break;
+        case 'owned_store':get(get(heap,x.object),'$axs$owned64')[scalar(x.index)]=scalar(x.value);break;
         case 'alloc':if(heap.has(x.object))throw Error('double allocation');heap.set(x.object,new Map());allocations++;live++;peak=Math.max(peak,live);break;
         case 'store':get(heap,x.object).set(x.field,val(x.value));break;
         case 'load':regs.set(x.dst.reg,get(get(heap,x.object),x.field));break;
+        case 'index_load':{const i=scalar(x.index),f=get(heap,x.object);regs.set(x.dst.reg,Number.isInteger(i)&&i>=0&&i<x.len?get(f,'$axs$'+i):scalar(x.fallback));break;}
+        case 'index_store':{const i=scalar(x.index);if(Number.isInteger(i)&&i>=0&&i<x.len)get(heap,x.object).set('$axs$'+i,scalar(x.value));break;}
+        case 'buffer_length':regs.set(x.dst.reg,scalar(x.buffer).length);break;
+        case 'buffer_load':regs.set(x.dst.reg,scalar(x.buffer)[scalar(x.index)]??scalar(x.fallback));break;
+        case 'buffer_store':scalar(x.buffer)[scalar(x.index)]=scalar(x.value);break;
         case 'read_ref':if(get(get(heap,x.object),x.field)!==val(x.value))throw Error('reference identity mismatch');break;
         case 'release':{
           const dropped=new Set(x.drop.map(id=>get(heap,id)));
@@ -33,11 +46,12 @@ export function interpret(module,name,args,{fuel=1000000,depthLimit=128}={}){
           for(const id of x.drop){if(!heap.delete(id))throw Error('double release');releases++;live--;}break;
         }
         case 'call':regs.set(x.dst.reg,call(x.function,x.args.map(scalar),depth+1));break;
-        case 'if':{const r=block(scalar(x.cond)?x.yes:x.no);if(r)return r;break;}
+        case 'join':case 'if':{const r=block(scalar(x.cond)?x.yes:x.no);if(r)return r;break;}
         case 'slot_init':case 'slot_store':slots.set(x.slot,scalar(x.value));break;
         case 'slot_load':regs.set(x.dst.reg,get(slots,x.slot));break;
-        case 'loop':while(true){tick();if(block(x.header))throw Error('invalid loop header');if(!scalar(x.cond))break;const r=block(x.body);if(r?.kind!=='continue')throw Error('invalid loop backedge');}break;
+        case 'loop':while(true){tick();if(block(x.header))throw Error('invalid loop header');if(!scalar(x.cond))break;const r=block(x.body);if(r?.kind==='break')break;if(r?.kind!=='continue')throw Error('invalid loop backedge');}break;
         case 'continue':return {kind:'continue'};
+        case 'break':return {kind:'break'};
         case 'return':return {kind:'return',value:scalar(x.value)};
         default:throw Error('unsupported CIR opcode '+x.op);
       }}

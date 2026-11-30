@@ -44,12 +44,32 @@ jobs:
           node tests/repair.mjs
           node tests/generated.mjs
           node tests/addon.mjs
+          node tests/math.mjs
+          node tests/batch.mjs
+          node tests/joins.mjs
+          node tests/invariants.mjs
+          node tests/references.mjs
+          node tests/aliases.mjs
+          node tests/indexed.mjs
+          node tests/borrowed.mjs
+          node tests/joint.mjs
+          node tests/modules.mjs
+          node tests/loop-alias.mjs
+          node tests/conditional.mjs
+          node tests/edge-domains.mjs
+          node tests/owned.mjs
+          node tests/effects.mjs
+          node tests/nullable.mjs
+          node tests/reuse.mjs
+          node tests/loop-exits.mjs
           node src/axs.mjs build examples/loops.ts --target addon --out build/loops.node
           node src/axs.mjs build examples/loops.ts --entry cyclicLoop --out build/loop
           node src/axs.mjs build examples/loops.ts --target wasm --out build/loops.wasm
           test "$(./build/loop 5)" = 20
       - name: Run measured compiler and kernel benchmark
         run: node benchmarks/run.mjs
+      - name: Aevia geometry engineering benchmark
+        run: node benchmarks/aevia/run.mjs
       - name: Reproduce finite-world research experiment
         run: |
           python3 research/ownerscript_frontier_experiment.py > research-ci.json

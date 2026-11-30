@@ -13,7 +13,7 @@ struct State{
 struct Definitions{regs:BTreeSet<usize>,slots:BTreeSet<usize>,objects:BTreeSet<usize>}
 type Signatures=BTreeMap<String,(Vec<Kind>,Kind)>;
 #[derive(Clone,Copy)]
-enum End{Return(Kind),Continue,Fallthrough}
+enum End<'a>{Return(Kind),Continue(&'a cir::Heap),Fallthrough}
 pub struct Verified<'a>{module:&'a cir::Module}
 impl<'a> Verified<'a>{pub fn module(&self)->&'a cir::Module{self.module}}
 fn define(s:&mut State,d:&mut Definitions,v:Scalar)->Res<()>{
@@ -25,8 +25,19 @@ fn scalar(s:&State,v:Scalar)->Res<()>{
     Ok(())
 }
 fn value(s:&State,v:Value)->Res<()>{
+    if matches!(v,Value::Choice{..}|Value::Buffer{..}){return fail("internal guarded alias escaped lowering");}
     if let Some(x)=v.scalar(){return scalar(s,x);}
     if let Value::Ref{object}=v{if !s.heap.contains_key(&object){return fail("dangling object reference");}}
+    Ok(())
+}
+fn owned(s:&State,object:usize)->Res<()>{
+    if s.heap.get(&object).is_some_and(|h|h.len()==1&&h.get("$axs$owned64")==Some(&Value::Null)){Ok(())}else{fail("not a live owned numeric array")}
+}
+fn indexed(s:&State,object:usize,len:usize,typed:bool)->Res<()>{
+    let f=s.heap.get(&object).ok_or("indexed access to dead array")?;
+    if len>4096||f.get("$axs$array")!=Some(&Value::Null)||typed&&f.get("$axs$typed64")!=Some(&Value::Null){return fail("invalid indexed array marker or length");}
+    let n=f.keys().filter(|k|k.starts_with("$axs$")&&k[5..].parse::<usize>().is_ok()).count();
+    if n!=len||(0..len).any(|i|f.get(&format!("$axs${i}")).and_then(|v|v.scalar()).map(|x|x.kind)!=Some(Kind::Num)){return fail("indexed array shape mismatch");}
     Ok(())
 }
 fn release(s:&mut State,roots:&[usize],drop:&[usize])->Res<()>{
@@ -46,7 +57,7 @@ fn release(s:&mut State,roots:&[usize],drop:&[usize])->Res<()>{
     for id in drop{s.heap.remove(id);}
     Ok(())
 }
-fn block(xs:&[Inst],s:&mut State,d:&mut Definitions,sigs:&Signatures,end:End)->Res<()>{
+fn block(xs:&[Inst],s:&mut State,d:&mut Definitions,sigs:&Signatures,end:End<'_>)->Res<()>{
     for (i,x) in xs.iter().enumerate(){
         let tail=i+1==xs.len();
         match x{
@@ -61,16 +72,38 @@ fn block(xs:&[Inst],s:&mut State,d:&mut Definitions,sigs:&Signatures,end:End)->R
                 scalar(s,*left)?;scalar(s,*right)?;
                 if left.kind!=right.kind{return fail("binary operand mismatch");}
                 let k=match (operator.as_str(),left.kind){
-                    ("+"|"-"|"*"|"/",Kind::Num)=>Kind::Num,
-                    ("<"|">"|"<="|">=",Kind::Num)|("==="|"!==",_)=>Kind::Bool,
+                    ("+"|"-"|"*"|"/"|"min"|"max",Kind::Num)=>Kind::Num,
+                    ("&&"|"||",Kind::Bool)=>Kind::Bool,
+                    ("<"|">"|"<="|">=",Kind::Num)|("==="|"!==",Kind::Num|Kind::Bool)=>Kind::Bool,
                     _=>return fail("invalid binary instruction"),
                 };
                 if dst.kind!=k{return fail("binary result mismatch");}define(s,d,*dst)?;
+            }
+            Inst::Select{dst,cond,yes,no}=>{
+                scalar(s,*cond)?;scalar(s,*yes)?;scalar(s,*no)?;
+                if cond.kind!=Kind::Bool||yes.kind==Kind::Buffer||yes.kind!=no.kind||dst.kind!=yes.kind{return fail("invalid select kinds");}
+                define(s,d,*dst)?;
+            }
+            Inst::OwnedAlloc{object,length}=>{
+                scalar(s,*length)?;if length.kind!=Kind::Num{return fail("invalid owned length");}
+                if !d.objects.insert(*object)||s.heap.insert(*object,BTreeMap::from([("$axs$owned64".into(),Value::Null)])).is_some(){return fail("duplicate owned site");}
+            }
+            Inst::OwnedLength{object,dst}=>{
+                owned(s,*object)?;if dst.kind!=Kind::Num{return fail("invalid owned length result");}define(s,d,*dst)?;
+            }
+            Inst::OwnedLoad{object,index,fallback,dst}=>{
+                owned(s,*object)?;scalar(s,*index)?;scalar(s,*fallback)?;
+                if [index.kind,fallback.kind,dst.kind]!=[Kind::Num;3]{return fail("invalid owned load");}define(s,d,*dst)?;
+            }
+            Inst::OwnedStore{object,index,value}=>{
+                owned(s,*object)?;scalar(s,*index)?;scalar(s,*value)?;
+                if index.kind!=Kind::Num||value.kind!=Kind::Num{return fail("invalid owned store");}
             }
             Inst::Alloc{object}=>{
                 if !d.objects.insert(*object)||s.heap.insert(*object,BTreeMap::new()).is_some(){return fail("duplicate allocation site");}
             }
             Inst::Store{object,field,value:v}=>{
+                if field=="$axs$owned64"||owned(s,*object).is_ok(){return fail("ordinary field store to owned buffer or forged marker");}
                 value(s,*v)?;s.heap.get_mut(object).ok_or("store to dead object")?.insert(field.clone(),*v);
             }
             Inst::Load{object,field,dst}=>{
@@ -80,7 +113,29 @@ fn block(xs:&[Inst],s:&mut State,d:&mut Definitions,sigs:&Signatures,end:End)->R
             }
             Inst::ReadRef{object,field,value:v}=>{
                 value(s,*v)?;
+                if owned(s,*object).is_ok(){return fail("ordinary reference read from owned buffer");}
                 if v.scalar().is_some()||s.heap.get(object).and_then(|h|h.get(field))!=Some(v){return fail("incorrect reference read");}
+            }
+            Inst::IndexLoad{object,len,index,fallback,dst}=>{
+                indexed(s,*object,*len,false)?;scalar(s,*index)?;scalar(s,*fallback)?;
+                if [index.kind,fallback.kind,dst.kind]!=[Kind::Num;3]{return fail("invalid index load kinds");}
+                define(s,d,*dst)?;
+            }
+            Inst::IndexStore{object,len,index,value}=>{
+                indexed(s,*object,*len,true)?;scalar(s,*index)?;scalar(s,*value)?;
+                if index.kind!=Kind::Num||value.kind!=Kind::Num{return fail("invalid index store kinds");}
+            }
+            Inst::BufferLength{buffer,dst}=>{
+                scalar(s,*buffer)?;
+                if buffer.kind!=Kind::Buffer||dst.kind!=Kind::Num{return fail("invalid buffer length kinds");}define(s,d,*dst)?;
+            }
+            Inst::BufferLoad{buffer,index,fallback,dst}=>{
+                scalar(s,*buffer)?;scalar(s,*index)?;scalar(s,*fallback)?;
+                if buffer.kind!=Kind::Buffer||[index.kind,fallback.kind,dst.kind]!=[Kind::Num;3]{return fail("invalid buffer load kinds");}define(s,d,*dst)?;
+            }
+            Inst::BufferStore{buffer,index,value}=>{
+                scalar(s,*buffer)?;scalar(s,*index)?;scalar(s,*value)?;
+                if buffer.kind!=Kind::Buffer||index.kind!=Kind::Num||value.kind!=Kind::Num{return fail("invalid buffer store kinds");}
             }
             Inst::Release{roots,drop}=>release(s,roots,drop)?,
             Inst::Call{dst,function,args}=>{
@@ -107,17 +162,25 @@ fn block(xs:&[Inst],s:&mut State,d:&mut Definitions,sigs:&Signatures,end:End)->R
                 block(no,&mut s.clone(),d,sigs,end)?;
                 return Ok(());
             }
+            Inst::Join{cond,yes,no}=>{
+                scalar(s,*cond)?;
+                if cond.kind!=Kind::Bool{return fail("invalid join entry");}
+                let mut a=s.clone();let mut b=s.clone();
+                block(yes,&mut a,d,sigs,End::Fallthrough)?;
+                block(no,&mut b,d,sigs,End::Fallthrough)?;
+                if !cir::same_shape(&a.heap,&s.heap)||!cir::same_shape(&b.heap,&s.heap){return fail("heap shape changes at join");}
+                // Only preexisting slots cross the join; no branch-local SSA registers.
+            }
             Inst::Loop{header,cond,body}=>{
-                if !s.heap.is_empty(){return fail("heap escapes into loop");}
                 let mut hs=s.clone();
                 block(header,&mut hs,d,sigs,End::Fallthrough)?;
                 scalar(&hs,*cond)?;
-                if cond.kind!=Kind::Bool||!hs.heap.is_empty(){return fail("invalid loop header");}
-                block(body,&mut hs,d,sigs,End::Continue)?;
+                if cond.kind!=Kind::Bool||!cir::same_shape(&hs.heap,&s.heap){return fail("invalid loop header shape");}
+                block(body,&mut hs,d,sigs,End::Continue(&s.heap))?;
                 // Body-local registers/objects cannot be used on loop exit.
             }
-            Inst::Continue=>{
-                if !tail||!matches!(end,End::Continue)||!s.heap.is_empty(){return fail("invalid loop backedge or leaked object");}
+            Inst::Continue|Inst::Break=>{
+                if !tail||!matches!(end,End::Continue(expected) if cir::same_shape(&s.heap,expected)){return fail("invalid loop backedge or leaked object");}
                 return Ok(());
             }
             Inst::Return{value:v}=>{
@@ -137,6 +200,7 @@ pub fn verify(m:&cir::Module)->Res<Verified<'_>>{
     if m.version!=1||m.functions.is_empty()||!m.functions.iter().any(|f|f.exported){return fail("invalid CIR module");}
     let mut sigs=Signatures::new();
     for f in &m.functions{
+        if f.ret==Kind::Buffer{return fail("borrowed buffer return unsupported");}
         if !name_ok(&f.name)||sigs.insert(f.name.clone(),(f.params.iter().map(|p|p.kind).collect(),f.ret)).is_some(){return fail("invalid CIR function name");}
     }
     for f in &m.functions{

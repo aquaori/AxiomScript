@@ -50,8 +50,8 @@ try{
     assert.throws(()=>invoke(['--verify-cir'],JSON.stringify(bad)));rejected++;
   }
   for(const code of [
-    'export function f(n:number):number { let a={x:1}; while(n>0){a.x=n;n--;}return a.x;}',
-    'export function f(n:number):number { while(n>0){return n;} return 0; }',
+    'export function f(n:number):number { let a={x:1};const alias=a;while(n>0){a={x:n};n--;}return a.x+alias.x;}',
+    'export function f(n:number):number { outer: while(n>0){break outer;} return 0; }',
     'export function f(n:number):number { return Math.sqrt(n); }',
     'export function f(n:number):number { return (n as any); }',
     'export function f(n:number):number { const a={get x(){return n}};return a.x;}'

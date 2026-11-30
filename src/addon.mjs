@@ -1,26 +1,50 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {writeMetadata} from './metadata.mjs';
 const ctype=k=>k==='num'?'double':'int';
-export function wrapper(exports){
-  const out=['#include <node_api.h>','#include <stdbool.h>','#define CHECK(x) do { if ((x)!=napi_ok) { napi_throw_error(env,0,"AXS N-API operation failed"); return NULL; } } while(0)'];
+export function wrapper(exports,batches=[]){
+  const out=['#include <node_api.h>','#include <stdbool.h>','#include <stdint.h>','#define CHECK(x) do { if ((x)!=napi_ok) { napi_throw_error(env,0,"AXS N-API operation failed"); return NULL; } } while(0)'];
+  out.push('static int buffer(napi_env,napi_value,double**,size_t*);');
   for(const f of exports){
-    if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name)||![f.ret,...f.params].every(k=>['num','bool'].includes(k)))throw Error('invalid addon signature');
-    out.push('extern '+ctype(f.ret)+' axs_fn_'+f.name+'('+ (f.params.map(ctype).join(', ')||'void')+');');
+    if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name)||!['num','bool'].includes(f.ret)||!f.params.every(k=>['num','bool','buffer'].includes(k)))throw Error('invalid addon signature');
+    out.push('extern '+ctype(f.ret)+' axs_fn_'+f.name+'('+ (f.params.flatMap(k=>k==='buffer'?['double*','uint32_t']:[ctype(k)]).join(', ')||'void')+');');
     out.push('static napi_value wrap_'+f.name+'(napi_env env,napi_callback_info info){',
       '  size_t argc='+ (f.params.length+1)+'; napi_value args['+(f.params.length+1)+'],result;',
       '  CHECK(napi_get_cb_info(env,info,&argc,args,NULL,NULL));',
       '  if(argc!='+f.params.length+'){napi_throw_type_error(env,0,"AXS argument count mismatch");return NULL;}');
     for(const [i,k] of f.params.entries()){
+      if(k==='buffer'){
+        out.push('  double *a'+i+'=NULL; size_t n'+i+'=0; if(!buffer(env,args['+i+'],&a'+i+',&n'+i+')||n'+i+'>10000000){napi_throw_type_error(env,0,"AXS borrowed Float64Array required");return NULL;}');
+        continue;
+      }
       out.push('  napi_valuetype t'+i+'; CHECK(napi_typeof(env,args['+i+'],&t'+i+'));',
         '  if(t'+i+'!='+(k==='num'?'napi_number':'napi_boolean')+'){napi_throw_type_error(env,0,"AXS argument type mismatch");return NULL;}',
         '  '+(k==='num'?'double':'bool')+' a'+i+'; CHECK('+(k==='num'?'napi_get_value_double':'napi_get_value_bool')+'(env,args['+i+'],&a'+i+'));');
     }
-    out.push('  '+ctype(f.ret)+' v=axs_fn_'+f.name+'('+f.params.map((_,i)=>'a'+i).join(',')+');',
+    out.push('  '+ctype(f.ret)+' v=axs_fn_'+f.name+'('+f.params.flatMap((k,i)=>k==='buffer'?['a'+i,'(uint32_t)n'+i]:['a'+i]).join(',')+');',
       '  CHECK('+(f.ret==='num'?'napi_create_double':'napi_get_boolean')+'(env,v'+(f.ret==='bool'?'!=0':'')+',&result));return result;}');
+  }
+  if(batches.length||exports.some(f=>f.params.includes('buffer'))){
+    out.push('static int buffer(napi_env env,napi_value v,double **data,size_t *len){napi_typedarray_type kind; napi_value ab;size_t off;bool typed=false,regular=false,detached=false;void *ptr=NULL;',
+      'if(napi_is_typedarray(env,v,&typed)!=napi_ok||!typed)return 0;',
+      'if(napi_get_typedarray_info(env,v,&kind,len,&ptr,&ab,&off)!=napi_ok||kind!=napi_float64_array)return 0;',
+      'if(napi_is_arraybuffer(env,ab,&regular)!=napi_ok||!regular)return 0;',
+      'if(napi_is_detached_arraybuffer(env,ab,&detached)!=napi_ok||detached)return 0;',
+      'if((*len&&ptr==NULL)||((uintptr_t)ptr%8)!=0)return 0;*data=(double*)ptr;return 1;}');
+    for(const f of batches){
+      if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name)||!Number.isSafeInteger(f.arity)||f.arity<1||f.arity>32||f.max_rows!==10000000)throw Error('invalid batch metadata');
+      out.push('extern int axs_batch_'+f.name+'(const double*,double*,uint32_t);',
+        'static napi_value bulk_'+f.name+'(napi_env env,napi_callback_info info){size_t argc=3,n=0,m=0;napi_value args[3],result;double *input=NULL,*output=NULL;',
+        'CHECK(napi_get_cb_info(env,info,&argc,args,NULL,NULL));',
+        'if(argc!=2||!buffer(env,args[0],&input,&n)||!buffer(env,args[1],&output,&m)||m>'+f.max_rows+'||n!=m*'+f.arity+'){napi_throw_type_error(env,0,"AXS batch requires correctly sized Float64Arrays");return NULL;}',
+        'uintptr_t a=(uintptr_t)input,b=(uintptr_t)output; if(m&&((a<=b&&b-a<n*8)||(b<a&&a-b<m*8))){napi_throw_type_error(env,0,"AXS batch buffers overlap");return NULL;}',
+        'if(axs_batch_'+f.name+'(input,output,(uint32_t)m)!=0){napi_throw_range_error(env,0,"AXS batch length");return NULL;}CHECK(napi_get_undefined(env,&result));return result;}');
+    }
   }
   out.push('static napi_value init(napi_env env,napi_value exports){');
   for(const f of exports)out.push('  napi_value fn_'+f.name+';CHECK(napi_create_function(env,"'+f.name+'",NAPI_AUTO_LENGTH,wrap_'+f.name+',NULL,&fn_'+f.name+'));CHECK(napi_set_named_property(env,exports,"'+f.name+'",fn_'+f.name+'));');
+  for(const f of batches)out.push('napi_value bulkfn_'+f.name+';CHECK(napi_create_function(env,"'+f.name+'_batch",NAPI_AUTO_LENGTH,bulk_'+f.name+',NULL,&bulkfn_'+f.name+'));CHECK(napi_set_named_property(env,exports,"'+f.name+'_batch",bulkfn_'+f.name+'));');
   out.push('  return exports;}','NAPI_MODULE(axs,init)');
   return out.join('\n')+'\n';
 }
@@ -31,11 +55,12 @@ export function linkAddon(result,out,{opt='2',include=process.env.AXS_NODE_INCLU
   const headers=candidates.find(d=>fs.existsSync(path.join(d,'node_api.h')));if(!headers)throw Error('Node-API headers missing; set AXS_NODE_INCLUDE');
   out=path.resolve(out);if(!out.endsWith('.node'))throw Error('addon output must end in .node');
   fs.mkdirSync(path.dirname(out),{recursive:true});
-  fs.writeFileSync(out+'.ll',result.llvm);fs.writeFileSync(out+'.wrapper.c',wrapper(result.exports));
+  fs.writeFileSync(out+'.ll',result.llvm);fs.writeFileSync(out+'.wrapper.c',wrapper(result.exports,result.batch_exports));
   fs.writeFileSync(out+'.plan.json',JSON.stringify(result.memory_plan,null,2));fs.writeFileSync(out+'.cir.json',JSON.stringify(result.cir,null,2));
   const flags=['-O'+opt,'-fno-fast-math','-ffp-contract=off','-shared','-fPIC','-DNAPI_VERSION=8','-I',headers,out+'.ll',out+'.wrapper.c','-o',out];
   if(process.platform==='darwin')flags.push('-undefined','dynamic_lookup');
   const r=spawnSync(process.env.CLANG||'clang',flags,{encoding:'utf8',timeout:120000});
   if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'addon link failed');
+  writeMetadata(result,out,'addon');
   return out;
 }

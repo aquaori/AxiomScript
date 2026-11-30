@@ -1,16 +1,18 @@
 // TypeScript Compiler API frontend. The Rust compiler checks the resulting HIR
 // independently for supported value kinds, control-flow and memory invariants.
 import path from 'node:path';
+import {createHash} from 'node:crypto';
 import {ts} from './compiler.mjs';
 export function extractHIR(file) {
   file=path.resolve(file);
   const program=ts.createProgram([file],{strict:true,noEmit:true,target:ts.ScriptTarget.ES2022,types:[],skipLibCheck:true});
-  const sf=program.getSourceFile(file);
+  const entry=program.getSourceFile(file);
+  let sf=entry;
   if(!sf)throw Error('AXS frontend: file not found');
   const checker=program.getTypeChecker();
   const diagnostics=ts.getPreEmitDiagnostics(program);
   if(diagnostics.length)throw Error(ts.formatDiagnosticsWithColorAndContext(diagnostics,{getCanonicalFileName:f=>f,getCurrentDirectory:()=>process.cwd(),getNewLine:()=>'\n'}));
-  const span=n=>{const p=sf.getLineAndCharacterOfPosition(n.getStart(sf));return path.relative(process.cwd(),file)+':'+(p.line+1)+':'+(p.character+1);};
+  const span=n=>{const src=n.getSourceFile();const p=src.getLineAndCharacterOfPosition(n.getStart(src));return path.relative(process.cwd(),src.fileName)+':'+(p.line+1)+':'+(p.character+1);};
   const fail=(n,msg)=>{throw Error('AXS100 '+span(n)+': '+msg);};
   const syms=new Map(), funcs=new Map();let next=0;
   function id(n,shorthand=false) {
@@ -23,15 +25,38 @@ export function extractHIR(file) {
   const kind=n=>{
     if(n?.kind===ts.SyntaxKind.NumberKeyword)return 'num';
     if(n?.kind===ts.SyntaxKind.BooleanKeyword)return 'bool';
+    if(bufferType(n))return 'buffer';
     fail(n||sf,'explicit number or boolean signature required');
   };
-  const name=n=>{if(ts.isIdentifier(n)||ts.isStringLiteral(n))return n.text;fail(n,'fixed field name required');};
-  for(const n of sf.statements) {
-    if(ts.isInterfaceDeclaration(n)||ts.isTypeAliasDeclaration(n))continue;
+  const name=n=>{if(ts.isIdentifier(n)||ts.isStringLiteral(n)){if(n.text.startsWith('$axs$'))fail(n,'reserved internal field');return n.text;}fail(n,'fixed field name required');};
+  const index=n=>{if(!ts.isNumericLiteral(n)||!Number.isSafeInteger(Number(n.text))||Number(n.text)<0||Number(n.text)>4095)fail(n,'fixed array index must be an integer literal in 0..4095');return Number(n.text);};
+  const fixedIndex=n=>ts.isNumericLiteral(n)&&Number.isSafeInteger(Number(n.text))&&Number(n.text)>=0&&Number(n.text)<=4095;
+  const builtin=n=>checker.getSymbolAtLocation(n)?.declarations?.every(d=>program.isSourceFileDefaultLibrary(d.getSourceFile()));
+  const bufferType=n=>!!n&&ts.isTypeReferenceNode(n)&&ts.isIdentifier(n.typeName)&&n.typeName.text==='Float64Array'&&!n.typeArguments&&builtin(n.typeName);
+  const primitive=n=>[ts.SyntaxKind.NumberKeyword,ts.SyntaxKind.BooleanKeyword].includes(n?.kind)||bufferType(n);
+  const modules=[],seen=new Set(),imports=[];
+  function visit(src){
+    if(seen.has(src))return;seen.add(src);modules.push(src);
+    for(const n of src.statements)if(ts.isImportDeclaration(n)){
+      if(!ts.isStringLiteral(n.moduleSpecifier)||!/^\.\.?\//.test(n.moduleSpecifier.text)||!n.importClause||n.importClause.name||!n.importClause.namedBindings||!ts.isNamedImports(n.importClause.namedBindings)||n.attributes)fail(n,'only named relative TS imports are supported');
+      const target=checker.getSymbolAtLocation(n.moduleSpecifier)?.declarations?.find(ts.isSourceFile);
+      if(!target||target.isDeclarationFile||!target.fileName.endsWith('.ts'))fail(n,'relative import must resolve to a TS source module');
+      imports.push({from:path.relative(process.cwd(),src.fileName),to:path.relative(process.cwd(),target.fileName)});
+      visit(target);
+    }
+  }
+  visit(entry);
+  const resolve=n=>{const sym=checker.getSymbolAtLocation(n);return sym&&(sym.flags&ts.SymbolFlags.Alias)?checker.getAliasedSymbol(sym):sym;};
+  for(const [moduleId,source] of modules.entries()){
+   sf=source;
+   for(const n of sf.statements) {
+    if(ts.isInterfaceDeclaration(n)||ts.isTypeAliasDeclaration(n)||ts.isImportDeclaration(n))continue;
     if(!ts.isFunctionDeclaration(n)||!n.name||!n.body||n.typeParameters||n.asteriskToken||n.modifiers?.some(m=>m.kind!==ts.SyntaxKind.ExportKeyword))fail(n,'only plain synchronous functions and type declarations are supported');
     const sym=checker.getSymbolAtLocation(n.name);
     if(!sym||funcs.has(sym))fail(n,'duplicate or unresolved function');
-    funcs.set(sym,n.name.text);
+    if(n.name.text.startsWith('__axs_mod_'))fail(n,'reserved function name');
+    funcs.set(sym,moduleId===0?n.name.text:'__axs_mod_'+moduleId+'_'+n.name.text);
+   }
   }
   function expr(n){
     if(ts.isParenthesizedExpression(n))return expr(n.expression);
@@ -39,6 +64,15 @@ export function extractHIR(file) {
     if(n.kind===ts.SyntaxKind.TrueKeyword||n.kind===ts.SyntaxKind.FalseKeyword)return {op:'bool',value:n.kind===ts.SyntaxKind.TrueKeyword};
     if(n.kind===ts.SyntaxKind.NullKeyword)return {op:'null'};
     if(ts.isIdentifier(n))return {op:'var',id:id(n)};
+    if(ts.isNewExpression(n)&&ts.isIdentifier(n.expression)&&n.expression.text==='Float64Array'&&builtin(n.expression)&&!n.typeArguments&&n.arguments?.length===1){
+      const arg=n.arguments[0];
+      if(fixedIndex(arg))return {op:'typed_array',items:[],length:Number(arg.text)};
+      if(ts.isArrayLiteralExpression(arg)&&arg.elements.length<=4096&&!arg.elements.some(e=>ts.isOmittedExpression(e)||ts.isSpreadElement(e)))return {op:'typed_array',items:arg.elements.map(expr),length:null};
+      if(checker.getTypeAtLocation(arg).flags&ts.TypeFlags.NumberLike)return {op:'owned_array',length:expr(arg)};
+      fail(n,'Float64Array requires a numeric length or dense literal initializer');
+    }
+    if(ts.isArrayLiteralExpression(n)){if(n.elements.length>4096||n.elements.some(e=>ts.isOmittedExpression(e)||ts.isSpreadElement(e)))fail(n,'only dense fixed arrays');return {op:'array',items:n.elements.map(expr)};}
+    if(ts.isElementAccessExpression(n)&&!n.questionDotToken)return {op:'get_index',object:expr(n.expression),index:index(n.argumentExpression)};
     if(ts.isObjectLiteralExpression(n)){
       return {op:'object',fields:n.properties.map(p=>{
         if(ts.isPropertyAssignment(p))return {name:name(p.name),value:expr(p.initializer)};
@@ -46,16 +80,28 @@ export function extractHIR(file) {
         fail(p,'unsupported object member');
       })};
     }
-    if(ts.isPropertyAccessExpression(n)&&!n.questionDotToken)return {op:'get',object:expr(n.expression),field:n.name.text};
+    if(ts.isPropertyAccessExpression(n)&&!n.questionDotToken)return {op:'get',object:expr(n.expression),field:name(n.name)};
     if(ts.isPrefixUnaryExpression(n)&&[ts.SyntaxKind.MinusToken,ts.SyntaxKind.ExclamationToken].includes(n.operator))
       return {op:'unary',operator:n.operator===ts.SyntaxKind.MinusToken?'-':'!',value:expr(n.operand)};
+    if(ts.isConditionalExpression(n))return {op:'conditional',cond:expr(n.condition),yes:expr(n.whenTrue),no:expr(n.whenFalse)};
     if(ts.isBinaryExpression(n)){
       const op=n.operatorToken.getText(sf);
-      if(!['+','-','*','/','<','>','<=','>=','===','!=='].includes(op))fail(n,'unsupported expression operator '+op);
+      if(op==='??'){
+        let left=n.left;while(ts.isParenthesizedExpression(left))left=left.expression;
+        if(!ts.isElementAccessExpression(left)||left.questionDotToken)fail(n,'nullish fallback currently requires a local indexed numeric array');
+        return {op:'index_or',object:expr(left.expression),index:expr(left.argumentExpression),fallback:expr(n.right)};
+      }
+      if(op==='**'&&(!ts.isNumericLiteral(n.right)||Number(n.right.text)!==2))fail(n,'only exponent 2 supported');
+      if(!['+','-','*','/','<','>','<=','>=','===','!==','&&','||','**'].includes(op))fail(n,'unsupported expression operator '+op);
       return {op:'binary',operator:op,left:expr(n.left),right:expr(n.right)};
     }
+    if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)&&n.expression.expression.text==='Math'&&['min','max'].includes(n.expression.name.text)&&n.arguments.length===2&&!n.questionDotToken&&!n.expression.questionDotToken&&!n.typeArguments){
+      const sym=checker.getSymbolAtLocation(n.expression.expression);
+      if(!sym?.declarations?.every(d=>program.isSourceFileDefaultLibrary(d.getSourceFile())))fail(n,'Math must resolve to the standard library');
+      return {op:'binary',operator:n.expression.name.text,left:expr(n.arguments[0]),right:expr(n.arguments[1])};
+    }
     if(ts.isCallExpression(n)&&ts.isIdentifier(n.expression)&&!n.questionDotToken&&!n.typeArguments){
-      const f=funcs.get(checker.getSymbolAtLocation(n.expression));
+      const f=funcs.get(resolve(n.expression));
       if(!f)fail(n,'only statically resolved local scalar function calls are supported');
       return {op:'call',function:f,args:n.arguments.map(expr)};
     }
@@ -74,8 +120,16 @@ export function extractHIR(file) {
       const op=n.operatorToken.getText(sf);
       if(op==='='){
         if(ts.isIdentifier(n.left))return node(n,{op:'assign',id:id(n.left),value:expr(n.right)});
-        if(ts.isPropertyAccessExpression(n.left)&&!n.left.questionDotToken)return node(n,{op:'set',object:expr(n.left.expression),field:n.left.name.text,value:expr(n.right)});
+        if(ts.isElementAccessExpression(n.left)&&!n.left.questionDotToken){
+          const a=n.left.argumentExpression;
+          if(fixedIndex(a))return node(n,{op:'set_index',object:expr(n.left.expression),index:index(a),value:expr(n.right)});
+          return node(n,{op:'set_dynamic_index',object:expr(n.left.expression),index:expr(a),value:expr(n.right)});
+        }
+        if(ts.isPropertyAccessExpression(n.left)&&!n.left.questionDotToken)return node(n,{op:'set',object:expr(n.left.expression),field:name(n.left.name),value:expr(n.right)});
         fail(n,'unsupported assignment target');
+      }
+      if(['+=','-=','*=','/='].includes(op)&&ts.isPropertyAccessExpression(n.left)&&!n.left.questionDotToken){
+        return node(n,{op:'update_field',object:expr(n.left.expression),field:name(n.left.name),operator:op[0],value:expr(n.right)});
       }
       if(['+=','-=','*=','/='].includes(op)&&ts.isIdentifier(n.left)){
         return node(n,{op:'assign',id:id(n.left),value:{op:'binary',operator:op[0],left:expr(n.left),right:expr(n.right)}});
@@ -87,29 +141,64 @@ export function extractHIR(file) {
     if(ts.isCallExpression(n))return node(n,{op:'eval',value:expr(n)});
     fail(n,'unsupported statement expression');
   }
-  function stmts(n){
-    if(ts.isBlock(n))return n.statements.flatMap(stmts);
+  // Lower scalar early returns to an ordinary verified loop exit and
+  // propagate the return flag through enclosing loops. No hidden heap exit.
+  let early=null;
+  function loopReturn(n,depth=0){
+    if(ts.isReturnStatement(n))return depth>0;
+    const d=depth+(ts.isForStatement(n)||ts.isWhileStatement(n)?1:0);
+    return !!ts.forEachChild(n,x=>loopReturn(x,d)||undefined);
+  }
+  function afterLoop(n,outer){
+    if(!early||!loopReturn(n))return [];
+    return [node(n,{op:'if',cond:{op:'var',id:early.flag},yes:[outer?node(n,{op:'break'}):node(n,{op:'return',value:{op:'var',id:early.result}})],no:[]})];
+  }
+  function stmts(n,loop=null){
+    if(ts.isBlock(n))return n.statements.flatMap(x=>stmts(x,loop));
+    if(ts.isBreakStatement(n)||ts.isContinueStatement(n)){
+      if(!loop||n.label)fail(n,'only unlabeled loop exits supported');
+      if(ts.isBreakStatement(n))return [node(n,{op:'break'})];
+      return [...(loop.increment?[effect(loop.increment)]:[]),node(n,{op:'continue'})];
+    }
     if(ts.isVariableStatement(n))return declarations(n.declarationList);
     if(ts.isExpressionStatement(n))return [effect(n.expression)];
-    if(ts.isReturnStatement(n)&&n.expression)return [node(n,{op:'return',value:expr(n.expression)})];
-    if(ts.isIfStatement(n))return [node(n,{op:'if',cond:expr(n.expression),yes:stmts(n.thenStatement),no:n.elseStatement?stmts(n.elseStatement):[]})];
-    if(ts.isWhileStatement(n))return [node(n,{op:'while',cond:expr(n.expression),body:stmts(n.statement)})];
+    if(ts.isReturnStatement(n)&&n.expression){
+      if(loop&&early)return [node(n,{op:'assign',id:early.result,value:expr(n.expression)}),node(n,{op:'assign',id:early.flag,value:{op:'bool',value:true}}),node(n,{op:'break'})];
+      return [node(n,{op:'return',value:expr(n.expression)})];
+    }
+    if(ts.isIfStatement(n))return [node(n,{op:'if',cond:expr(n.expression),yes:stmts(n.thenStatement,loop),no:n.elseStatement?stmts(n.elseStatement,loop):[]})];
+    if(ts.isWhileStatement(n))return [node(n,{op:'while',cond:expr(n.expression),body:stmts(n.statement,{increment:null})}),...afterLoop(n,loop)];
     if(ts.isForStatement(n)){
       const init=n.initializer?(ts.isVariableDeclarationList(n.initializer)?declarations(n.initializer):[effect(n.initializer)]):[];
-      const body=stmts(n.statement);
+      const body=stmts(n.statement,{increment:n.incrementor});
       if(n.incrementor)body.push(effect(n.incrementor));
-      return [node(n,{op:'block',body:[...init,node(n,{op:'while',cond:n.condition?expr(n.condition):{op:'bool',value:true},body})]})];
+      return [node(n,{op:'block',body:[...init,node(n,{op:'while',cond:n.condition?expr(n.condition):{op:'bool',value:true},body}),...afterLoop(n,loop)]})];
     }
     fail(n,'unsupported statement '+ts.SyntaxKind[n.kind]);
   }
-  const functions=[];
-  for(const n of sf.statements){
+  const functions=[],inline_functions=[];
+  for(const source of modules){
+   sf=source;
+   for(const n of sf.statements){
     if(!ts.isFunctionDeclaration(n))continue;
+    const exported=source===entry&&!!n.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword);
+    const functionName=funcs.get(checker.getSymbolAtLocation(n.name));
+    if(!exported&&(!primitive(n.type)||n.parameters.some(p=>!primitive(p.type)))){
+      const params=n.parameters.map(p=>{if(!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken)fail(p,'unsupported inline parameter');return id(p.name);});
+      inline_functions.push({name:functionName,params,body:stmts(n.body)});continue;
+    }
     const params=n.parameters.map(p=>{
       if(!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken)fail(p,'unsupported parameter');
       return {id:id(p.name),kind:kind(p.type)};
     });
-    functions.push({name:n.name.text,exported:!!n.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword),params,ret:kind(n.type),body:stmts(n.body)});
+    const ret=kind(n.type);
+    if(loopReturn(n.body)&&(ret==='num'||ret==='bool')){
+      early={flag:next++,result:next++};
+      const prefix=[node(n,{op:'let',id:early.flag,mutable:true,value:{op:'bool',value:false}}),node(n,{op:'let',id:early.result,mutable:true,value:ret==='num'?num(0):{op:'bool',value:false}})];
+      try{functions.push({name:functionName,exported,params,ret,body:[...prefix,...stmts(n.body)]});}finally{early=null;}
+    }else functions.push({name:functionName,exported,params,ret,body:stmts(n.body)});
   }
-  return {version:1,functions};
+  }
+  const sources=modules.map(src=>({path:path.relative(process.cwd(),src.fileName),sha256:createHash('sha256').update(src.text).digest('hex')}));
+  return {version:1,functions,inline_functions,dependencies:{sources,imports}};
 }

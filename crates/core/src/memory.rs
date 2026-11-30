@@ -25,14 +25,24 @@ pub struct FunctionPlan{
     pub name:String,pub objects:BTreeMap<usize,Object>,pub regions:Vec<Region>,
     pub frame_bytes:usize,pub unshared_bytes:usize,pub heap_sites:usize,pub elided_sites:usize,
     pub strategy:String,
+    #[serde(default)]pub owned_sites:Vec<usize>, #[serde(default)]pub owned_frame_bytes:usize,
 }
 #[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
 pub struct ModulePlan{pub version:u32,pub mode:Mode,pub frame_budget:usize,pub functions:Vec<FunctionPlan>}
 #[derive(Default)]
-struct Facts{fields:BTreeMap<usize,BTreeSet<(String,Kind)>>,conflicts:BTreeSet<(usize,usize)>}
+struct Facts{fields:BTreeMap<usize,BTreeSet<(String,Kind)>>,conflicts:BTreeSet<(usize,usize)>,indexed:BTreeMap<usize,usize>,owned:BTreeSet<usize>,hot:BTreeMap<usize,u64>}
 fn pair(a:usize,b:usize)->(usize,usize){(a.min(b),a.max(b))}
-fn scan(xs:&[Inst],live:&mut BTreeSet<usize>,f:&mut Facts){
-    for x in xs{match x{
+fn scan(xs:&[Inst],live:&mut BTreeSet<usize>,f:&mut Facts,weight:u64){
+    for x in xs{
+        let access=match x{
+            Inst::Alloc{object}=>Some((*object,32)),
+            Inst::Store{object,value,..} if value.scalar().is_some()=>Some((*object,1)),
+            Inst::Load{object,..}|Inst::IndexLoad{object,..}|Inst::IndexStore{object,..}=>Some((*object,1)),
+            _=>None,
+        };
+        if let Some((id,cost))=access{let h=f.hot.entry(id).or_default();*h=h.saturating_add(weight.saturating_mul(cost));}
+        match x{
+        Inst::OwnedAlloc{object,..}=>{f.owned.insert(*object);f.fields.entry(*object).or_default();live.insert(*object);}
         Inst::Alloc{object}=>{
             f.fields.entry(*object).or_default();
             for &id in live.iter(){f.conflicts.insert(pair(id,*object));}
@@ -40,18 +50,24 @@ fn scan(xs:&[Inst],live:&mut BTreeSet<usize>,f:&mut Facts){
         }
         Inst::Store{object,field,value}=>if let Some(v)=value.scalar(){f.fields.entry(*object).or_default().insert((field.clone(),v.kind));},
         Inst::Load{object,field,dst}=>{f.fields.entry(*object).or_default().insert((field.clone(),dst.kind));}
+        Inst::IndexLoad{object,len,..}|Inst::IndexStore{object,len,..}=>{let n=f.indexed.entry(*object).or_default();*n=(*n).max(*len);}
         Inst::Release{drop,..}=>for id in drop{live.remove(id);},
-        Inst::If{yes,no,..}=>{scan(yes,&mut live.clone(),f);scan(no,&mut live.clone(),f);}
-        Inst::Loop{header,body,..}=>{scan(header,&mut BTreeSet::new(),f);scan(body,&mut BTreeSet::new(),f);}
+        Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{scan(yes,&mut live.clone(),f,weight);scan(no,&mut live.clone(),f,weight);}
+        Inst::Loop{header,body,..}=>{let w=weight.saturating_mul(8).min(4096);scan(header,&mut live.clone(),f,w);scan(body,&mut live.clone(),f,w);}
         _=>{}
     }}
 }
-fn facts(f:&cir::Function)->Facts{let mut facts=Facts::default();scan(&f.body,&mut BTreeSet::new(),&mut facts);facts}
+fn facts(f:&cir::Function)->Facts{let mut facts=Facts::default();scan(&f.body,&mut BTreeSet::new(),&mut facts,1);facts}
 pub fn width(k:Kind)->usize{if k==Kind::Num{8}else{1}}
 fn align(x:usize,a:usize)->usize{(x+a-1)/a*a}
 fn layout(fields:&BTreeSet<(String,Kind)>)->Object{
     let mut sorted:Vec<_>=fields.iter().cloned().collect();
-    sorted.sort_by(|a,b|width(b.1).cmp(&width(a.1)).then_with(||a.cmp(b)));
+    // Dense numeric elements precede metadata and follow numeric index order.
+    fn key(x:&(String,Kind))->(usize,usize,usize,&str,Kind){
+        let index=x.0.strip_prefix("$axs$").and_then(|s|s.parse::<usize>().ok());
+        (8-width(x.1),usize::from(index.is_none()),index.unwrap_or(0),&x.0,x.1)
+    }
+    sorted.sort_by(|a,b|key(a).cmp(&key(b)));
     let mut end=0;let mut fs=Vec::new();
     for (name,kind) in sorted{let offset=align(end,width(kind));fs.push(Field{name,kind,offset});end=offset+width(kind);}
     Object{fields:fs,bytes:align(end,8),place:Place::Elided}
@@ -95,16 +111,38 @@ fn greedy_groups(ids:&[usize],objects:&BTreeMap<usize,Object>,f:&Facts)->Vec<Reg
     }
     out
 }
+// Choose whole interference-color groups under a stack budget. Exact
+// subset optimization for small problems; deterministic density heuristic
+// for larger ones. Cost is a static proxy, not a hardware timing estimate.
+fn select_groups(groups:&[Region],f:&Facts,budget:usize)->BTreeSet<usize>{
+    let weights:Vec<u64>=groups.iter().map(|g|g.members.iter().map(|id|f.hot.get(id).copied().unwrap_or(1)).fold(0,u64::saturating_add)).collect();
+    if groups.len()<=16{
+        let mut best=(0u64,0usize,0usize);
+        for mask in 0..(1usize<<groups.len()){
+            let mut bytes=0usize;let mut value=0u64;
+            for (i,g) in groups.iter().enumerate(){if mask&(1<<i)!=0{bytes=bytes.saturating_add(g.bytes);value=value.saturating_add(weights[i]);}}
+            if bytes<=budget&&(value>best.0||value==best.0&&bytes<best.1){best=(value,bytes,mask);}
+        }
+        return (0..groups.len()).filter(|i|best.2&(1<<i)!=0).collect();
+    }
+    let mut ids:Vec<_>=(0..groups.len()).collect();
+    ids.sort_by(|&a,&b|((weights[b] as u128)*(groups[a].bytes as u128)).cmp(&((weights[a] as u128)*(groups[b].bytes as u128))).then(a.cmp(&b)));
+    let mut left=budget;let mut selected=BTreeSet::new();
+    for i in ids{if groups[i].bytes<=left{left-=groups[i].bytes;selected.insert(i);}}
+    selected
+}
 fn calculate(p:&mut FunctionPlan){
     p.unshared_bytes=p.objects.values().map(|o|o.bytes).sum();
-    p.frame_bytes=p.regions.iter().map(|r|r.bytes).sum::<usize>()+p.objects.values().filter(|o|o.place==Place::Scalar).map(|o|o.fields.len()*8).sum::<usize>();
-    p.heap_sites=p.objects.values().filter(|o|o.place==Place::Heap).count();
-    p.elided_sites=p.objects.values().filter(|o|o.place==Place::Elided).count();
+    p.frame_bytes=p.owned_frame_bytes+p.regions.iter().map(|r|r.bytes).sum::<usize>()+p.objects.values().filter(|o|o.place==Place::Scalar).map(|o|o.fields.len()*8).sum::<usize>();
+    p.heap_sites=p.objects.values().filter(|o|o.place==Place::Heap).count()+if p.owned_frame_bytes==0{p.owned_sites.len()}else{0};
+    p.elided_sites=p.objects.values().filter(|o|o.place==Place::Elided).count()-p.owned_sites.len();
 }
 fn plan_function(f:&cir::Function,mode:Mode,target:Target,budget:usize)->Res<FunctionPlan>{
     let fct=facts(f);
+    let owned_frame_bytes=if target==Target::Wasm{fct.owned.len().checked_mul(cir::OWNED_CAP*8).ok_or("owned frame overflow")?}else{0};
+    let budget=budget.checked_sub(owned_frame_bytes).ok_or("owned WASM arrays exceed frame budget")?;
     let mut p=FunctionPlan{name:f.name.clone(),objects:fct.fields.iter().map(|(&id,fs)|(id,layout(fs))).collect(),
-        regions:Vec::new(),frame_bytes:0,unshared_bytes:0,heap_sites:0,elided_sites:0,strategy:String::new()};
+        regions:Vec::new(),frame_bytes:0,unshared_bytes:0,heap_sites:0,elided_sites:0,strategy:String::new(),owned_sites:fct.owned.iter().copied().collect(),owned_frame_bytes};
     let ids:Vec<_>=p.objects.iter().filter(|(_,o)|o.bytes>0).map(|(&id,_)|id).collect();
     let exact=ids.len()<=14;
     let mut groups=if exact{exact_groups(&ids,&p.objects,&fct)}else{greedy_groups(&ids,&p.objects,&fct)};
@@ -128,10 +166,10 @@ fn plan_function(f:&cir::Function,mode:Mode,target:Target,budget:usize)->Res<Fun
         }
         Mode::Stack=>{
             groups.sort_by_key(|r|(r.bytes,r.members[0]));
-            let mut used=0usize;
-            for r in groups{
-                if r.bytes<=budget.saturating_sub(used){
-                    let region=p.regions.len();used+=r.bytes;
+            let selected=select_groups(&groups,&fct,budget);
+            for (i,r) in groups.into_iter().enumerate(){
+                if selected.contains(&i){
+                    let region=p.regions.len();
                     for id in &r.members{p.objects.get_mut(id).unwrap().place=Place::Stack{region};}
                     p.regions.push(r);
                 }else{
@@ -139,7 +177,7 @@ fn plan_function(f:&cir::Function,mode:Mode,target:Target,budget:usize)->Res<Fun
                     for id in r.members{p.objects.get_mut(&id).unwrap().place=Place::Heap;}
                 }
             }
-            p.strategy=if exact{"exact-weighted-coloring"}else{"greedy-weighted-coloring"}.into();
+            p.strategy=if exact{"exact-coloring-hot-budget"}else{"greedy-coloring-hot-budget"}.into();
         }
         Mode::Auto=>unreachable!(),
     }
@@ -150,7 +188,7 @@ pub fn synthesize(m:&Verified<'_>,target:Target,mode:Mode,budget:usize)->Res<Mod
     let p=ModulePlan{version:1,mode,frame_budget:budget,functions:m.module().functions.iter().map(|f|plan_function(f,mode,target,budget)).collect::<Res<_>>()?};
     verify(m,target,mode,budget,&p)?;Ok(p)
 }
-fn occupancy(xs:&[Inst],p:&FunctionPlan,active:&mut BTreeMap<usize,usize>)->Res<()>{
+fn occupancy(xs:&[Inst],p:&FunctionPlan,active:&mut BTreeMap<usize,usize>,back:&BTreeMap<usize,usize>)->Res<()>{
     for x in xs{match x{
         Inst::Alloc{object}=>if let Place::Stack{region}=p.objects[object].place{
             if active.insert(region,*object).is_some(){return Err("overlapping live objects share a physical region".into());}
@@ -160,12 +198,12 @@ fn occupancy(xs:&[Inst],p:&FunctionPlan,active:&mut BTreeMap<usize,usize>)->Res<
                 if active.remove(&region)!=Some(*object){return Err("invalid region occupancy at release".into());}
             }
         },
-        Inst::If{yes,no,..}=>{occupancy(yes,p,&mut active.clone())?;occupancy(no,p,&mut active.clone())?;}
+        Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{occupancy(yes,p,&mut active.clone(),back)?;occupancy(no,p,&mut active.clone(),back)?;}
         Inst::Loop{header,body,..}=>{
-            if !active.is_empty(){return Err("region survives loop entry".into());}
-            occupancy(header,p,&mut BTreeMap::new())?;occupancy(body,p,&mut BTreeMap::new())?;
+            occupancy(header,p,&mut active.clone(),active)?;occupancy(body,p,&mut active.clone(),active)?;
         }
-        Inst::Continue|Inst::Return{..}=>if !active.is_empty(){return Err("region remains occupied at control-flow exit".into());},
+        Inst::Continue|Inst::Break=>if active!=back{return Err("region occupancy changes at loop backedge".into());},
+        Inst::Return{..}=>if !active.is_empty(){return Err("region remains occupied at return".into());},
         _=>{}
     }}
     Ok(())
@@ -174,6 +212,8 @@ pub fn verify(m:&Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan
     if p.version!=1||p.mode!=mode||p.frame_budget!=budget||budget>64*1024*1024||p.functions.len()!=m.module().functions.len(){return Err("memory plan version, mode or function count mismatch".into());}
     for (f,plan) in m.module().functions.iter().zip(&p.functions){
         let fact=facts(f);
+        let owned_frame_bytes=if target==Target::Wasm{fact.owned.len().checked_mul(cir::OWNED_CAP*8).ok_or("owned frame overflow")?}else{0};
+        if plan.owned_sites!=fact.owned.iter().copied().collect::<Vec<_>>()||plan.owned_frame_bytes!=owned_frame_bytes||owned_frame_bytes>budget{return Err("invalid owned array storage accounting".into());}
         if f.name!=plan.name||plan.objects.len()!=fact.fields.len(){return Err("memory plan object set mismatch".into());}
         for (&id,expected) in &fact.fields{
             let o=plan.objects.get(&id).ok_or("missing object layout")?;
@@ -189,6 +229,13 @@ pub fn verify(m:&Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan
             }
             ranges.sort();if ranges.windows(2).any(|w|w[0].1>w[1].0){return Err("overlapping layout fields".into());}
             if (o.place==Place::Elided)!=o.fields.is_empty()||o.fields.is_empty()&&o.bytes!=0{return Err("invalid elided object".into());}
+            if let Some(&len)=fact.indexed.get(&id){
+                if !matches!(o.place,Place::Scalar){
+                    for i in 0..len{
+                        if !o.fields.iter().any(|f|f.name==format!("$axs${i}")&&f.kind==Kind::Num&&f.offset==i*8){return Err("indexed elements must be contiguous".into());}
+                    }
+                }
+            }
             if o.place==Place::Heap&&target==Target::Wasm{return Err("wasm cannot use heap plan".into());}
             if o.place!=Place::Elided&&match mode{Mode::Scalar=>o.place!=Place::Scalar,Mode::Heap=>o.place!=Place::Heap,Mode::Auto|Mode::Stack=>false}{return Err("placement violates memory mode".into());}
         }
@@ -206,7 +253,7 @@ pub fn verify(m:&Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan
         for (&id,o) in &plan.objects{if matches!(o.place,Place::Stack{..})&&!members.contains(&id){return Err("missing region member".into());}}
         let mut checked=plan.clone();calculate(&mut checked);
         if checked.frame_bytes!=plan.frame_bytes||checked.unshared_bytes!=plan.unshared_bytes||checked.heap_sites!=plan.heap_sites||checked.elided_sites!=plan.elided_sites||checked.frame_bytes>budget{return Err("invalid memory plan resource accounting".into());}
-        occupancy(&f.body,plan,&mut BTreeMap::new())?;
+        occupancy(&f.body,plan,&mut BTreeMap::new(),&BTreeMap::new())?;
     }
     Ok(())
 }
@@ -226,6 +273,12 @@ mod tests{
         let f=&mut p.functions[0];f.regions=vec![Region{members:vec![0,1,2],bytes:8}];
         for o in f.objects.values_mut(){o.place=Place::Stack{region:0};}calculate(f);
         assert!(verify(&v,Target::Native,Mode::Stack,1024,&p).is_err());
+    }
+    #[test]fn budget_keeps_hot_group_instead_of_small_cold_group(){
+        let groups=vec![Region{members:vec![0],bytes:8},Region{members:vec![1],bytes:16},Region{members:vec![2],bytes:8}];
+        let mut facts=Facts::default();facts.hot.extend([(0,3),(1,100),(2,4)]);
+        assert_eq!(select_groups(&groups,&facts,16),BTreeSet::from([1]));
+        assert_eq!(select_groups(&groups,&facts,24),BTreeSet::from([1,2]));
     }
     #[test]fn frame_budget_fallback(){
         let m=module();let v=cir_verify::verify(&m).unwrap();

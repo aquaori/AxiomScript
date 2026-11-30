@@ -1,42 +1,35 @@
 # Research status
 
-This is a bounded executable prototype, not a completed research language.
+Bounded research compiler. No claim of complete TypeScript compatibility or end-to-end formal correctness.
 
-| Research goal | Implemented | Remaining |
+## Acceptance
+
+- [CI 46326184172](https://github.com/aquaori/AxiomScript/actions/runs/46326184172), commit bd85571: Linux native/WASM, Windows and Lean all passed.
+- Dynamic finite heap-edge domains: 36 differential cases.
+- Runtime-owned Float64Array: 40 differential cases; explicit native allocation/free and bounded WASM capacity.
+- Transitive effects and structured reference helpers: 10 differential cases.
+- Nullable finite aliases and heap edges: 10 differential cases.
+- Unique scalar-record replacement: six differential cases, one allocation across 100 iterations; escaping identity remains rejected.
+- Nested break/continue: 16 differential cases with release accounting.
+- PAC contextual query index, hotness-aware JRRS budget selection and bounded Agent verifier feedback covered by full regression.
+- New formal may-edge and tag-dispatch lemmas passed Lean.
+- Scalar early return through nested loops: 10 differential cases, full CI passed.
+
+## Remaining research gates
+
+| Area | Implemented | Open |
 |---|---|---|
-| TS frontend and native compiler | TS compiler API, Rust HIR/CIR, direct LLVM | Wider syntax, modular compilation, reference-valued ABI |
-| PRF | exact path graph cuts, finite-world solver, BDD guarded solver and release audit | symbolic heap extraction at joins, scalable loop heap abstraction |
-| JRRS | scalar replacement, elision, checked layouts, exact/greedy frame region reuse, explicit heap fallback | jointly search release frontier and layout, cost calibration, SMT, dynamic allocations |
-| PAC | durable graph proof cache, exact witnesses checked on load/hit | semantic dependency graph, persistent incremental compilation, measurements isolating proof costs |
-| Formal verification | abstract and guarded cut soundness in Lean | executable operational semantics and refinement theorems for all compiler passes |
-| Agent | bounded opt-in layout proposals, checked by Rust; compile-validated source suggestion | real provider trials, counterexample feedback, verified generalized rewrite learning |
-| Targets | native 64-bit, WASM; Node-API wrapper and Windows smoke CI | Electron integration, Windows addon, macOS validation, robust standalone distribution |
-| Evaluation | finite-world exhaustive oracle, generated tests, differential tests, small benchmarks | representative application corpus, peak RSS, compilation scaling, GC pressure and statistical analysis |
+| P0 / PRF | shared continuation, finite alias domains including null, conservative mutable heap edges, stable-topology loop invariants, unique record reuse, break/continue | arbitrary dynamically growing heap, escaping per-iteration identity, precise predicate edge/root correlation, general CFG/SSA and proof of abstraction |
+| P1 | fixed arrays, borrowed buffers, runtime-sized owned Float64Array, relative modules, structured internal reference helpers and transitive field effects | arbitrary owned collections, generic reference ABI, parameter-sensitive effect summaries, exceptions, unrestricted reference returns |
+| JRRS | bounded release/layout search, region reuse, identity-erasure optimization, static hotness-aware frame budget | calibrated cost models, general dynamic regions, SIMD/SoA transformations, scalable solver |
+| PAC | exact graph witness reuse/repair and persisted query-to-witness index | full dependency-aware incremental compiler, proof amortization scaling measurements |
+| Formal | graph, heap transition, region, loop, index and conservative reachability specification lemmas | executable TS semantics and refinement proofs for actual lowering/checker/LLVM |
+| Agent | verified candidate search and bounded diagnostic feedback | real external provider evaluation, generalized rewrite learning |
+| Toolchain | native/WASM/addon, ABI manifests and checked WASM handles | packaging, Windows addon, Electron validation, IDE/debugging |
+| Evaluation | Aevia initial geometry benchmark and independent differential tests | full Aevia module benchmark, representative corpus, allocation/GC/RSS and compile scaling |
 
-## Trusted computing base
+## Safety and semantic boundary
 
-The TypeScript frontend, HIR lowering, CIR checker, BDD release audit, layout
-checker, LLVM emission, linker and target runtime remain trusted. The formal
-cut theorem establishes an abstract property only. The CIR interpreter provides
-an executable testing oracle, not a proof of source equivalence. Model responses
-are untrusted proposals. Unsupported input is rejected rather than emitted with
-unchecked memory operations.
+Finite reference domains are overapproximations; runtime tags retain identity. The cut checker verifies conservative graph safety, not correctness of source-to-tag lowering. Objects escaping a loop with newly allocated identity are rejected except for identity-erased scalar records. The owned Float64Array implementation supports lengths after truncation from 0 to 4096 (NaN maps to zero); unsupported lengths trap in generated code, including native process termination, rather than reproducing JavaScript RangeError handling. This is an experimental bounded contract, not a general-purpose addon API. WASM reserves 32768 logical bytes per owned site; the reported frame budget does not include all stack overhead. Native raw callers must obey allocation extent contracts. Host buffers cannot escape. No general GC is emitted.
 
-## Current bounded assumptions
-
-Single module, no external or reference-valued calls. Fixed-field local objects
-and statically distinguished sites. No loop-carried live heap, no exceptions,
-no asynchronous or concurrent operations. Logical allocations and releases
-are checked on represented paths; termination and recursion depth are not
-established. A proof cache entry may be reused only after validation of the
-current graph and ordered witness. Layout plans must pass independent replay.
-
-## Next research gate
-
-Extend CIR to control-flow joins with guarded alias sets, then prove that
-abstract states soundly approximate an executable TS subset. Preserve identity
-and mutation effects across joins and loop fixed points. Compare path cloning,
-BDD and conservative join strategies on growing programs before adding
-aggressive optimization. Keep the interpreter and differential tests as a
-regression oracle. Only after this gate, expand interprocedural heap effects
-and verify new release/representation synthesis strategies.
+The frontend, lowering, verifier, symbolic audit, memory planner/checker, backend, linker and host interface remain trusted. Lean theorems establish abstract obligations and are not an end-to-end refinement proof. Completion percentages are subjective and not acceptance tests. P0/P1 remain incomplete. See [DEVLOG.md](DEVLOG.md) for cross-session history and acceptance checkpoints.

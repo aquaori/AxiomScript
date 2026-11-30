@@ -1,0 +1,154 @@
+# AxiomScript (AXS) 研发日志与跨会话接力档案
+
+更新时间：2026-11-30（北京时间）；版本：DEVLOG-001。
+代码仓库：https://github.com/aquaori/AxiomScript
+开发分支：feat/verified-ir；PR #2：https://github.com/aquaori/AxiomScript/pull/2
+最后确认全量 CI 通过的代码提交：bd855713bc4194309249924d94e98a99a8f144d4。
+验收流水线：https://github.com/aquaori/AxiomScript/actions/runs/46326184172
+截至撰写，后续 README、STATUS 的文档提交已推送，未合并 main；文档提交不改变代码验收基线。
+
+## 0. 接力约定
+
+本文件是累积研发日志，必须在每一轮涉及 AXS 的开发任务结束前增量更新、推送到开发分支，并向用户交付最新版文件。新会话先读本文件、docs/STATUS.md、原始研究 HTML 和实际源码，再查询 PR head、CI 及失败日志，不能直接相信上一次总结的完成度。保留历史记录；纠正错误时新增更正，不悄悄抹掉历史。区分已提交、已通过测试、模型定理、研究假设、未验证性能结论。
+
+用户要求持续开发，尽量在同一轮完成有意义的完整研发与验收；不以阶段性跑通或特例作为全部交付。原任务是完成 P0、P1，推动基础架构、PRF、JRRS、PAC 等核心模块至少达到原成熟度估计的 60%，形式化证明、TS 覆盖、性能及工程生态达到 40%–50%。数字是主观工程估计，不能替代验收项。优先通用编译能力；禁止针对 Aevia 特判或专门硬编码来美化性能。没有用户授权不合并 main、不发正式 release。上下文实际剩余容量无法查询，日志是恢复依据。
+
+## 1. 项目背景与目标演化
+
+最初问题：能否让 JS/TS 静态编译为类似 C 的 EXE 或本地核心库，在汇编层明确内存操作，不携带 GC，并获得接近 C 的性能？用户提出 OwnerScript (OS)，最初考虑自动从 TS 推导 Rust 式所有权；开发者继续写 TS，OS 仅作为编译器内部语言。无法证明时给源码诊断或由 AI 提出可审核修改。后续为了避免 OS 与操作系统缩写冲突，命名为 AxiomScript (AXS)。目标包括原生 EXE/ELF、Node-API/Electron 高性能模块和 WASM；宿主 JS 引擎仍可有 GC。
+
+用户提出借鉴 Deplens 的静态证据链、Agent 复核和 Harness，将 AI 变为编译候选生成器。研究随后不再要求固定所有权模型：TS 本就允许别名、共享可变对象和引用环，编译器可联合选择标量替换、栈、堆、区域、索引等内存表示，独立证明生命周期与访问安全。严格模式禁止追踪式 GC、运行时引用计数和静默 JS 回退；允许明确的分配、free、区域重置、边界检查。不能证明就拒绝，不得假设任何 AI 输出正确。TS 类型检查不是完整运行时语义证明。
+
+用户希望达到论文级研究深度，允许重新设计方法。科研方向必须通过实际实现、反例、消融、形式化及相关工作比较验证，不能借外部 AI 数学突破的说法证明本项目正确或原创。论文级原创性目前尚未建立。
+
+## 2. 原始理论研究
+
+完整原始文件：docs/OwnerScript-Research-Prototype.html（保留原名，包含 SVG、理论、实验源码、结果和文献链接）。原始实验：research/ownerscript_frontier_experiment.py；原始 JSON 可从 HTML 导出。以下是接力必需的理论摘要。
+
+### 2.1 PRF：Predicate-based Reclamation Frontier（谓词化回收前沿）
+
+在程序点 p，将堆视为图 G=(V,E)，R 为全部活跃根（局部、全局、栈、闭包及宿主持有等）。L=Reach(G,R)；可释放集合 D 必须与 L 不相交，还须证明对象已分配、未释放、访问边界正确，并且不存在隐藏根或引用伪造、回收不可观察。安全性与资源进展分开：永远不释放虽然避免提前释放，却可能无界增长。
+
+保守分析使用包含真实边与根的图；具体可达集合包含于抽象可达集合。若一个抽象分配点代表多个动态实例，还需证明实际释放单元及实例映射正确，不能仅凭抽象点不可达直接 free。
+
+路径相关根谓词 rho(v)、边谓词 phi(u,v)，可达谓词 lambda(v) 是最小不动点：
+
+    lambda(v) = rho(v) OR OR_(u,v in E) (lambda(u) AND phi(u,v))
+
+固定任意合法谓词赋值，该方程退化为普通图可达性。条件互斥的根与边不能错误拼接。回收条件是已分配且未释放并且 NOT lambda(v)；仅当可安全重建条件时生成条件回收。可使用 bitmask、BDD、SMT 和抽象域控制爆炸。循环需要初始与归纳保持、退出与资源证明。
+
+证书：保留集 S 包含 R，对所有现存边闭合，且 S 与 D 不相交。若存在从根到 D 的路径，必然穿过闭合边界，矛盾。验证器可只检查这些局部条件；若再用从根构造的见证证明 S 的每个节点可达，则可得精确性。图中不可达环可整体回收，无须引用计数。
+
+最小成本证书：候选图加超级源和汇；已证不存在的根/对象边赋非负证明成本，真实或未知边及目标到汇的边赋无穷容量。最小 s-t 割给出固定可加成本模型的最低成本证书；共享引理、非加性成本和真实 SMT 时间仍需研究。
+
+### 2.2 JRRS：联合回收与表示合成
+
+联合选择区域映射 pi、事件调度 sigma、物理表示 tau 和证明 P，使目标 J 最小：
+
+    J = alpha*T_exec + beta*M_peak + gamma*T_compile + eta*C_proof + zeta*C_modify
+
+可采用归一化权重或 Pareto 前沿；安全、语义保持、无 GC/RC 和资源约束属于硬约束。候选包括栈、独立堆、区域、标量替换、AoS/SoA、稳定句柄、条件回收及存储复用。目标函数的代理指标不能当作实际运行时间。区域内可有共享及环，但退出时必须证明不存在逃逸引用，覆盖异常和宿主回调。
+
+### 2.3 PAC：证明摊销编译
+
+将昂贵证明搜索的成果转换成可独立重放的证书。缓存可验证的精确图可达见证；图修改后重放旧见证中仍成立的步骤，再传播补齐。进一步按函数/查询标识及源码、依赖、语义和版本建立增量关系；真正的全编译器查询缓存、规则归纳与摊销收益尚需证明和实测。命中缓存不等于可信。
+
+### 2.4 AI Harness 与理论限制
+
+Agent 可提出不变量、布局、回收计划、源码修改和优化候选；通过确定性验证器，失败反馈反例或诊断，超预算时退回静态候选或拒绝。源码改写成功编译不代表语义等价，必须人工审查或另有等价证明。未来考虑 CEGIS、SMT、可复用规则的验证及锁定重放。真实模型评估需要同预算静态/SMT/AI 对照。
+
+任意程序未来使用精确判定与停机问题相关，不存在对任意 TS 程序总终止且精确的分析器。排除 eval、Proxy、动态原型、WeakRef/FinalizationRegistry 等未知或可观察回收行为；闭包、异常、async、并发、FFI 等需另建模型。浮点保留 JS number 双精度、NaN、负零；不得偷偷使用 fast-math 改语义。
+
+相关工作：Tofte–Talpin 区域推导、Static Capabilities、Uniqueness Inference、Perceus、Access Graphs、Heap Space Separation Logic、Thresher、FastCheck、SAT Modulo Monotonic Theories、CFL-Reachability 最小割、Alive2、LLM-VeriOpt。PRF/JRRS/PAC 是项目研究命名，现有概念本身并非首创。原始 HTML 有完整链接。
+
+## 3. 理论实验（原型阶段）
+
+原始 Python 实验独立枚举简单路径作为 oracle，三对象六条非自环边，八种根集合。单世界 512 个图，双世界 262144 个有序组合，1572864 个世界–对象状态。精确不可达 393216；简单并集分析识别 54528，谓词分析识别全部 393216，错误释放 0；额外无条件释放机会 21888 个组合–对象槽位，涉及 18048 个组合；1152 项可达对象的非法释放主张对所有候选保留集都被拒绝。该数据仅支持有限图快照结论，不代表任意 TS 或运行时安全证明。
+
+最小割实验 384 项任务，与独立穷举最低成本不符 0；完整不存在边事实 2232 项，最小割证书 1200 项，减少 1032 项（46.2%）。这是单位成本下证书事实数量的下降，非编译或运行加速。原型文档整理时复跑与 JSON 一致。
+
+原始建议 P0–P6：形式语义、参考解释器、静态分析、证书与回收、JRRS、后端、AI 与评估。后续对话中的 P0/P1 是重新聚焦后的工程验收目标（动态引用/控制流/循环，通用数据结构/跨函数/模块/ABI），不能混淆为原始阶段已全部完成。
+
+## 4. 实际编译器架构及文件地图
+
+主链：TypeScript AST + checker (Node) -> HIR -> Rust lower -> CIR -> 独立 CIR replay + BDD allocation/release audit -> JRRS plan + 独立 layout replay -> LLVM IR -> Clang/LLD -> native、WASM、Node-API。PRF/PAC 在 lowering 生成和验证图回收证书。早期 bootstrap C bridge (src/cli.mjs) 仍可作为对照，不是主编译器；原生函数体直接生成 LLVM，C 只用于 native CLI 或 addon 包装。
+
+- src/frontend.mjs：TS 受限语义提取、作用域及相对模块解析，HIR。
+- crates/core/src/hir.rs、lower.rs、cir.rs：类型化 HIR、控制流和堆形状分析、CIR。
+- crates/core/src/cir_verify.rs、symbolic.rs：独立类型/时间安全重放和 BDD 覆盖审计。
+- crates/core/src/pac.rs：精确可达证明、缓存、增量修复、查询依赖索引。
+- crates/core/src/memory.rs、schedule.rs：区域干涉、加权布局、联合回收调度及热点预算。
+- crates/core/src/effects.rs、reuse.rs：传递性副作用和唯一记录身份擦除。
+- crates/core/src/llvm.rs、batch.rs：直接 LLVM 降低、批处理 ABI。
+- src/interpret.mjs：CIR 参考解释器，fuel 限制；与 JS/native/WASM 差分。
+- src/axs.mjs、addon.mjs、metadata.mjs、wasm-host.mjs：CLI、原生扩展、类型声明、构建清单、安全 WASM 句柄。
+- src/explore.mjs：候选布局的静态基线与可选 Agent 提议/反馈；模型无任意代码执行权限。
+- formal/Frontier.lean：抽象图、堆、区域、循环、索引、保守图及标签定理；不是 Rust/LLVM 实现的 refinement proof。
+- tests/：差分、伪造证书、ABI、语义负例及工具链回归。
+- benchmarks/aevia/：固定上游文件及来源哈希、C/Rust 参考实现、实测脚本。
+- docs/STATUS.md、AEVIA-BENCHMARK.md、PRF.md、JRRS.md、PAC.md、JRRS-JOINT.md、PAC-DELTA.md、FORMAL.md：状态、研究边界与技术细节。
+
+建议运行：npm install --ignore-scripts；cargo build --release --bins；cargo test --release；npm test；npm run test:ir；按 .github/workflows/ci.yml 顺序运行所有专项测试。构建示例：node src/axs.mjs build examples/loops.ts --target wasm --out build/loops.wasm；目标 addon 输出 .node；native 指定 --entry。支持 check/hir/analyze/emit/verify/build/dev/explore/repair，--memory auto|scalar|stack|heap，--frame-budget，--cache，--plan，--batch on，--joint on，--opt 0..3。依赖 Node 20+、Rust stable、Clang 17+、LLD；Windows 需要 MSVC。模型默认不开启，显式授权后才配置 AXS_AGENT_ENDPOINT / AXS_AGENT_MODEL / AXS_AGENT_API_KEY。
+
+## 5. 研发历史及已验收进展
+
+### 5.1 前序开发（截至 7c32859）
+
+初始 PR #1 已合并；PR #2 在 feat/verified-ir 持续研发。基础编译器实现原生及 WASM、直接 LLVM、显式对象分配和回收；有限世界/BDD、独立 CIR 验证、精确图证书及 PAC 缓存；固定对象拓扑、控制流共享续体、循环携带堆形状、引用身份合流。JRRS 加入存储消除、标量替换、区域复用、加权分配。后续支持固定数组、Float64Array 动态索引（读需显式 fallback）、Node-API 借用外部缓冲区、重叠视图、零拷贝写入、WASM 驻留数据；跨函数引用内联和模块导入，ABI 清单、声明、WASM 宿主句柄。
+
+PAC 增量见证修复 1024 次图修改与独立求解一致。JRRS 联合搜索提前回收/拆分释放并重新分配区域；小型测试对象 frame 16→8 字节，存活对象指令步数 13→6，均为逻辑成本指标。Lean 已有图割、堆状态、区域、循环归纳和索引上界。前序基线 6bb91be：21 Rust 测试、151 native、599 WASM 与 599 CIR 基础/生成式差分、168 数组索引差分。7c32859（CI 46304085668）惰性条件表达式和副作用短路求值全绿。
+
+### 5.2 本轮开发（2026-11-30，PR #2）
+
+| 提交 | 能力和验收 |
+|---|---|
+| 381dcdc | 有限动态引用边：运行时标签记录身份，合成 may-edge 给回收检查器；36 差分通过 |
+| 837120b / e30efa8 | 自有运行时长度 Float64Array；native malloc/free，WASM 有界栈；40 差分通过。首轮失败是空循环预言机 -0/+0，改用真实循环求值 |
+| 490f9a2 / d899b05 | 传递性字段效果、带分支与循环的引用参数 helper；修复嵌套合流错误生成未变化别名的新标签；10 差分通过 |
+| 6e59cce | 持久化 PAC 函数/查询序号到见证映射，验证旧缓存引用、修复相关图；暖缓存和标量编辑各 39 个 query hits |
+| d600dc9 | JRRS 静态循环热点预算、最多 16 个组精确子集优化、规模更大密度启发式；Agent 验证错误反馈有限修复、拒绝重复/离线候选；测试通过 |
+| 41547ea | null 有限域、null sentinel、局部 guard 收窄；10 差分通过 |
+| 5173ea9 | 唯一标量记录身份擦除，循环内替换时同时求值所有新字段再写入同一记录；100 次循环只 1 次分配，6 差分及逃逸负例通过 |
+| f7e2c7c | 嵌套 break/continue、for continue 执行 increment、生命周期边界验证；16 差分通过 |
+| b9d398a | Lean reach_mono、may_edge_cut_sound、tag_dispatch_exact、nonnull_guard；检查通过 |
+| bd85571 | 标量嵌套提前返回：将返回值和标志通过逐层循环退出传播；10 差分通过 |
+| 4b9aead / ab8b9a6 | 更新 STATUS、README 的验证边界及支持语义；引入本文件链接 |
+
+最终验收 CI 46326184172 的 Linux Native/WASM、Windows Native、Lean 三条链路全部成功；22 项 Rust 测试。上表新增能力已全部包含在这次 CI。专项测试包括固定引用 24 分支、8 差分；168 索引、36 动态边、40 自有数组、10 effects、10 nullable、6 reuse、16 break/continue、10 nested return。另有借用视图、模块、Joint、PAC、Agent 和伪造证书测试。不要将各套互有重叠的样本数随意相加为独立覆盖率。
+
+## 6. Aevia 工程对照实测
+
+来源：aquaori/aevia commit 8e2f00bab647c07805552da520f13e227a0a7707，apps/frontend/src/scene/eraseGeometry.ts，Git blob faf751d662f9fd5960c532b8137fcac31237552d；运行时校验原始 blob。自动把 distanceToSegmentSquared 的箭头函数改为声明并附返回类型，保持参数和主体。C/Rust 手写等价参考；同 Node-API 包装、O3、4 warmups、9 次轮转 wall-clock 样本。WASM copy 与 resident 分开。输入是合成数据，无浏览器渲染。
+
+最新全绿 run 46326184172：AMD EPYC 7763 x64 Linux，Node v22.23.5、Clang 21.1.8、rustc 1.100.0。编译约 801 ms（报告口径），8 边界用例，全部批输出完全相等。中位耗时，ms：
+
+| 条目数 | V8 | AXS Native | C | Rust | WASM resident | WASM copy |
+|---:|---:|---:|---:|---:|---:|---:|
+| 4096 | 0.03296 | 0.02238 | 0.01839 | 0.02051 | 0.02087 | 0.02659 |
+| 65536 | 0.55263 | 0.35166 | 0.30755 | 0.34038 | 0.35648 | 0.51253 |
+| 524288 | 4.63964 | 3.07317 | 2.96434 | 3.17020 | 3.11456 | 5.68940 |
+
+同一轮完整几何 TS 模块运行、仅替换距离内核（并非完整模块原生编译）：240 atoms，322 intervals，全部区间相等；原始 V8 1.43912 ms，AXS Native scalar FFI 16.61624 ms，AXS WASM scalar FFI 1.87754 ms。说明细粒度 native 调用在此场景显著拖累性能，必须把完整计算模块一次编译或批处理。大输入 WASM copy 也慢于 V8。单个批内核性能接近 C/Rust，但不能推广到完整应用或声称 AXS 超越 C。不同 CI runner CPU 不同，禁止直接将两次绝对时间视为优化收益。没有足够 GC/RSS/p99/长期帧循环数据。
+
+## 7. 可信边界与当前限制
+
+有限别名域可包含 null；运行时标签记录真实身份，合成边是保守候选。当前实现未把全部根/边谓词关联精确嵌入 lowering，也未对标签范围/抽象映射做完整形式化。不能支持循环内任意增长堆或逃逸的新实例；identity erasure 只覆盖可证明不逃逸且固定字段标量记录。
+
+自有数组长度截断后 0..4096（NaN=>0），负值等不合法长度和超上限 trap，不复现 JS RangeError，可导致 native 进程终止。WASM 预留每个 site 32768 字节逻辑数组空间；不包含全部栈开销。属于实验契约，不适合直接生产 addon。外部 buffer 原生调用需真实指针与长度，Node 包装验证类型、共享/脱离等；不能借用逃逸，raw WASM 导出不具备完整宿主保障。通用对象 ABI、例外、闭包、异步、原型、动态属性、并发仍未支持。
+
+CIR 检查证明的是所表示路径的类型/时间/存储条件，不证明 JS 源程序与 CIR 等价。Rust 前端/降低、验证器、LLVM 代码生成、链接器、分配器及宿主 ABI 仍处于可信计算基。Lean 抽象定理不是对 Rust 源码的机械化实现证明。测试不等于一般正确性。Agent 反馈测试使用模拟 provider，真实模型对照、归纳规则和成本证据仍缺失。
+
+## 8. 下一轮优先级及验收条件
+
+1. P0：动态实例/分配点摘要与可执行释放单元；精确谓词根边相关性、循环不变量与 widening；保守退化且不错误接受。增加真实反例、随机图变更和控制流差分。将抽象标签及 null/身份复用连接到验证器。
+2. P1：通用运行时集合、可返回/跨模块的对象 ABI、参数及别名敏感的函数摘要、常用 TS 语法和错误语义；禁止应用名/文件名特判。优先数组/向量容量策略、整数索引证明、动态记录、一般内部函数，完善资源限制及异常出口。
+3. JRRS：可证安全的区域/动态存储复用、布局变换、循环内存和 SIMD 优化；实际硬件成本与确定性基线、不同内存模式消融。不将代理分数冒充速度。
+4. PAC：真正依赖感知的函数级增量查询、版本锁定与缓存伪造负例；分别测冷编译、暖编译、微小编辑、结构编辑及证明搜索/验证成本。
+5. Formal：定义可执行核心 TS 小步语义、可观察等价、CIR 内存事件及 verifier soundness；证明抽象模拟、回收和 lowering，并区分机械定理/测试；不使用 sorry 填充成果。
+6. AI：确定性 solver 基线、结构化候选与反例反馈、真实 provider 对照（需授权）、验证接受率/成本/耗时，规则积累不假定必然收敛。
+7. 工程：CI、Node/WASM ABI 声明、Windows addon、包发布和 Electron 集成，避免引入 GC/RC。真实 Aevia 完整模块优先，现有距离函数实验作为固定回归基线。对照 V8 预热与 cold、C/Rust、WASM resident/copy，包含分配密集负载、内存、跨 ABI、编译成本和源码改动量。
+8. 维护本文件：每轮开始确认 branch head、最后全绿 run；新增实现、精确提交与测试、失败及修复、当前阻塞；每轮结束先落日志，再将最新版发送用户。不得宣称 P0/P1 已完成，直到通用验收逐项通过。
+
+## 9. 当前里程碑判断
+
+已从单文件、静态引用和少量数值核，推进到有界动态引用图、共享可变状态、跨函数效果、自有/借用缓冲区、多模块与常规循环控制流。基础架构与有限 PRF、JRRS、PAC 均有真实实现；不过 P0/P1 仍未全部完成，形式化/TS 语义/真实 AI 和完整 Aevia 编译仍有明显缺口。成熟度不是通过简单计数得到；上一轮百分比图只作为主观路线参照。后续优先实现验收缺口，不追求人为提高百分比。
