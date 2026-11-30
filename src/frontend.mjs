@@ -4,11 +4,13 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {ts} from './compiler.mjs';
 import {inferCheckedJS} from './js-inference.mjs';
-export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false,dynamicMaps=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false,narrowArrays=false,nativeVectors=false,inferJS=false,denseArrays=false}={}) {
+import {projectScope,staticInitializer} from './project-modules.mjs';
+export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false,dynamicMaps=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false,narrowArrays=false,nativeVectors=false,inferJS=false,denseArrays=false,projectRoot,projectConfig}={}) {
   if(!Array.isArray(valueEntries)||new Set(valueEntries).size!==valueEntries.length||valueEntries.some(x=>typeof x!=='string'))throw Error('invalid value entries');
   if(entries!==undefined&&(!Array.isArray(entries)||!entries.length||new Set(entries).size!==entries.length||entries.some(x=>typeof x!=='string'||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(x))))throw Error('invalid selected entries');
   file=path.resolve(file);
-  const options={strict:true,noEmit:true,allowImportingTsExtensions:true,allowJs:true,checkJs:true,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,moduleResolution:ts.ModuleResolutionKind.Node10,types:[],skipLibCheck:true};
+  const project=projectScope(ts,file,projectRoot,projectConfig,entries);
+  const options={strict:true,noEmit:true,allowImportingTsExtensions:true,allowJs:true,checkJs:true,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,moduleResolution:ts.ModuleResolutionKind.Node10,types:[],skipLibCheck:true,...project?.options};
   const host=ts.createCompilerHost(options);
   // Explicit relative JS imports refer to the actual runtime implementation
   // when it exists. Do not let an adjacent declaration file substitute for
@@ -60,17 +62,20 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   const bufferType=n=>!!n&&ts.isTypeReferenceNode(n)&&ts.isIdentifier(n.typeName)&&n.typeName.text==='Float64Array'&&!n.typeArguments&&builtin(n.typeName);
   const primitive=n=>[ts.SyntaxKind.NumberKeyword,ts.SyntaxKind.BooleanKeyword].includes(n?.kind)||bufferType(n);
   const paramType=p=>p.type||ts.getJSDocType(p);
-  const paramKind=p=>{const t=paramType(p);if(t)return primitive(t)?kind(t):null;const inferred=checker.getTypeAtLocation(p.name);if(inferred.flags&ts.TypeFlags.NumberLike)return 'num';if(inferred.flags&ts.TypeFlags.BooleanLike||inferred.isUnion()&&inferred.types.every(x=>x.flags&ts.TypeFlags.BooleanLike))return 'bool';return null;};
+  const exactScalar=t=>t?.flags===ts.TypeFlags.Number?'num':t?.flags===ts.TypeFlags.Boolean?'bool':null;
+  const paramKind=p=>{const t=paramType(p);if(t)return primitive(t)?kind(t):project?exactScalar(checker.getTypeFromTypeNode(t)):null;const inferred=checker.getTypeAtLocation(p.name);if(inferred.flags&ts.TypeFlags.NumberLike)return 'num';if(inferred.flags&ts.TypeFlags.BooleanLike||inferred.isUnion()&&inferred.types.every(x=>x.flags&ts.TypeFlags.BooleanLike))return 'bool';return null;};
   const scalarParam=p=>paramKind(p)!==null;
-  const modules=[],seen=new Set(),imports=[],rows=[],constants=new Map(),valueFns=new Set(),valueAbi=[];
+  const modules=[],seen=new Set(),initializing=new Set(),initOrder=[],imports=[],rows=[],constants=new Map(),staticValues=new Map(),deferredClasses=new Map(),valueFns=new Set(),valueAbi=[];
   const classes=new Map(),methods=new Map(),stringKeys=new Map();let thisId=null;
   let recordBindings=new Map(),recordArrays=new Map(),recordViews=new Map(),closures=new Map(),maps=new Map(),narrow=new Map(),views=new Map(),unions=new Map(),vectors=new Map(),vectorCallbacks=[],hoistedVars=new Map();
   function visit(src){
-    if(seen.has(src))return;seen.add(src);modules.push(src);
+    if(project&&initializing.has(src))fail(src,'cyclic runtime module initialization unsupported');
+    if(seen.has(src))return;seen.add(src);initializing.add(src);modules.push(src);
     const dependency=(n,spec)=>{
-      if(!spec||!ts.isStringLiteral(spec)||!/^\.\.?\//.test(spec.text)||n.attributes)fail(n,'only checked relative source modules are supported');
+      if(!spec||!ts.isStringLiteral(spec)||!project&&!/^\.\.?\//.test(spec.text)||n.attributes)fail(n,'only checked relative source modules are supported');
       const target=checker.getSymbolAtLocation(spec)?.declarations?.find(ts.isSourceFile);
       if(!target||target.isDeclarationFile||!/\.(?:ts|js|mjs|cjs)$/.test(target.fileName))fail(n,'relative import must resolve to a checked JS/TS source module');
+      if(project&&!project.contains(target.fileName))fail(n,'runtime import outside closed project source scope');
       imports.push({from:path.relative(process.cwd(),src.fileName),to:path.relative(process.cwd(),target.fileName)});
       visit(target);
     };
@@ -78,10 +83,10 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       if(ts.isImportDeclaration(n)){
         if(n.importClause?.isTypeOnly)continue;
         if(!n.importClause||(!n.importClause.name&&!n.importClause.namedBindings)||(n.importClause.namedBindings&&!ts.isNamedImports(n.importClause.namedBindings)))fail(n,'only named/default relative source imports are supported');
-        if(n.importClause.namedBindings&&ts.isNamedImports(n.importClause.namedBindings)&&!n.importClause.name&&n.importClause.namedBindings.elements.length&&n.importClause.namedBindings.elements.every(e=>e.isTypeOnly))continue;
+        if(!project&&n.importClause.namedBindings&&ts.isNamedImports(n.importClause.namedBindings)&&!n.importClause.name&&n.importClause.namedBindings.elements.length&&n.importClause.namedBindings.elements.every(e=>e.isTypeOnly))continue;
         dependency(n,n.moduleSpecifier);
       }else if(ts.isExportDeclaration(n)){
-        if(n.isTypeOnly||n.exportClause&&ts.isNamedExports(n.exportClause)&&n.exportClause.elements.length&&n.exportClause.elements.every(e=>e.isTypeOnly))continue;
+        if(n.isTypeOnly||!project&&n.exportClause&&ts.isNamedExports(n.exportClause)&&n.exportClause.elements.length&&n.exportClause.elements.every(e=>e.isTypeOnly))continue;
         // Re-export barrels do not bypass source checking; every runtime
         // dependency is visited and its top-level initialization audited.
         if(src===entry)fail(n,'entry re-export ABI is not supported');
@@ -89,6 +94,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         if(n.moduleSpecifier)dependency(n,n.moduleSpecifier);
       }
     }
+    initializing.delete(src);initOrder.push(src);
   }
   visit(entry);
   const resolve=n=>{const sym=checker.getSymbolAtLocation(n);return sym&&(sym.flags&ts.SymbolFlags.Alias)?checker.getAliasedSymbol(sym):sym;};
@@ -101,7 +107,9 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   }
   function register(n,nameNode,owner,source,moduleId){
     const anonymous=!nameNode&&source!==entry&&ts.isFunctionDeclaration(n)&&n.modifiers?.some(m=>m.kind===ts.SyntaxKind.DefaultKeyword);
-    if(!anonymous&&(!nameNode||!ts.isIdentifier(nameNode))||!n.body||n.typeParameters||n.asteriskToken||n.modifiers?.some(m=>![ts.SyntaxKind.ExportKeyword,ts.SyntaxKind.DefaultKeyword].includes(m.kind)))fail(n,'only plain synchronous functions are supported');
+    if(!anonymous&&(!nameNode||!ts.isIdentifier(nameNode))||!n.body)fail(n,'only named function implementations are supported');
+    const unsupported=!!(n.typeParameters||n.asteriskToken||n.modifiers?.some(m=>![ts.SyntaxKind.ExportKeyword,ts.SyntaxKind.DefaultKeyword].includes(m.kind)));
+    if(unsupported&&!project)fail(n,'only plain synchronous functions are supported');
     const sym=anonymous?checker.getExportsOfModule(checker.getSymbolAtLocation(source)).find(x=>x.getName()==='default'):checker.getSymbolAtLocation(nameNode);
     if(!sym||funcs.has(sym)||constants.has(sym))fail(n,'duplicate or unresolved function');
     const localName=anonymous?'__default_'+next++:nameNode.text;
@@ -111,7 +119,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     const exported=source===entry&&(entries?entries.includes(nameNode.text):!!owner.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword));
     const valueABI=exported&&(valueEntries.includes(nameNode.text)||ts.getJSDocTags(owner).some(t=>t.tagName.text==='axsValue'))&&n.parameters.some(p=>!scalarParam(p));
     if(valueABI)valueFns.add(functionName);
-    rows.push({n,source,functionName,exported,valueABI});
+    rows.push({n,source,functionName,exported,valueABI,unsupported});
   }
   // Closed classes: statically resolved constructors and methods, no
   // prototype mutation, structural method dispatch, inheritance or escaping
@@ -160,19 +168,41 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   const methodOf=n=>{const sym=resolve(n);return methods.get(sym)||methods.get(sym?.valueDeclaration)||sym?.declarations?.map(d=>methods.get(d)).find(Boolean);};
   const callMethod=n=>methods.get(checker.getResolvedSignature(n)?.declaration)||methodOf(n.expression.name);
   let activeClass=null;
-  for(const [moduleId,source] of modules.entries()){
+  // Postorder is ES module dependency-before-importer initialization.
+  // Cycles are rejected in project mode; references to later declarations
+  // in a module are not evaluated and fail rather than bypassing TDZ.
+  for(const source of project?initOrder:modules){
+   const moduleId=modules.indexOf(source);
    sf=source;
    for(const n of sf.statements) {
     if(ts.isInterfaceDeclaration(n)||ts.isTypeAliasDeclaration(n)||ts.isImportDeclaration(n)||ts.isExportDeclaration(n))continue;
     if(ts.isFunctionDeclaration(n)){register(n,n.name,n,source,moduleId);continue;}
+    if(project&&ts.isClassDeclaration(n)){
+      // Deferring a class is only safe if class creation itself is inert.
+      // Constructor/instance fields are not executed until a new expression,
+      // which is rejected for deferred classes. Simple known class bases are
+      // allowed; computed names, decorators and static members are not.
+      if(!n.name||n.modifiers?.some(m=>![ts.SyntaxKind.ExportKeyword,ts.SyntaxKind.DefaultKeyword,ts.SyntaxKind.AbstractKeyword].includes(m.kind))||
+        n.heritageClauses?.some(h=>h.token===ts.SyntaxKind.ExtendsKeyword&&(h.types.length!==1||!ts.isIdentifier(h.types[0].expression)||!deferredClasses.has(resolve(h.types[0].expression))))||
+        n.members.some(m=>ts.isClassStaticBlockDeclaration(m)||m.name&&ts.isComputedPropertyName(m.name)||m.modifiers?.some(x=>x.kind===ts.SyntaxKind.StaticKeyword||x.kind===ts.SyntaxKind.Decorator)||m.parameters?.some(p=>p.modifiers?.some(x=>x.kind===ts.SyntaxKind.Decorator))))fail(n,'project class initialization is not proven inert');
+      deferredClasses.set(resolve(n.name),n);continue;
+    }
     if(nativeClasses&&ts.isClassDeclaration(n)){registerClass(n,source,moduleId);continue;}
     if(ts.isVariableStatement(n)&&(n.declarationList.flags&ts.NodeFlags.Const)&&!n.modifiers?.some(m=>m.kind!==ts.SyntaxKind.ExportKeyword)){
       for(const d of n.declarationList.declarations){
         if(!ts.isIdentifier(d.name)||!d.initializer)fail(d,'top-level const requires an identifier and initializer');
         if(ts.isArrowFunction(d.initializer)){register(d.initializer,d.name,n,source,moduleId);continue;}
-        const v=literal(d.initializer),sym=checker.getSymbolAtLocation(d.name);
-        if(!v||!sym||constants.has(sym)||funcs.has(sym))fail(d,'top-level constants require immutable numeric or boolean literals');
-        constants.set(sym,v);
+        const sym=checker.getSymbolAtLocation(d.name);
+        if(!sym||constants.has(sym)||staticValues.has(sym)||funcs.has(sym))fail(d,'duplicate or unresolved top-level binding');
+        if(project){
+          const v=staticInitializer(ts,d.initializer,resolve,staticValues,builtin);
+          if(!v)fail(d,'top-level initializer is not proven inert');
+          staticValues.set(sym,v);
+          if(v.kind==='number')constants.set(sym,num(v.value));
+          if(v.kind==='boolean')constants.set(sym,{op:'bool',value:v.value});
+        }else{
+          const v=literal(d.initializer);if(!v)fail(d,'top-level constants require immutable numeric or boolean literals');constants.set(sym,v);
+        }
       }
       continue;
     }
@@ -189,12 +219,12 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     // even when its use is unsupported by the later lowering. Class bodies
     // are emitted independently, so their dependencies are also roots.
     function visitReferences(n){
-      if(ts.isIdentifier(n)){
-        const target=funcs.get(resolve(n));if(target&&!reachable.has(target))todo.push(target);
-      }
+      if(project&&ts.isTypeNode(n))return;
+      const symbol=ts.isShorthandPropertyAssignment(n)?checker.getShorthandAssignmentValueSymbol(n):ts.isIdentifier(n)?resolve(n):null;
+      if(symbol){const target=funcs.get(symbol);if(target&&!reachable.has(target))todo.push(target);if(project&&(deferredClasses.has(symbol)||staticValues.has(symbol)&&!constants.has(symbol)))fail(n,'selected body references unsupported project state or class');}
       ts.forEachChild(n,visitReferences);
     }
-    if(inferJS)for(const source of modules)for(const n of source.statements)if(ts.isClassDeclaration(n)||ts.isTypeAliasDeclaration(n)||ts.isInterfaceDeclaration(n))visitReferences(n);
+    if(inferJS&&!project)for(const source of modules)for(const n of source.statements)if(ts.isClassDeclaration(n)||ts.isTypeAliasDeclaration(n)||ts.isInterfaceDeclaration(n))visitReferences(n);
     while(todo.length){
       const name=todo.pop();if(reachable.has(name))continue;reachable.add(name);
       const row=byName.get(name);if(!row)throw Error('invalid call graph');
@@ -204,7 +234,8 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         }
         ts.forEachChild(n,visitCalls);
       }
-      if(inferJS)visitReferences(row.n);else visitCalls(row.n.body);
+      if(row.unsupported)fail(row.n,'selected function requires unsupported generic, generator or async semantics');
+      if(inferJS||project)visitReferences(row.n);else visitCalls(row.n.body);
     }
     activeRows=rows.filter(row=>reachable.has(row.functionName));
   }
@@ -242,7 +273,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     diagnosticFailure(remaining);
   }
   function returnKind(n){
-    if(n.type)return primitive(n.type)?kind(n.type):null;
+    if(n.type)return primitive(n.type)?kind(n.type):project?exactScalar(checker.getTypeFromTypeNode(n.type)):null;
     const sig=checker.getSignatureFromDeclaration(n);
     if(!sig)return null;
     const t=checker.getReturnTypeOfSignature(sig);
@@ -983,5 +1014,5 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   }
   functions.push(...vectorCallbacks);
   const sources=modules.map(src=>({path:path.relative(process.cwd(),src.fileName),sha256:createHash('sha256').update(inferredJS?.originals.get(host.getCanonicalFileName(src.fileName))??src.text).digest('hex')}));
-  return {version:1,functions,inline_functions,...(optionalRecords||denseArrays?{features:{...(optionalRecords?{optionalRecords:true}:{}),...(denseArrays?{denseArrays:true}:{})}}:{}),dependencies:{sources,imports,selected:entries||null,valueEntries,...(inferredJS?{jsInference:{rounds:inferredJS.rounds,excludedImplicitAny,excludedDeadBooleanArithmetic,annotations:inferredJS.annotations.map(a=>({...a,file:path.relative(process.cwd(),a.file)}))}}:{})},value_abi:valueAbi};
+  return {version:1,functions,inline_functions,...(optionalRecords||denseArrays?{features:{...(optionalRecords?{optionalRecords:true}:{}),...(denseArrays?{denseArrays:true}:{})}}:{}),dependencies:{sources,imports,selected:entries||null,valueEntries,...(project?{project:{root:path.relative(process.cwd(),project.root),config:project.config?path.relative(process.cwd(),project.config):null,initializationOrder:initOrder.map(x=>path.relative(process.cwd(),x.fileName)),discardedStaticValues:staticValues.size-constants.size,deferredClasses:deferredClasses.size}}:{}),...(inferredJS?{jsInference:{rounds:inferredJS.rounds,excludedImplicitAny,excludedDeadBooleanArithmetic,annotations:inferredJS.annotations.map(a=>({...a,file:path.relative(process.cwd(),a.file)}))}}:{})},value_abi:valueAbi};
 }

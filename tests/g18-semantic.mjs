@@ -91,6 +91,30 @@ try{
  const bound=linkRegionGraph(compileRegionGraph(file,{entries:['run'],denseArrays:true}),path.join(dir,'dense-bounds'),{entry:'run'});
  for(const n of [-1,2,0.5,NaN,Infinity]){assert.notEqual(spawnSync(bound,[String(n)],{encoding:'utf8'}).status,0);checks++;}
  fs.writeFileSync(file,'export function run(n:number):number{const a=[1,2];a[0]=n;return a[0];}');assert.throws(()=>compileRegionGraph(file,{entries:['run'],denseArrays:true}));checks++;
+ // Closed project source, ordered pure initialization and dead declarations.
+ const projectRoot=path.join(dir,'project'),pkg=path.join(projectRoot,'pkg');
+ fs.mkdirSync(pkg,{recursive:true});
+ const pf=path.join(projectRoot,'run.ts'),pc=path.join(projectRoot,'tsconfig.json');
+ fs.writeFileSync(pc,JSON.stringify({compilerOptions:{module:'ESNext',moduleResolution:'Bundler',baseUrl:'.',paths:{'@fixture/pkg':['pkg/index.ts']}},include:['**/*.ts']}));
+ fs.writeFileSync(path.join(pkg,'leaf.ts'),'export const factor=2 as const; export const inert={keys:["x",1]}; export const set=new Set(["x","y"]); export function* gen(){yield 1;} export const generic=<T>(x:T):T=>x; export class Dead{private a=[1]; m(){return this.a;}} export type N=number;');
+ fs.writeFileSync(path.join(pkg,'index.ts'),'export * from "./leaf";');
+ fs.writeFileSync(pf,'import {factor,type N} from "@fixture/pkg"; const scale=factor*3+1; export function run(n:N):N{return n*scale;}');
+ const project={entries:['run'],projectRoot,projectConfig:pc,semanticAudit:true};
+ const pcir=compileIR(pf,project),pgraph=compileRegionGraph(pf,project);
+ assert.equal(pcir.hir.dependencies.project.initializationOrder.length,3);assert(pcir.hir.dependencies.project.discardedStaticValues>=2);checks+=2;
+ for(const [i,exe] of [linkIR(pcir,path.join(dir,'project-cir'),{entry:'run'}),linkRegionGraph(pgraph,path.join(dir,'project-graph'),{entry:'run'})].entries())for(const n of [0,1,-4,0.5]){assert.equal(Number(run(exe,[n])),7*n);checks++;}
+ for(const source of [
+ 'import {inert} from "@fixture/pkg";export function run(n:number):number{return inert.keys.length+n;}',
+ 'import {generic} from "@fixture/pkg";export function run(n:number):number{return generic(n);}',
+ 'import {Dead} from "@fixture/pkg";export function run(n:number):number{const d=new Dead();return d.m().length+n;}',
+ 'const x=Date.now();export function run(n:number):number{return n;}',
+ 'const a=b+1;const b=2;export function run(n:number):number{return n+a;}'
+ ]){fs.writeFileSync(pf,source);assert.throws(()=>compileIR(pf,project));checks++;}
+ fs.writeFileSync(pf,'import {factor} from "@fixture/pkg";export function run(n:number):number{return factor*n;}');
+ fs.writeFileSync(path.join(pkg,'leaf.ts'),'import {run} from "../run";export const factor=2;');
+ assert.throws(()=>compileIR(pf,project),/cyclic runtime/);checks++;
+ fs.writeFileSync(path.join(pkg,'leaf.ts'),'export const factor=2; console.log("effect");');
+ assert.throws(()=>compileIR(pf,project),/only plain/);checks++;
  // Untrusted HIR, checked independently of backend type/definite-init code.
  const zero={op:'num',bits:'0000000000000000'},var1={op:'var',id:1},assign={op:'assign',id:1,value:zero},ret={op:'return',value:var1},decl={op:'declare',id:1},flag={op:'var',id:0};
  const unit=body=>({version:1,functions:[{name:'f',exported:true,params:[{id:0,kind:'bool'}],ret:'num',body}]});
@@ -107,5 +131,5 @@ try{
  for(const b of [[decl,{op:'if',cond:flag,yes:[assign],no:[assign]},ret],[decl,{op:'if',cond:flag,yes:[assign],no:[{op:'return',value:zero}]},ret],[decl,assign,{op:'while',cond:flag,body:[assign,{op:'continue'}]},ret]]){
   const a=analyzeSemanticHIR(unit(b));assert(!a.functions[0].initialization.normalFallthrough);checks++;
  }
- console.log('G18_SEMANTIC '+JSON.stringify({checks,negative:malformed.length+24,denseArrays:true,jsInference:true,closedSlice:true,hoistedVar:true,definiteInitialization:true,checkedModuleResolution:true,cir:true,graph:true,cli:true,recursiveEffects:true,scope:'statement CFG and may-effects, not a memory certificate'}));
+ console.log('G18_SEMANTIC '+JSON.stringify({checks,negative:malformed.length+31,projectModules:true,denseArrays:true,jsInference:true,closedSlice:true,hoistedVar:true,definiteInitialization:true,checkedModuleResolution:true,cir:true,graph:true,cli:true,recursiveEffects:true,scope:'statement CFG and may-effects, not a memory certificate'}));
 }finally{fs.rmSync(dir,{recursive:true,force:true});}

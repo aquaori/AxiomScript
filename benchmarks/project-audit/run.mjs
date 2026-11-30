@@ -11,9 +11,9 @@ import {compileRegionGraph,linkRegionGraph} from '../../src/region-graph.mjs';
 const graph={dynamicMaps:true,optionalRecords:true,nativeClasses:true,finiteStringKeys:true,nativeVectors:true,inferJS:true,denseArrays:true,referenceLoops:true,integerStorage:true,guardedIntegers:true,semanticAudit:true};
 const cir={boundedMaps:true,narrowArrays:true,inferJS:true,scalarInline:true,joint:true,semanticAudit:true};
 if(process.argv[2]==='--worker'){
- const [backend,file,entry,abi,out]=process.argv.slice(3);
+ const [backend,file,entry,abi,out,projectRoot,projectConfig]=process.argv.slice(3);
  try{
-  const options={entries:[entry]};
+  const options={entries:[entry],projectRoot,projectConfig};
   const c=backend==='graph'?compileRegionGraph(file,{...graph,...options}):compileIR(file,{...cir,...options,...(abi==='record'?{valueEntries:[entry]}:{})});
   const exe=backend==='graph'?linkRegionGraph(c,out,{entry}):linkIR(c,out,{entry});
   console.log('PROJECT_WORKER '+JSON.stringify({ok:true,backend,abi,exe,functions:(c.hir?.functions??[]).map(f=>f.name),dependencies:c.hir?.dependencies??null}));
@@ -79,7 +79,7 @@ if(process.argv[2]==='--worker'){
  const results=[];
  function probe(u,backend,abi){
   const dest=path.join(out,'bin',createHash('sha256').update(u.id+backend+abi).digest('hex').slice(0,20));fs.mkdirSync(path.dirname(dest),{recursive:true});
-  const p=spawnSync(process.execPath,[process.argv[1],'--worker',backend,path.join(root,u.path),u.name,abi,dest],{encoding:'utf8',timeout:60000,maxBuffer:16*1024*1024});
+  const p=spawnSync(process.execPath,[process.argv[1],'--worker',backend,path.join(root,u.path),u.name,abi,dest,root,path.join(root,manifest.tsconfig)],{encoding:'utf8',timeout:60000,maxBuffer:16*1024*1024});
   const line=p.stdout?.split('\n').find(l=>l.startsWith('PROJECT_WORKER '));
   if(!line)return {ok:false,backend,abi,error:p.error?.message??p.stderr?.slice(0,6000)??'worker terminated'};
   return JSON.parse(line.slice('PROJECT_WORKER '.length));
