@@ -126,6 +126,68 @@ function collectResetEffects(fn,sf,children=new Map()){
  }
  return effects;
 }
+
+// A region barrier may preserve scalar metadata rather than restoring it to
+// constructor values. All aggregate roots must still be unconditionally
+// cleared, and the barrier is restricted to a closed, non-derived owner.
+function collectRegionBarrier(fn,cls,sf,children,checker,program){
+ if(!ts.isMethodDeclaration(fn)||!fn.body||fn.asteriskToken||cls.heritageClauses?.some(h=>h.token===ts.SyntaxKind.ExtendsKeyword))return null;
+ if(cls.members.some(m=>ts.isPropertyDeclaration(m)&&!ts.isIdentifier(m.name)||ts.isSetAccessorDeclaration(m)))return null;
+ const fields=new Map(),roots=new Map(),params=new Map();
+ const scalarType=n=>{
+  const t=checker.getTypeAtLocation(n);
+  return !!(t.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike|ts.TypeFlags.Null|ts.TypeFlags.Undefined))&&!(t.flags&(ts.TypeFlags.Any|ts.TypeFlags.Unknown));
+ };
+ const field=n=>n&&ts.isPropertyAccessExpression(n)&&!n.questionDotToken&&n.expression.kind===ts.SyntaxKind.ThisKeyword?n.name.text:null;
+ const literal=n=>!!n&&(ts.isNumericLiteral(n)||ts.isStringLiteral(n)||[ts.SyntaxKind.TrueKeyword,ts.SyntaxKind.FalseKeyword,ts.SyntaxKind.NullKeyword].includes(n.kind));
+ const undefinedValue=n=>ts.isIdentifier(n)&&n.text==='undefined'&&checker.getSymbolAtLocation(n)?.name==='undefined'&&!checker.getSymbolAtLocation(n)?.declarations?.length;
+ for(const m of cls.members){
+  if(!ts.isPropertyDeclaration(m))continue;
+  if(m.modifiers?.some(x=>x.kind===ts.SyntaxKind.StaticKeyword))return null;
+  const name=m.name.text,kind=allocationKind(m.initializer??m);
+  if(fields.has(name))return null;
+  fields.set(name,m);
+  if(children.has(name)){roots.set(name,'child_reset');continue;}
+  if(kind==='array'||kind==='array_from'||kind==='map'||kind==='set'||kind==='u32'){
+   roots.set(name,kind==='array'?'truncate':kind==='array_from'?'rows_truncate':kind==='u32'?'fill_zero':'clear');continue;
+  }
+  // Constructor callback fields have already been proved unread in the
+  // selected slice; they are represented as undefined, not host handles.
+  if(!m.initializer&&typeNodeKind(m.type)==='callback')continue;
+  if(!scalarType(m.name)&&!hostIntrinsicKind(m.initializer,checker,program))return null;
+ }
+ if(!roots.size)return null;
+ for(const p of fn.parameters){
+  if(!ts.isIdentifier(p.name)||p.dotDotDotToken||!scalarType(p.name))return null;
+  if(p.initializer&&!literal(p.initializer)&&!fields.has(field(p.initializer)))return null;
+  params.set(p.name.text,p);
+ }
+ const scalarField=n=>{const f=field(n),m=fields.get(f);return !!m&&!roots.has(f)&&scalarType(m.name);};
+ const scalarExpr=n=>literal(n)||scalarField(n)||ts.isIdentifier(n)&&params.has(n.text)&&checker.getSymbolAtLocation(n)===checker.getSymbolAtLocation(params.get(n.text).name);
+ const cleared=new Set();
+ for(const st of fn.body.statements){
+  const effects=collectResetEffects({body:{statements:[st]}},sf,children);
+  if(effects.length===1&&roots.get(effects[0].field)===effects[0].kind){
+   if(cleared.has(effects[0].field))return null;
+   cleared.add(effects[0].field);continue;
+  }
+  if(!ts.isExpressionStatement(st))return null;
+  const n=st.expression;
+  if(ts.isBinaryExpression(n)&&scalarField(n.left)&&scalarExpr(n.right)){
+   if(n.operatorToken.kind===ts.SyntaxKind.EqualsToken)continue;
+   if(n.operatorToken.kind===ts.SyntaxKind.PlusEqualsToken&&checker.getTypeAtLocation(n.left).flags&ts.TypeFlags.NumberLike&&ts.isNumericLiteral(n.right))continue;
+  }
+  // An empty direct hook can be ignored only when there is no dynamic
+  // inheritance, no parameter initializer and no effectful argument.
+  if(ts.isCallExpression(n)&&!n.questionDotToken&&!n.typeArguments?.length&&field(n.expression)&&n.arguments.every(a=>literal(a)||undefinedValue(a))){
+   const hook=cls.members.find(m=>ts.isMethodDeclaration(m)&&ts.isIdentifier(m.name)&&m.name.text===field(n.expression));
+   if(hook?.body?.statements.length===0&&!hook.asteriskToken&&!hook.modifiers?.some(m=>m.kind===ts.SyntaxKind.AsyncKeyword||m.kind===ts.SyntaxKind.StaticKeyword)&&hook.parameters.every(p=>ts.isIdentifier(p.name)&&(!p.initializer||literal(p.initializer))&&!p.dotDotDotToken))continue;
+  }
+  return null;
+ }
+ if(cleared.size!==roots.size)return null;
+ return [...roots].map(([field,kind])=>({field,kind}));
+}
 function collectionKind(node,checker,program){
   const type=checker.getTypeAtLocation(node);
   const classify=t=>{
@@ -306,7 +368,7 @@ export function lowerOwnedHIR(file,{className,methods,children=[],childUses=[],c
   version:1,className,source:path.resolve(file),sourceSha256:createHash('sha256').update(source).digest('hex'),
   fields:fieldInitializers.map(([name,init,type,site])=>childMap.has(name)?{name,type:'owner:'+childMap.get(name).className,initializerKind:'child',site:init.getStart(sf),resetKind:'child_reset',scalarInit:null,hostBoundary:null}:({name,type,initializerKind:init?(allocationKind(init)??(hostIntrinsicKind(init,checker,program)?'host_intrinsic':'scalar')):'uninitialized',site:init?init.getStart(sf):site,resetKind:(init&&allocationKind(init)==='array_from'?'rows_truncate':init&&allocationKind(init)==='array'?'truncate':init&&['map','set'].includes(allocationKind(init))?'clear':init&&allocationKind(init)==='u32'?'fill_zero':'scalar_init'),scalarInit:(!init?'undefined':allocationKind(init)||hostIntrinsicKind(init,checker,program)?null:init.getText(sf)),hostBoundary:init?hostIntrinsicKind(init,checker,program):null})),
   constructor:ctorProof,
-  functions:allFns.map(([name,fn])=>({name,params:params.get(name),returnCount:(returns.get(name)??[]).length,resets:collectResetEffects(fn,sf,childMap)})),
+  functions:allFns.map(([name,fn])=>({name,params:params.get(name),returnCount:(returns.get(name)??[]).length,resets:collectResetEffects(fn,sf,childMap),regionBarrier:collectRegionBarrier(fn,cls,sf,childMap,checker,program)})),
   sites:sites.sort((a,b)=>a.id-b.id),callbacks:callbackCalls,callbackEscapes,
   children,childUses,callChildren,callUses,loops:loopPlans,spreads:spreadPlans,publicMethods:[...methods]
  };
@@ -360,7 +422,7 @@ export function verifyOwnedHIR(hir){
  // Host capabilities are checked independently against the pinned source and
  // the exact initializer AST, not merely a forgeable capability label.
  if(!Array.isArray(hir.loops)||!Array.isArray(hir.spreads))fail('missing typed collection proof');
- if(hir.fields.some(f=>f.hostBoundary!==null)||hir.loops.some(l=>l.kind!=='graph')||hir.spreads.length||hir.callUses.some(u=>u.implicitDefaults?.length)){
+ if(hir.fields.some(f=>f.hostBoundary!==null)||hir.loops.some(l=>l.kind!=='graph')||hir.spreads.length||hir.callUses.some(u=>u.implicitDefaults?.length)||hir.functions.some(f=>f.regionBarrier!==undefined&&f.regionBarrier!==null)){
   const absolute=fs.realpathSync(hir.source),source=fs.readFileSync(absolute,'utf8');
   if(createHash('sha256').update(source).digest('hex')!==hir.sourceSha256)fail('host capability source identity');
   const program=ownedTypeProgram(ts,absolute);
@@ -387,6 +449,13 @@ export function verifyOwnedHIR(hir){
     const binder=ts.isVariableDeclarationList(n.initializer)&&n.initializer.declarations.length===1?n.initializer.declarations[0].name:null;
     if(!binder||!ts.isIdentifier(binder)&&!(l.kind==='map'&&l.mode==='direct'&&ts.isArrayBindingPattern(binder)))fail('invalid typed collection binder');
    }
+  }
+  for(const f of hir.functions.filter(f=>f.regionBarrier!==undefined&&f.regionBarrier!==null)){
+   const member=cls.members.find(m=>ts.isMethodDeclaration(m)&&ts.isIdentifier(m.name)&&m.name.text===f.name);
+   const actual=member&&collectRegionBarrier(member,cls,sf,childMap,checker,program);
+   if(!actual||JSON.stringify(actual)!==JSON.stringify(f.regionBarrier)||f.returnCount!==0||
+      cls.members.filter(ts.isPropertyDeclaration).length!==hir.fields.length||
+      cls.members.filter(ts.isPropertyDeclaration).some(m=>!ts.isIdentifier(m.name)||!hir.fields.some(h=>h.name===m.name.text)))fail('invalid region barrier proof');
   }
   for(const f of hir.fields.filter(f=>f.hostBoundary!==null)){
    const member=cls?.members.find(m=>ts.isPropertyDeclaration(m)&&ts.isIdentifier(m.name)&&m.name.text===f.name);
@@ -438,7 +507,7 @@ export function verifyOwnedHIR(hir){
  const resetMethods=new Set();
  for(const f of hir.functions){
   const ok=f.returnCount===0&&f.resets.length===hir.fields.length&&new Set(f.resets.map(e=>e.field)).size===hir.fields.length&&hir.fields.every(field=>f.resets.some(e=>e.field===field.name&&e.kind===field.resetKind&&(field.resetKind!=='scalar_init'||e.value===field.scalarInit)&&(field.resetKind!=='child_reset'||childMap.get(field.name)?.methods.some(m=>m.name===e.method&&m.reset&&m.arity===0))));
-  if(ok)resetMethods.add(f.name);
+  if(ok||f.regionBarrier!==undefined&&f.regionBarrier!==null)resetMethods.add(f.name);
  }
  const digest=createHash('sha256').update(JSON.stringify(hir)).digest('hex');
  return {digest,persistentSites:new Set(hir.sites.filter(s=>s.region==='persistent').map(s=>s.id)),callbacks:hir.callbacks.length,resetMethods,loops:new Map(hir.loops.map(l=>[l.site,l])),spreads:new Map(hir.spreads.map(l=>[l.site,l])),children:childMap,childUses:new Map(hir.childUses.map(u=>[u.site,u])),callChildren:callChildMap,callUses:new Map(hir.callUses.map(u=>[u.site,u]))};

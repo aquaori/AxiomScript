@@ -31,7 +31,7 @@ const fixture=ts.transpileModule(points.getText(sf)+'\nexport function replay(en
 const {replay}=await import('data:text/javascript;base64,'+Buffer.from(fixture).toString('base64'));
 const methods=['ingestFlatPoint','appendCommandPoints','finishElement','finishAllOpenStrokes','getElementPoints','getVisibleAtomOrder','getStats','removeElement','reset','setPage','getElementBounds','getSceneRevision'];
 const opts={className:'SceneCore',methods};
-const graph=lowerOwnedModuleGraph(file,opts);verifyOwnedHIR(graph.root.lowered.hir);
+const graph=lowerOwnedModuleGraph(file,opts);const proof=verifyOwnedHIR(graph.root.lowered.hir);assert(proof.resetMethods.has('reset'));
 const childUnits=graph.units.filter(u=>u.callGraph);
 for(const u of childUnits)verifyReadOnlyHIR(u.result.hir);
 for(const name of ['compileStrokeSample','finishCompiledStroke','cloneMatrix','compareRenderOrder'])assert(childUnits.some(u=>u.exports.some(e=>e.name===name)));
@@ -63,6 +63,47 @@ try{
   sameCall(a,b,'setPage',[1]);state();sameCall(a,b,'setPage',[0]);state();
   sameCall(a,b,'reset',[]);state();replay(replayAdapter);state();
   a.dispose();assert.throws(()=>a.getStats(),/disposed/);negatives++;
+
+  // Exercise allocation counts through the actual raw ABI, in addition to the
+  // differential facade. A reset must reclaim populated arenas, not merely
+  // hide the old records; repeated operations must reuse the same owner.
+  let call,dispose,census;
+  if(target==='native'){
+   const raw=createRequire(import.meta.url)(out),h=raw.__axs_owned_create();
+   call=(name,args=[])=>raw['__axs_owned_call_'+name](h,...args);
+   dispose=()=>raw.__axs_owned_dispose(h);
+   census=()=>[...raw.__axs_owned_debug_counts(h),...raw.__axs_owned_debug_graph(h)];
+  }else{
+   const m=new WebAssembly.Module(fs.readFileSync(out));
+   let raw;
+   raw=new WebAssembly.Instance(m,{env:{axs_callback(){throw Error('unexpected callback');},axs_host_epoch(ptr){new Uint16Array(raw.memory.buffer)[ptr>>>1]=65;return 2;}}}).exports;
+   raw.__wasm_call_ctors?.();
+   const bytes=(value)=>{
+    const chunks=[],u32=n=>{const b=Buffer.alloc(4);b.writeUInt32LE(n);chunks.push(b);};
+    const tag=n=>chunks.push(Buffer.from([n]));
+    const put=v=>{
+     if(v===undefined)tag(0);else if(v===null)tag(7);else if(typeof v==='number'){tag(1);const b=Buffer.alloc(8);b.writeDoubleLE(v);chunks.push(b);}
+     else if(typeof v==='boolean'){tag(2);tag(+v);}
+     else if(typeof v==='string'){tag(3);u32(v.length);chunks.push(Buffer.from(v,'utf16le'));}
+     else if(Array.isArray(v)){tag(4);u32(v.length);v.forEach(put);}
+     else{tag(5);u32(Object.keys(v).length);for(const [k,x] of Object.entries(v)){const b=Buffer.from(k,'utf8');u32(b.length);chunks.push(b);put(x);}}
+    };put(value);return Buffer.concat(chunks);
+   };
+   const put=args=>{const b=bytes(args);new Uint8Array(raw.memory.buffer).set(b,raw.__axs_owned_input());return b.length;};
+   eq(raw.__axs_owned_create(put([])),1);
+   call=(name,args=[])=>{assert(raw['__axs_owned_call_'+name](put(args))>0);eq(raw.__axs_owned_status(),0);};
+   census=()=>[raw.__axs_owned_debug_persistent(),raw.__axs_owned_debug_scratch(),!!raw.__axs_owned_busy(),raw.__axs_owned_debug_graph_live(),raw.__axs_owned_debug_graph_cursors()];
+   dispose=()=>{eq(raw.__axs_owned_dispose(),1);eq(raw.__axs_owned_debug_persistent(),0);eq(raw.__axs_owned_debug_graph_live(),0);};
+  }
+  const baseline=census();
+  const replayRaw=Object.fromEntries(['ingestFlatPoint','finishAllOpenStrokes'].map(name=>[name,(...args)=>call(name,args)]));
+  for(let i=0;i<12;i++){
+   replay(replayRaw);
+   assert(census()[0]>baseline[0]);checks++;
+   call('reset',[i%2]);eq(census(),baseline);
+   call('setPage',[0]);
+  }
+  dispose();
   targets.push(target+'-O'+opt);console.log('PASS',target,opt);
  }
  console.log('G26_SCENE_CORE_NONEMPTY '+JSON.stringify({checks,negatives,steps,targets,revision:manifest.commit,methods,scope:'original SceneCore; unchanged upstream legacy ingest prefix plus supplemental state operations; not complete original SceneEngine/V2 scenario'}));

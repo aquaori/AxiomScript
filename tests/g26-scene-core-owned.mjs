@@ -33,8 +33,10 @@ try{
  eq(graph.units.map(u=>u.className??u.lowered.hir.className).sort(),['DirtyRegionSet','RenderOrderIndex','SceneCore','SpatialGridIndex']);
  eq(hir.fields.filter(f=>f.hostBoundary).map(f=>f.hostBoundary),['uuid-or-time-random']);
  eq(hir.constructor.params,[{name:'measureText',type:'callback',optional:true}]);
- eq(proof.resetMethods.has('reset'),false);
+ eq(proof.resetMethods.has('reset'),true);
  const poison=(mut,re)=>{const bad=structuredClone(hir);mut(bad);rejects(()=>verifyOwnedHIR(bad),re);};
+ poison(h=>h.functions.find(f=>f.name==='reset').regionBarrier.pop(),/region barrier proof/);
+ poison(h=>h.functions.find(f=>f.name==='onPrefixMayInvalidate').regionBarrier=h.functions.find(f=>f.name==='reset').regionBarrier,/region barrier proof/);
  poison(h=>h.constructor.assignments[0].field='atoms',/constructor assignment/);
  poison(h=>h.constructor.params[0].type='number',/constructor assignment/);
  poison(h=>h.fields.find(f=>f.hostBoundary).site++,/host capability proof/);
