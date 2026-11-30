@@ -18,7 +18,7 @@ fn scan(xs:&[Inst],fields:&mut BTreeSet<(String,Kind)>,objects:&mut BTreeSet<usi
         _=>{}
     }}
 }
-struct Emitter<'a>{out:String,target:Target,plan:Option<&'a FunctionPlan>,seq:usize,checked:bool,fallible:BTreeSet<String>,induction:crate::induction::Proofs,use_induction:bool,zero_elision:bool,rem_specialization:bool,rem_constants:BTreeSet<(u32,bool,bool)>}
+struct Emitter<'a>{out:String,target:Target,plan:Option<&'a FunctionPlan>,seq:usize,checked:bool,fallible:BTreeSet<String>,induction:crate::induction::Proofs,use_induction:bool,zero_elision:bool,rem_specialization:bool,rem_proven_only:bool,rem_constants:BTreeSet<(u32,bool,bool)>}
 impl<'a> Emitter<'a>{
     fn fresh(&mut self)->usize{let x=self.seq;self.seq+=1;x}
     fn line(&mut self,s:impl AsRef<str>){self.out.push_str("  ");self.out.push_str(s.as_ref());self.out.push('\n');}
@@ -166,7 +166,7 @@ impl<'a> Emitter<'a>{
                     // nonfinite values retain the full IEEE remainder path.
                     let divisor=numbers.get(&right.reg).map(|b|f64::from_bits(*b).abs()).filter(|d|*d>=1.0&&*d<=i32::MAX as f64&&d.fract()==0.0);
                     if self.rem_specialization {
-                        if let Some(d)=divisor{
+                        if let Some(d)=divisor.filter(|_|!self.rem_proven_only||(self.induction.nonnegative.contains(&left.reg)&&(self.induction.integral.contains(&left.reg)||self.induction.magnitude.get(&left.reg).is_some_and(|b|*b<2.0*divisor.unwrap())))){
                             let n=d as u32;
                             if self.induction.magnitude.get(&left.reg).is_some_and(|b|*b<2.0*d){
                                 let x=left.reg;
@@ -510,13 +510,13 @@ pub fn emit(m:Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan)->
     emit_config(m,target,mode,budget,p,true,true)
 }
 pub fn emit_config(m:Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan,use_induction:bool,zero_elision:bool)->Result<String,String>{
-    emit_config_with_rem(m,target,mode,budget,p,use_induction,zero_elision,false)
+    emit_config_with_rem(m,target,mode,budget,p,use_induction,zero_elision,true,true)
 }
-pub fn emit_config_with_rem(m:Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan,use_induction:bool,zero_elision:bool,rem_specialization:bool)->Result<String,String>{
+pub fn emit_config_with_rem(m:Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan,use_induction:bool,zero_elision:bool,rem_specialization:bool,rem_proven_only:bool)->Result<String,String>{
     memory::verify(&m,target,mode,budget,p)?;
     let m=m.module();
     let checked=checked_native(target,p,m);
-    let mut e=Emitter{out:String::new(),target,plan:None,seq:0,checked,fallible:failure_closure(m,p),induction:crate::induction::Proofs::default(),use_induction,zero_elision,rem_specialization,rem_constants:BTreeSet::new()};
+    let mut e=Emitter{out:String::new(),target,plan:None,seq:0,checked,fallible:failure_closure(m,p),induction:crate::induction::Proofs::default(),use_induction,zero_elision,rem_specialization,rem_proven_only,rem_constants:BTreeSet::new()};
     if checked||p.functions.iter().any(|f|!f.owned_sites.is_empty())||m.functions.iter().any(|f|has_checked_read(&f.body)){e.out.push_str("declare void @llvm.trap()\n");}
     if checked{e.out.push_str("declare ptr @malloc(i64)\ndeclare void @free(ptr)\n\n");}
     let mut attrs=Vec::new();

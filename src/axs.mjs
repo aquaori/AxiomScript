@@ -15,7 +15,7 @@ export function invoke(args,input){
   return r.stdout;
 }
 export function compileIR(file,{entries,valueEntries,boundedMaps=false,narrowArrays=false,inferJS=false,projectRoot,projectConfig,...options}={}){return compileHIR(extractHIR(file,{entries,valueEntries,boundedMaps,narrowArrays,inferJS,projectRoot,projectConfig}),options);}
-export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',frameBudget=65536,plan,batch=false,joint=false,induction=true,zeroElision=true,remSpecialization=false,scalarInline=false,semanticAudit=false}={}){
+export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',frameBudget=65536,plan,batch=false,joint=false,induction=true,zeroElision=true,remSpecialization='proven',scalarInline=false,semanticAudit=false}={}){
   const semantic=semanticAudit?analyzeSemanticHIR(hir):null;
   const optimized=scalarInline?inlineScalarHIR(hir):{hir,inlined:0};
   if(!['native','wasm'].includes(target)||!Number.isSafeInteger(budget)||budget<1||budget>4096)throw Error('invalid target or budget');
@@ -27,7 +27,8 @@ export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',f
   if(joint)args.push('--joint');
   if(!induction)args.push('--no-induction');
   if(!zeroElision)args.push('--no-zero-elision');
-  if(remSpecialization)args.push('--rem-specialization');
+  if(![true,false,'proven'].includes(remSpecialization))throw Error('invalid remainder specialization mode');
+  if(remSpecialization===true)args.push('--rem-specialization');else if(remSpecialization===false)args.push('--no-rem-specialization');else args.push('--rem-proven-only');
   const result=JSON.parse(invoke(args,JSON.stringify(optimized.hir)));
   if(result.version!==1)throw Error('unexpected compiler protocol version');
   return {...result,hir:optimized.hir,scalarInlined:optimized.inlined,...(semantic?{semantic}:{})};

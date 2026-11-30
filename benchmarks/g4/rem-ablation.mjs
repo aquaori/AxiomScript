@@ -14,10 +14,10 @@ const match=(got,expected)=>{assert.equal(got.length,expected.length);for(let i=
 const rows=[];
 for(const [split,manifestFile] of [['G4','manifest.json'],['G9','holdout-g9.json']]){
  const manifest=JSON.parse(fs.readFileSync(new URL(manifestFile,import.meta.url))),cfg=manifest.protocol;
- for(const c of generate(manifest.generated).filter(x=>['numeric','closure','control'].includes(x.family))){
+ for(const c of generate(manifest.generated).filter(x=>['numeric','closure','control','record','alias','owned-array','collection'].includes(x.family))){
   const dir=path.join(root,split,c.id),file=write(path.join(dir,'source.ts'),c.source),app=write(path.join(dir,'app.mjs'),ts.transpileModule(c.source+jsDriver,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText);
   const baseline=compileIR(file,{entries:['run'],boundedMaps:true,narrowArrays:true,inferJS:true,scalarInline:true,joint:true,remSpecialization:false});
-  const optimized=compileIR(file,{entries:['run'],boundedMaps:true,narrowArrays:true,inferJS:true,scalarInline:true,joint:true,remSpecialization:true});
+  const optimized=compileIR(file,{entries:['run'],boundedMaps:true,narrowArrays:true,inferJS:true,scalarInline:true,joint:true,remSpecialization:'proven'});
   assert.deepEqual(baseline.cir,optimized.cir);assert.deepEqual(baseline.memory_plan,optimized.memory_plan);
   const engines={v8:[process.execPath,app]};
   for(const [name,a] of [['before',baseline],['after',optimized]]){
@@ -29,15 +29,15 @@ for(const [split,manifestFile] of [['G4','manifest.json'],['G9','holdout-g9.json
   const hot=cfg.hotGeneratedInput,expected=launch(engines.v8,hot,0,7).map(x=>x.v);
   const raw={v8:[],before:[],after:[]},names=Object.keys(raw);
   for(let j=0;j<cfg.processes;j++)for(let k=0;k<names.length;k++){const name=names[(j+k)%names.length],a=launch(engines[name],hot,cfg.warmups,cfg.samples);match(a,a.map((_,i)=>expected[i%7]));raw[name].push(a.slice(cfg.warmups).map(x=>x.t));}
-  const t=Object.fromEntries(Object.entries(raw).map(([k,v])=>[k,timing(v)])),row={split,id:c.id,family:c.family,sourceHash:createHash('sha256').update(c.source).digest('hex'),specialized:optimized.llvm.includes('@axs_rem_i32_'),before:compare(t.v8,t.before),after:compare(t.v8,t.after),improvement:compare(t.before,t.after),timing:t};
+  const t=Object.fromEntries(Object.entries(raw).map(([k,v])=>[k,timing(v)])),row={split,id:c.id,family:c.family,sourceHash:createHash('sha256').update(c.source).digest('hex'),specialized:optimized.llvm.includes('@axs_rem_i32_')||optimized.llvm.includes('axs bounded remainder'),before:compare(t.v8,t.before),after:compare(t.v8,t.after),improvement:compare(t.before,t.after),timing:t};
   rows.push(row);console.log('G21_REM_CASE '+JSON.stringify({split,id:c.id,family:c.family,specialized:row.specialized,before:row.before.ratio,after:row.after.ratio,improvement:row.improvement.ratio,robustFaster:row.improvement.robustFaster}));
  }
 }
 const gm=a=>Math.exp(a.reduce((s,x)=>s+Math.log(x),0)/a.length),groups={};
-for(const split of ['G4','G9','all'])for(const family of ['numeric','closure','control','all']){
+for(const split of ['G4','G9','all'])for(const family of ['numeric','closure','control','record','alias','owned-array','collection','all']){
  const a=rows.filter(x=>(split==='all'||x.split===split)&&(family==='all'||x.family===family));
  groups[split+'/'+family]={total:a.length,correct:a.length,specialized:a.filter(x=>x.specialized).length,before:gm(a.map(x=>x.before.ratio)),after:gm(a.map(x=>x.after.ratio)),improvement:gm(a.map(x=>x.improvement.ratio)),robustFaster:a.filter(x=>x.improvement.robustFaster).length,atLeastV8:a.filter(x=>x.after.ratio>=1).length};
 }
-assert.equal(rows.length,36);
-const report={version:1,cpu:os.cpus()[0]?.model,node:process.version,v8:process.versions.v8,clang:run(clang,['--version']).split('\n')[0],scope:'matched frozen generated CIR numeric/closure/control only; no claim about all V8 workloads',groups,rows};
+assert.equal(rows.length,84);
+const report={version:1,cpu:os.cpus()[0]?.model,node:process.version,v8:process.versions.v8,clang:run(clang,['--version']).split('\n')[0],scope:'matched 84 previously CIR-validated generated units (seven families); proven-only default vs off, no claim about all V8 workloads',groups,rows};
 write(path.join(root,'report.json'),JSON.stringify(report,null,2)+'\n');console.log('G21_REM_SUMMARY '+JSON.stringify({cpu:report.cpu,node:report.node,groups}));
