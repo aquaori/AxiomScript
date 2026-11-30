@@ -65,8 +65,12 @@ valid allocation extents. Use src/wasm-host.mjs for checked WASM handles.
 Runtime-owned arrays support lengths after truncation 0..4096. Checked native
 entries propagate allocation errors and free live resources in each frame;
 Node translates failures to exceptions. Legacy raw native entries and WASM
-still trap on failure. Native explicitly allocates and frees; WASM reserves
-bounded per-site frame storage. Unsupported: arbitrary dynamic heap growth,
+still trap on failure. Native may reserve and reuse bounded per-site frame
+storage according to the verified plan; heap mode or insufficient frame budget
+uses explicit malloc/free. WASM reserves bounded per-site frame storage.
+Canonical owned-array loops can use proven integer induction and omit redundant
+index checks; zero initialization is omitted only after a first-write coverage
+certificate. The analysis intentionally falls back on noncanonical loops. Unsupported: arbitrary dynamic heap growth,
 arbitrary reference-valued ABI, closures, general try/catch/finally, async and
 labeled loop exits. No GC or implicit JS fallback is emitted.
 
@@ -89,7 +93,8 @@ outputs encoded as numeric 0/1.
 - repair: explicitly requested external model source-rewrite suggestion.
 
 Options include --budget, --frame-budget, --memory auto|scalar|stack|heap,
---cache, --plan, --batch on, --joint on and --opt 0..3. Heap allocation is available only on the native
+--cache, --plan, --batch on, --joint on, --induction on|off,
+--zero-elision on|off and --opt 0..3. Heap allocation is available only on the native
 backend; WASM has bounded logical object-frame storage. A saved plan must be
 replayed using its recorded mode and frame budget.
 
@@ -129,6 +134,8 @@ node tests/addon.mjs
 node benchmarks/run.mjs
 node benchmarks/aevia/run.mjs
 node benchmarks/aevia/hit.mjs
+node benchmarks/feasibility/run.mjs
+node benchmarks/feasibility/ablation.mjs
 python3 research/ownerscript_frontier_experiment.py
 ~~~
 
