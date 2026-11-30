@@ -1,0 +1,54 @@
+// Differential test on original Scene source + real dependency bundle.
+// V8 uses esbuild solely for TS/module loading, AXS receives original files.
+import fs from 'node:fs';import path from 'node:path';import assert from 'node:assert/strict';import {createHash} from 'node:crypto';import {createRequire} from 'node:module';import {pathToFileURL} from 'node:url';import {performance} from 'node:perf_hooks';import {spawnSync} from 'node:child_process';
+import {compileIR} from '../../src/axs.mjs';import {linkAddon} from '../../src/addon.mjs';
+const [manifestPath,rootPath,outPath]=process.argv.slice(2);
+const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8')),root=fs.realpathSync(rootPath),out=path.resolve(outPath);
+fs.mkdirSync(out,{recursive:true});
+const require=createRequire(path.join(root,'package.json')),esbuild=require('esbuild');
+const git=args=>{const p=spawnSync('git',['-C',root,...args],{encoding:'utf8'});assert.equal(p.status,0,p.stderr);return p.stdout.trim();};
+assert.equal(git(['rev-parse','HEAD']),manifest.commit);assert.equal(git(['status','--porcelain','--untracked-files=no']),'');
+const opts={projectRoot:root,projectConfig:path.join(root,manifest.tsconfig),semanticAudit:true,scalarInline:true,joint:true,boundedMaps:true,narrowArrays:true};
+let seed=0x2617a2a9;const rand=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)/4294967296;};
+const m=()=>Array.from({length:6},()=>rand()*20-10),identity=[1,0,0,1,0,0],zero=[0,0,0,0,0,0],singular=[1,2,2,4,3,9],edges=[-0,0,NaN,Infinity,-Infinity,Number.MIN_VALUE,Number.MAX_VALUE,1e-12,.49999999999999994,-.5];
+const matrices=[identity,zero,singular,...edges.map(x=>[x,0,0,1,x,x]),...Array.from({length:2048},m)];
+const box=()=>{const minX=rand()*20,minY=rand()*20,width=rand()*10,height=rand()*10;return {minX,minY,maxX:minX+width,maxY:minY+height,width,height};};
+const fixtures=[
+ {file:'matrix.ts',name:'multiplyMatrices',cases:()=>matrices.map(x=>[x,m()])},
+ {file:'matrix.ts',name:'transformPoint',cases:()=>matrices.map(x=>[x,rand()*10,rand()*10])},
+ {file:'matrix.ts',name:'invertMatrix',cases:()=>matrices.map(x=>[x])},
+ {file:'matrix.ts',name:'isIdentityMatrix',cases:()=>matrices.map(x=>[x])},
+ {file:'matrix.ts',name:'matrixScale',cases:()=>matrices.map(x=>[x])},
+ {file:'eraseGeometry.ts',name:'quantizeInterval',cases:()=>[...edges.flatMap(x=>[[x,x],[x,0],[0,x]]),...Array.from({length:2048},()=>[rand()*2-0.5,rand()*2-0.5])]},
+ {file:'dirtyRegionSet.ts',name:'merge',private:true,cases:()=>Array.from({length:2048},()=>[box(),box()])}
+];
+const modules=new Map(),rows=[];
+for(const fixture of fixtures){
+ const rel=manifest.directory+'/'+fixture.file,entry=manifest.files.find(f=>f.path===rel);assert(entry);
+ const file=path.join(root,rel),bytes=fs.readFileSync(file);
+ assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),entry.blob);
+ if(!modules.has(fixture.file)){
+  const privateExports=fixtures.filter(f=>f.file===fixture.file&&f.private).map(f=>f.name);
+  const bundle=esbuild.buildSync({stdin:{contents:bytes.toString('utf8')+(privateExports.length?'\nexport {'+privateExports.join(',')+'};':''),resolveDir:path.dirname(file),sourcefile:file,loader:'ts'},bundle:true,write:false,platform:'node',format:'esm',tsconfig:opts.projectConfig,target:'node22',logLevel:'silent'}).outputFiles[0].text;
+  modules.set(fixture.file,await import('data:text/javascript;base64,'+Buffer.from(bundle).toString('base64')));
+ }
+ const js=modules.get(fixture.file)[fixture.name],cases=fixture.cases();assert.equal(typeof js,'function');
+ const row={file:rel,name:fixture.name,cases:cases.length,correct:0,compiled:false,linked:false,validated:false};
+ try{
+  const c=compileIR(file,{...opts,entries:[fixture.name],valueEntries:[fixture.name]});row.compiled=true;
+  const binary=linkAddon(c,path.join(out,fixture.name+'.node'),{opt:'3'});row.linked=true;
+  const ax=(await import(pathToFileURL(binary+'.mjs').href))[fixture.name];
+  const expected=cases.map(a=>js(...a));for(let i=0;i<cases.length;i++){assert.deepEqual(ax(...cases[i]),expected[i],'case '+i);row.correct++;}
+  row.validated=true;
+  // Include all facade marshaling and result materialization costs.
+  const run=fn=>{let checksum=0;for(const a of cases){const v=fn(...a);checksum+=v===null?0:typeof v==='object'?Object.values(v).reduce((n,x)=>n+Number(x),0):Number(v);}return checksum;};
+  const want=run(js);for(let i=0;i<5;i++){assert(Object.is(run(ax),want));run(js);}
+  const samples={v8:[],nativeFacade:[]};
+  for(let i=0;i<9;i++)for(const [k,fn] of (i%2?[['nativeFacade',ax],['v8',js]]:[['v8',js],['nativeFacade',ax]])){const start=performance.now();assert(Object.is(run(fn),want));samples[k].push(performance.now()-start);}
+  const med=a=>[...a].sort((x,y)=>x-y)[Math.floor(a.length/2)];row.timing={samples,ratio:med(samples.v8)/med(samples.nativeFacade)};
+ }catch(e){row.error=String(e.message??e).slice(0,4000);}
+ rows.push(row);console.log('SCENE_AGGREGATE '+JSON.stringify({...row,timing:row.timing&&{ratio:row.timing.ratio}}));
+}
+assert.equal(git(['status','--porcelain','--untracked-files=no']),'');
+const summary={source:manifest.commit,total:rows.length,compiled:rows.filter(x=>x.compiled).length,linked:rows.filter(x=>x.linked).length,validated:rows.filter(x=>x.validated).length,cases:rows.reduce((n,x)=>n+x.cases,0),correct:rows.reduce((n,x)=>n+x.correct,0),scope:'unchanged source, seven original functions; facade cost included; not whole-engine restoration'};
+fs.writeFileSync(path.join(out,'report.json'),JSON.stringify({summary,rows},null,2));console.log('SCENE_AGGREGATE_SUMMARY '+JSON.stringify(summary));

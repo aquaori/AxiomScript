@@ -7,6 +7,7 @@ on:
       - 'crates/**'
       - 'benchmarks/aevia/scene-manifest.json'
       - 'benchmarks/aevia/project-kernels.mjs'
+      - 'benchmarks/aevia/project-aggregates.mjs'
       - '.github/workflows/scene-audit.yml'
   workflow_dispatch:
 permissions:
@@ -35,6 +36,8 @@ jobs:
           npm ci --prefix build/aevia-project --ignore-scripts --no-audit --no-fund
       - name: Differential tests against original project types and source
         run: node benchmarks/aevia/project-kernels.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/scene-audit/kernels
+      - name: Original aggregate and tuple differential tests
+        run: node benchmarks/aevia/project-aggregates.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/scene-audit/aggregates
       - name: Audit complete frozen Scene directory
         run: node benchmarks/project-audit/run.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/scene-audit
       - uses: actions/upload-artifact@v4
