@@ -1,0 +1,62 @@
+name: AXS pinned Scene Engine project audit
+on:
+  pull_request:
+    paths:
+      - 'benchmarks/project-audit/**'
+      - 'benchmarks/aevia/scene-manifest.json'
+      - '.github/workflows/scene-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile-census:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.5'
+      - name: Build compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm
+          npm ci --ignore-scripts --no-audit --no-fund
+          cargo build --locked --release --bins
+      - name: Fetch original source and dependencies
+        run: |
+          git init build/aevia-project
+          git -C build/aevia-project remote add origin https://github.com/aquaori/aevia.git
+          git -C build/aevia-project fetch --depth=1 origin 8e2f00bab647c07805552da520f13e227a0a7707
+          git -C build/aevia-project checkout --detach FETCH_HEAD
+          npm ci --prefix build/aevia-project --ignore-scripts --no-audit --no-fund
+      - name: Audit complete frozen Scene directory
+        run: node benchmarks/project-audit/run.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/scene-audit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: axs-scene-audit
+          path: build/scene-audit/
+  upstream-oracle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.5'
+      - name: Fetch pinned V8 oracle
+        run: |
+          git init build/aevia-project
+          git -C build/aevia-project remote add origin https://github.com/aquaori/aevia.git
+          git -C build/aevia-project fetch --depth=1 origin 8e2f00bab647c07805552da520f13e227a0a7707
+          git -C build/aevia-project checkout --detach FETCH_HEAD
+          npm ci --prefix build/aevia-project --ignore-scripts --no-audit --no-fund
+      - name: Run unmodified Scene tests on V8
+        working-directory: build/aevia-project
+        run: npx --no-install vitest run --project frontend-unit apps/frontend/src/scene --reporter=json --outputFile=scene-oracle.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scene-v8-oracle
+          path: build/aevia-project/scene-oracle.json
