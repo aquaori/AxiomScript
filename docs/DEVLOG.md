@@ -708,3 +708,7 @@ Replace +0.3× with +100% relative improvement, independently in at least three 
 - G26: original spatial owner integrated and tested 245/245 across Native/WASM O0/O3. Live render cursors pass 3,204 new checks plus the 920 frozen checks. Explicit region transfer, complete-reset proof, cursor lifetime and scoped callback hardening. Whole SceneEngine remains open.
 
 - G26: linked readonly child owners across source modules in a single Native/WASM owner region, live typed collection cursors, checked scalar defaults, nullish and short-circuit semantics. 4,564 linked-child and 4,608 collection checks; original SpatialGridIndex and DirtyRegionSet exercised together in an explicit test parent, not SceneCore. Post-integration original spatial ASan/UBSan passes (LSan disabled for Node host). Original numeric-rest stroke projection helpers pass 5,202 checks across O0/O3. SceneCore constructor-callback child remains a blocker. No performance work or new stopping milestone.
+
+## G26/G29 frozen typed owner integration (2026-12-01)
+
+- Integrate the closed local-class/Float64Array certificate and independent ownership verifier for the unchanged d3-array fsum candidate. Native and zero-import WASM O0/O3 match 15 frozen cold/hot inputs (60 checks); existing primesUntil candidate retained. Full 36-case cohort and independent native-kernel shard required before claiming B=26/36. No denominator or workload changes.

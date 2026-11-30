@@ -9,6 +9,7 @@ import {spawnSync} from 'node:child_process';
 import {linkNative} from './pgo.mjs';
 import {extractHIR} from './frontend.mjs';
 import {analyzeSemanticHIR} from './semantic.mjs';
+import {verifyTypedOwnership} from './typed-ownership.mjs';
 import {nativeMapC} from './native-map.mjs';
 import {nativeVectorC} from './native-vector.mjs';
 import {nativeStableGridC} from './native-stable-grid.mjs';
@@ -27,7 +28,7 @@ const optionalPrefix='__axs_optional_';
 const arrayPrefix='$axs$array:',arrayLength=arrayPrefix+'length',arrayKey=i=>arrayPrefix+i;
 const arrayFields=keys=>{
  if(!keys.includes(arrayLength))return null;
- const n=keys.length-1;if(n<0||n>31)return null;
+ const n=keys.length-1;if(n<0||n>64)return null;
  const fields=Array.from({length:n},(_,i)=>arrayKey(i));
  return fields.every(k=>keys.includes(k))?fields:null;
 };
@@ -37,10 +38,12 @@ function lowerDenseArrays(hir,enabled){
   if(Array.isArray(x))return x.map(lower);
   if(typeof x.field==='string'&&x.field.startsWith('$axs$')||x.op==='object'&&x.fields.some(f=>typeof f.name==='string'&&f.name.startsWith('$axs$')))fail('reserved dense array field');
   if(!enabled&&x.op==='array_get')fail('dense arrays require opt-in');
-  if(enabled&&x.op==='array'){
-   if(!Array.isArray(x.items)||x.items.length>31)fail('dense array shape limit 31');
-   const buf=Buffer.alloc(8);buf.writeDoubleBE(x.items.length);
-   return {op:'object',fields:[...x.items.map((v,i)=>({name:arrayKey(i),value:lower(v)})),{name:arrayLength,value:{op:'num',bits:buf.toString('hex')}}]};
+  if(enabled&&(x.op==='array'||x.op==='typed_array')){
+   if(!Array.isArray(x.items))fail('dense array items required');
+   const n=x.op==='typed_array'&&x.length!==null?x.length:x.items.length;if(!Number.isSafeInteger(n)||n<0||n>64||x.items.length>n)fail('dense array shape limit 64');
+   const zero=()=>({op:'num',bits:'0000000000000000'}),items=Array.from({length:n},(_,i)=>i<x.items.length?lower(x.items[i]):zero());
+   const buf=Buffer.alloc(8);buf.writeDoubleBE(n);
+   return {op:'object',fields:[...items.map((v,i)=>({name:arrayKey(i),value:v})),{name:arrayLength,value:{op:'num',bits:buf.toString('hex')}}]};
   }
   if(enabled&&x.op==='get_index'){
    if(!Number.isSafeInteger(x.index)||x.index<0||x.index>30)fail('invalid fixed dense array index');
@@ -187,10 +190,10 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks,stateBindings=[],state
  function ref(a){a=root(a);if(a.k&&!isRef(a.k))fail('reference required');a.ref=true;return a;}
  function unify(a,b){a=root(a);b=root(b);if(a===b)return false;if(a.k&&b.k&&a.k!==b.k)fail('incompatible types '+a.k+' / '+b.k);if(a.ref||b.ref){a.ref=true;if((a.k&&!isRef(a.k))||(b.k&&!isRef(b.k)))fail('reference required');}a.k=a.k||b.k;b.p=a;return true;}
  function shape(fields,values=null){
-   const keys=fields.map(x=>x.name).sort();
-   if(!keys.length||keys.length>32||keys.some(k=>typeof k!=='string'||k==='__proto__'||k.startsWith('$axs$')&&!arrayFields(keys))||new Set(keys).size!==keys.length)fail('invalid fixed record shape');
+   const keys=fields.map(x=>x.name).sort(),dense=arrayFields(keys);
+   if(!keys.length||(dense?keys.length>65:keys.length>32)||keys.some(k=>typeof k!=='string'||k==='__proto__'||k.startsWith('$axs$')&&!dense)||new Set(keys).size!==keys.length)fail('invalid fixed record shape');
    // Intern dense arrays by ordered element kinds as well as length.
-   const dense=arrayFields(keys),kinds=dense?keys.map(k=>root(values.get(k)).k):null;
+   const kinds=dense?keys.map(k=>root(values.get(k)).k):null;
    if(dense&&kinds.some(k=>!k||k==='map'||k==='vector'))fail('dense array element requires concrete kind');
    const key=JSON.stringify(dense?[keys,kinds]:keys);
    if(!byKey.has(key)){const s={id:shapes.length,keys,fields:new Map(keys.map(k=>[k,tv()])),reads:new Map(keys.map(k=>[k,0]))};shapes.push(s);byKey.set(key,s);}
@@ -1004,6 +1007,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  const state=validateGraphState(hir);
  if(state&&(instrument||feedback||localGC||guardedIntegers||semanticProfile))fail('unsupported state instrumentation or optimization');
  const semantic=semanticAudit||hir.features?.denseArrays||hir.features?.stableGrid||state?analyzeSemanticHIR(hir):null;
+ const typedOwnership=hir.native_classes?.length?verifyTypedOwnership(hir):null;
  if(hir.version!==1||!Array.isArray(hir.functions)||!hir.functions.length)fail('unsupported HIR module or reference-valued call');
  if(hir.value_abi?.length)fail('value ABI is not supported by graph backend');
  const functions=[],chunks=[],signatures=new Map(),edges=new Map(),trace=[];
@@ -1094,7 +1098,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  const pre='typedef struct {double value; int present;} AXSOptionalNum;\n#include <stdint.h>\n#include <float.h>\n_Static_assert(sizeof(double)==8 && DBL_MANT_DIG==53 && DBL_MAX_EXP==1024, "binary64 required");\n#include <stddef.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\n'+(state?.callbacks?.length?'extern uintptr_t axs_host_callback_call(uintptr_t,double);\nextern double axs_host_callback_num(uintptr_t,uint32_t);\nextern int axs_host_callback_str_cmp(uintptr_t,uint32_t,uintptr_t,uint32_t);\n':'')+'static double axs_round(double x){double f=floor(x);return copysign(x-f>=0.5?f+1.0:f,x);}\nstatic int axs_same_value(double a,double b){return (a==b&&(a!=0.0||!!signbit(a)==!!signbit(b)))||(isnan(a)&&isnan(b));}\nstatic double axs_bits(uint64_t u){double d;memcpy(&d,&u,8);return d;}\nstatic double axs_min(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)||signbit(b)?-0.0:0.0;return a<b?a:b;}\nstatic double axs_max(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)&&signbit(b)?-0.0:0.0;return a>b?a:b;}\n';
  const feedbackCode=feedback?'static uint64_t axs_feedback_counts['+Math.max(1,trace.length)+'];\nstatic void axs_feedback_hit(size_t i){if(axs_feedback_counts[i]<UINT64_MAX)axs_feedback_counts[i]++;}\nstatic void axs_feedback_max(size_t i,size_t n){if(n>axs_feedback_counts[i])axs_feedback_counts[i]=n;}\nuint64_t axs_feedback_value(size_t i){return i<'+trace.length+'?axs_feedback_counts[i]:0;}\n':'';
  const usesGrid=functions.some(f=>f.nativeGrids)||state?.fields.some(f=>f.kind==='grid');
- return {version:1,backend:'region-graph-c',...(state?{state:{className:state.className,fields:state.fields,methods:state.methods,...(state.callbacks?.length?{callbacks:state.callbacks}:{}),...(state.ctor?{ctor:state.ctor}:{})}}:{}),...(semantic?{semantic}:{}),instrument,feedback,feedbackEvents:trace,hir,functions,c:pre+(chunks.some(c=>c.includes('axs_pow('))?nativePowC:'')+numeric+(functions.some(f=>f.nativeMaps)||state?.fields.some(f=>f.kind==='map')?nativeMapC:'')+((functions.some(f=>f.nativeVectors)||usesGrid||state?.fields.some(f=>f.kind==='vector'))?nativeVectorC:'')+(usesGrid?nativeStableGridC:'')+graphStateC(state)+feedbackCode+(instrument?'typedef struct {size_t objects,resets,peakLive,peakBytes;} AXSGraphStats;\nstatic void axs_graph_peak(AXSGraphStats *s,size_t live,size_t bytes){if(live>s->peakLive)s->peakLive=live;if(bytes>s->peakBytes)s->peakBytes=bytes;}\n':'')+prototypes+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; acyclic scalar calls and bounded internal reference helper specialization; no external references; checked handles; stable grid slot+epoch row identity with explicit move ownership; function/iteration region lifetime and bounded-age ring; not end-to-end formally verified'};
+ return {version:1,backend:'region-graph-c',...(state?{state:{className:state.className,fields:state.fields,methods:state.methods,...(state.callbacks?.length?{callbacks:state.callbacks}:{}),...(state.ctor?{ctor:state.ctor}:{})}}:{}),...(semantic?{semantic}:{}),...(typedOwnership?{typedOwnership}:{}),instrument,feedback,feedbackEvents:trace,hir,functions,c:pre+(chunks.some(c=>c.includes('axs_pow('))?nativePowC:'')+numeric+(functions.some(f=>f.nativeMaps)||state?.fields.some(f=>f.kind==='map')?nativeMapC:'')+((functions.some(f=>f.nativeVectors)||usesGrid||state?.fields.some(f=>f.kind==='vector'))?nativeVectorC:'')+(usesGrid?nativeStableGridC:'')+graphStateC(state)+feedbackCode+(instrument?'typedef struct {size_t objects,resets,peakLive,peakBytes;} AXSGraphStats;\nstatic void axs_graph_peak(AXSGraphStats *s,size_t live,size_t bytes){if(live>s->peakLive)s->peakLive=live;if(bytes>s->peakBytes)s->peakBytes=bytes;}\n':'')+prototypes+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; acyclic scalar calls and bounded internal reference helper specialization; no external references; checked handles; stable grid slot+epoch row identity with explicit move ownership; function/iteration region lifetime and bounded-age ring; not end-to-end formally verified'};
 }
 export function compileRegionGraph(file,{entries,dynamicMaps=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false,nativeVectors=false,inferJS=false,denseArrays=false,projectRoot,projectConfig,...opts}={}){
  let hir;

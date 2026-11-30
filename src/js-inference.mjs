@@ -57,6 +57,24 @@ export function inferCheckedJS(ts,file,options,host,initial){
     for(const p of row.params){const sym=resolve(p.p.name);if(sym)byParam.set(sym,p);}
    }
   }
+  let classOrdinal=0;
+  for(const source of program.getSourceFiles()){
+   const k=key(source.fileName);
+   if(source.isDeclarationFile||k===entry||!/(?:\.js|\.mjs|\.cjs)$/.test(source.fileName)||program.isSourceFileDefaultLibrary(source))continue;
+   let co=0;
+   for(const st of source.statements)if(ts.isClassDeclaration(st)){
+    let methodOrdinal=0;
+    for(const n of st.members)if(ts.isMethodDeclaration(n)){
+     const id=k+':class:'+co+':'+methodOrdinal++;
+     if(!n.body||n.typeParameters||n.asteriskToken||n.modifiers?.some(m=>![ts.SyntaxKind.PublicKeyword,ts.SyntaxKind.PrivateKeyword,ts.SyntaxKind.ProtectedKeyword].includes(m.kind))||n.parameters.some(p=>!ts.isIdentifier(p.name)||p.dotDotDotToken))continue;
+     if(!inferred.has(id)&&ts.getJSDocTags(n).length)continue;
+     const row={id,k,n,params:n.parameters.map((p,i)=>({p,name:p.name.text,old:inferred.get(id)?.params[i],observed:new Set(),usage:new Set(),omitted:false}))};
+     functions.set(id,row);byDecl.set(n,row);
+     for(const p of row.params){const sym=resolve(p.p.name);if(sym)byParam.set(sym,p);}
+    }
+    co++;
+   }
+  }
   function observe(row,args){
    if(!row||args.length>row.params.length)return;
    for(const [i,p] of row.params.entries()){
@@ -65,9 +83,11 @@ export function inferCheckedJS(ts,file,options,host,initial){
    }
   }
   function scan(n){
+   if(ts.isCallExpression(n)&&!n.questionDotToken&&!n.typeArguments&&!n.arguments.some(ts.isSpreadElement)){
+    const sig=checker.getResolvedSignature(n);observe(byDecl.get(sig?.declaration),n.arguments);
+   }
    if(ts.isCallExpression(n)&&ts.isIdentifier(n.expression)&&!n.questionDotToken&&!n.typeArguments&&!n.arguments.some(ts.isSpreadElement)){
     const sig=checker.getResolvedSignature(n),param=byParam.get(resolve(n.expression));
-    observe(byDecl.get(sig?.declaration),n.arguments);
     if(param){
      // Calls through a statically named default also constrain that
      // function. Inference never assumes the default is the actual value.
@@ -76,6 +96,7 @@ export function inferCheckedJS(ts,file,options,host,initial){
      }
      const args=n.arguments.map(a=>format(checker,checker.getTypeAtLocation(a)));
      let ret=format(checker,checker.getContextualType(n));
+     if(!ret&&ts.isPrefixUnaryExpression(n.parent)&&n.parent.operand===n&&n.parent.operator===ts.SyntaxKind.PlusToken)ret='number';
      if(!ret&&ts.isBinaryExpression(n.parent)&&n.parent.right===n&&n.parent.operatorToken.kind===ts.SyntaxKind.EqualsToken)ret=format(checker,checker.getTypeAtLocation(n.parent.left));
      if(ret&&ret!=='undefined'&&args.every(Boolean))param.usage.add('('+args.map((t,i)=>'a'+i+':'+t).concat('...extra:unknown[]').join(',')+')=>'+ret);
     }
@@ -114,7 +135,16 @@ export function inferCheckedJS(ts,file,options,host,initial){
     const row=inferred.get(k+':'+ordinal++);
     if(row)patches.push({at:n.getStart(parsed),text:'\n/** '+row.params.filter(p=>p.type).map(p=>'@param {'+(p.optional?'('+p.type+')=':p.type)+'} '+p.name).join(' ')+' */\n'});
    }
-   let text=source;for(const p of patches.reverse())text=text.slice(0,p.at)+p.text+text.slice(p.at);
+   let classOrdinal=0;
+   for(const st of parsed.statements)if(ts.isClassDeclaration(st)){
+    let methodOrdinal=0;
+    for(const n of st.members)if(ts.isMethodDeclaration(n)){
+     const row=inferred.get(k+':class:'+classOrdinal+':'+methodOrdinal++);
+     if(row)patches.push({at:n.getStart(parsed),text:'\n/** '+row.params.filter(p=>p.type).map(p=>'@param {'+(p.optional?'('+p.type+')=':p.type)+'} '+p.name).join(' ')+' */\n'});
+    }
+    classOrdinal++;
+   }
+   let text=source;for(const p of patches.sort((a,b)=>b.at-a.at))text=text.slice(0,p.at)+p.text+text.slice(p.at);
    if(patches.length)virtual.set(k,text);
   }
   host.getSourceFile=(name,language,onError,createNew)=>{
@@ -200,6 +230,16 @@ export function inferCheckedJS(ts,file,options,host,initial){
     ts.forEachChild(n,locate);
    }
    locate(source);
+   if(!operand){
+    function locateArithmetic(n){
+     if(n.getStart(source)>d.start||n.end<d.start+(d.length??0))return;
+     if(ts.isBinaryExpression(n)&&['+','-','*','/','%','**'].includes(n.operatorToken.getText(source))){
+      for(const [a,b] of [[n.left,n.right],[n.right,n.left]])if(a.getStart(source)===d.start&&a.end===d.start+(d.length??0)){operand=a;other=b;operator=n.operatorToken.getText(source);}
+     }
+     ts.forEachChild(n,locateArithmetic);
+    }
+    locateArithmetic(source);
+   }
    if(!operand||!ts.isIdentifier(operand)||!optionalNumeric(checker.getTypeAtLocation(operand))||!(numeric(checker.getTypeAtLocation(other))||optionalNumeric(checker.getTypeAtLocation(other))))continue;
    const sym=checker.resolveName('Number',operand,ts.SymbolFlags.Value,false);
    if(!sym?.declarations?.length||!sym.declarations.every(x=>program.isSourceFileDefaultLibrary(x.getSourceFile())))continue;
