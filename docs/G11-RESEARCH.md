@@ -59,3 +59,19 @@ QuickJS: https://github.com/aquaori/AxiomScript/actions/runs/46367395393
 Call-group validation: https://github.com/aquaori/AxiomScript/actions/runs/46367629295
 Latest worker/measurement revision d88d017: https://github.com/aquaori/AxiomScript/actions/runs/46367935886 (latest full study not yet confirmed when this record was written).
 No main merge, no release, no AI API credentials.
+
+## Final checkpoint d88d017 (2026-11-30)
+
+Both jobs in [46367935886](https://github.com/aquaori/AxiomScript/actions/runs/46367935886) completed successfully. Intel Xeon 6975P-C whole-program runner. 44 semantic checks, 30/30 builds, 210/210 exact configuration/input results. Three independent processes, eight warmups and twelve measured samples per process.
+
+| Level | Held-out geometric mean vs V8 | Wins /18 | Shift geometric mean | Wins /24 |
+|---|---:|---:|---:|---:|
+| O0 | 1 | 0 | 1 | 0 |
+| O1 | .38942 | 3 | .40417 | 4 |
+| O2 | 1.21518 | 7 | 1.19383 | 7 |
+| O3 | 1.58334 | 16 | 1.33452 | 17 |
+| O4 | 1.60026 | 15 | 1.33010 | 16 |
+
+O4 selected a shared-addon LLVM-PGO candidate for the heavy-scalar and graph run functions. O3/O4 selected two native functions for heavy-scalar and graph, one for tiny-scalar/mixed-dynamic/polymorphic, and batch-only fusion for batch-array. The O4 six-family build range was 1.99–6.20 s; O3 1.56–4.70 s, O2 .319–1.093 s. These are end-to-end builds on this runner, not a controlled cross-runner compiler-time ablation. The unprofiled O1 static heuristic remains a major counterexample. O4 is not uniformly better than O3, particularly on shifted inputs. Original pinned d3-array deviation.js/variance.js/mean.js/sum.js plus driver: five ESM modules; three inputs at O0/O2/O3 exact, all zero native functions and zero fused loops. O2/O3 ratios .999–1.0053, effectively baseline; no real-source acceleration claim.
+
+QuickJS job also passed all nine whole-program inputs. At n=101: hybrid / pure QuickJS speedups heavy-scalar 3.005x, mixed-dynamic 20.110x, polymorphic 2.951x; hybrid / V8 .307x/.959x/.298x. Unlike the earlier runner, mixed-dynamic did not beat V8 on this runner; no cross-machine speed superiority claim. Shifted polymorphic -3: 300 native/300 fallback calls, exact output, 1.138x vs QuickJS, .105x vs V8. Both historical and final data retained. G11's implemented restricted research scope is validated; remaining general dynamic ABI, full ecosystem, general block-level partition, and formal end-to-end proof remain open.
