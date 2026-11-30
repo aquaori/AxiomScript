@@ -39,6 +39,8 @@ jobs:
         run: node benchmarks/feasibility/run.mjs
       - name: Controlled owned-array lowering ablation
         run: node benchmarks/feasibility/ablation.mjs
+      - name: Dynamic region graph and engineering workload
+        run: node benchmarks/graph/run.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
