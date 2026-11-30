@@ -105,6 +105,31 @@ try{
   }
   if(i===0){const forged=structuredClone(r.hir);forged.functions[0].body.push({op:'return',value:{op:'inline',params:[],args:[],body:[],result:{op:'num',bits:'0000000000000000'}}});assert.throws(()=>compileGraphHIR(forged),/internal inline/);}
  }
+ // Read-only older roots must not force unrelated young allocations to
+ // survive until function exit. Scalar writes are allowed, reference
+ // writes and outer-handle rebinding must keep the region alive.
+ const lifetime=[
+ ['nested-read','export function run(n:number):number{const root={x:7};let s=0;for(let i=0;i<n;i++){const o={x:i};for(let j=0;j<3;j++){const p={x:j};s+=p.x+o.x+root.x;}}return s;}',2,3],
+ ['scalar-write','export function run(n:number):number{const root={x:0};for(let i=0;i<n;i++){const p={x:i};root.x+=p.x;}return root.x;}',1,2],
+ ['alias-write','interface R{x:number;next:R|null} export function run(n:number):number{const root:R={x:0,next:null};for(let i=0;i<n;i++){const p:R={x:i,next:null};const q=root;q.next=p;}return root.next===null?0:root.next.x;}',0,null],
+ ['external-rebind','interface R{x:number} export function run(n:number):number{let root:R|null=null;for(let i=0;i<n;i++){const p:R={x:i};root=p;}return root===null?0:root.x;}',0,null],
+ ['inner-escape','interface R{x:number;next:R|null} export function run(n:number):number{const root:R={x:0,next:null};let s=0;for(let i=0;i<n;i++){for(let j=0;j<3;j++){const p:R={x:i+j,next:null};root.next=p;}if(root.next!==null)s+=root.next.x;}return s;}',0,null],
+ ['old-ref-in-new','interface R{x:number;next:R|null} export function run(n:number):number{const root:R={x:9,next:null};let s=0;for(let i=0;i<n;i++){const p:R={x:i,next:root};if(p.next!==null)s+=p.next.x+p.x;}return s;}',1,2]
+ ];
+ for(const [name,source,marks,peak] of lifetime){
+  fs.writeFileSync(file,source);const oracle=await js(source);
+  for(const layout of ['aos','soa'])for(const readOnlyMarks of [false,true]){
+   const r=compileRegionGraph(file,{layout,readOnlyMarks,instrument:true});
+   assert.equal(r.functions[0].iterationMarks,readOnlyMarks?marks:0,name);
+   const src=path.join(dir,'lifetime-'+name+'-'+layout+'-'+readOnlyMarks+'.c'),bin=src.slice(0,-2);
+   fs.writeFileSync(src,r.c+'\n#include <stdio.h>\nint main(int argc,char **argv){if(argc!=2)return 2;int st=0;AXSGraphStats m;double v=axs_graph_checked_run(&st,&m,strtod(argv[1],0));printf("%d %.17g %zu %zu\n",st,v,m.peakLive,m.peakBytes);return 0;}');
+   const b=spawnSync(process.env.CLANG||'clang',['-O1','-g','-fno-fast-math','-ffp-contract=off','-fsanitize=address,undefined',src,'-lm','-o',bin],{encoding:'utf8'});assert.equal(b.status,0,b.stderr);
+   for(const n of [0,1,3,17,100000]){
+    const [st,v,live,bytes]=exec(bin,[n]).split(/\s+/).map(Number);assert.equal(st,0);assert.equal(v,oracle(n),name);checks++;
+    if(n===100000){if(readOnlyMarks&&peak!==null)assert.equal(live,peak,name);console.log('G3_LIFETIME '+JSON.stringify({name,layout,readOnlyMarks,live,bytes}));}
+   }
+  }
+ }
  const hot='export function run(n:number):number{const a={x:n,y:2,z:3,w:4};let s=0;for(let i=0;i<n;i++){for(let j=0;j<n;j++){s+=a.x;}}return s+a.y+a.z+a.w;}';
  fs.writeFileSync(file,hot);const hr=compileRegionGraph(file);assert.equal(hr.functions[0].schemas[0].layout,'soa');assert.equal(hr.functions[0].schemas[0].storedFields,4);
  console.log('G3_TEST '+JSON.stringify({checks,ring:true,definiteAssignment:true,numeric:true,scalarCalls:true,hotLayout:true}));
