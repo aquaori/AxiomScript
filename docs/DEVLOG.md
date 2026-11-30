@@ -631,3 +631,14 @@ G11-D：partition CLI O0–O4，O2 默认有效 Profile 复用，O4 明确训练
 ### 尚未完成及下次接力
 
 优先解决真实源码进入前端的问题（d3-polygon、d3-quadtree 的 JS implicit-any 等诊断，robust-predicates 的声明文件遮蔽实现与模块解析），不得通过跳过类型/绑定验证、改业务源码或降低 oracle 标准制造覆盖率。再推进有限 discriminated union、字符串、动态集合及 G21 一般控制流；补充 G18 类型与 definite-init、跨调用引用摘要的独立可重放检查，按证据驱动 PRF-II/RBS/JRRS-II/PAC-II。当前 DataView 是固定局部整数视图而非完整 ArrayBuffer ABI，binary64 byte 槽未做真实 byte-packed 性能优化；vector 仅非逃逸数值 dense 数组、无通用稀疏/对象元素、任意迭代器或副作用 reducer。尚无一般异常语义、任意动态引用回收证明及 G29 Aevia Scene Engine SDK 终验。未新增 GC/RC、AI/QuickJS 路径，未合并 main、未发布 release。用户本地终端连接未在线，本轮使用 GitHub Actions 实际执行测试，不声称本地全量测试。
+
+## G18–G20：闭世界真实源码、受限对象模型和冻结综合测试（2026-11-30）
+
+- 6c06052：相对运行时 JS/MJS 源解析、静态 re-export barrel、匿名默认函数；实现必须检查，不相信 .d.ts 代替执行体。
+- 5a11d57：共享 CFG definite-init 和不可变绑定检查、调用点验证；不是回收证明。
+- f64be51：局部不可变标量 discriminated union，有限标签、统一布局和 narrowing，拒绝未验证读取与逃逸。62c040e：独立具体堆执行 E3，128 程序、512 执行、3924 实例、23024 事实、512 注入遗漏检测；64 unknown targets 保守匹配，未证明一般可靠性。
+- 7159161：inferJS opt-in，直接调用实参推导 JS 参数、虚拟 JSDoc、重复严格 checkJs，保留原始源码 hash。4f0a961：数值向量稳定排序、短数组插入排序/长数组归并，非逃逸 scratch，NaN 显式拒绝。
+- 142f6b3：闭世界可达切片、函数 var hoist/definite-init、逗号语句和 while 前置自增；首次回归暴露同一行 JSDoc 与非法重复声明测试。7b3267e 修正并加入 denseArrays opt-in、嵌套定长引用数组与动态索引界限、Math.hypot。首次回归发现相同长度不同元素类型的布局冲突，2182ae8 修正布局键并限制死代码诊断例外。新 API 特性默认关闭，尚未完整暴露 CLI/SDK。
+- bdab4ee：G20 当前特性冻结评估配置，不改变语料。初轮 55/99、54/72，发现声明解析回归；83baedb 恢复声明模块类型解析和冻结 CIR-first 规则。be566fe 仅修正 scalar ABI 回归测试 fixture（原测试使用类型别名参数被正确拒绝）。最终 [G18 46394662533](https://github.com/aquaori/AxiomScript/actions/runs/46394662533)、[CI 46394662440](https://github.com/aquaori/AxiomScript/actions/runs/46394662440)、[G20 46394662431](https://github.com/aquaori/AxiomScript/actions/runs/46394662431) 均成功。
+- 最终 G4 56/99（P60 43、P80 37、GM 1.507×），G9 56/72（P60 45、P80 41、GM 1.507×），native shard 18/27（P60 17、P80 16、GM 5.759×）。真实 d3-polygon 3.153×；G4/G9 外部源码 4/36，全部慢于 V8；Octane 0/15。完整统计、失败类别、研究边界及 CI 证据见 [G20-Evaluation-2026-11-30.md](G20-Evaluation-2026-11-30.md)。
+- G18 semantic 139 checks (30 negatives), HTE 10 + E3, class 75, finite keys 91, narrow/DataView 572, vector 258, IR regression passed. 历史矩阵及 Aevia 复测详见评估报告；macOS 取消、部分重复历史任务尚未结束，不声称全部平台或所有重复流水线通过。未合并 main 或发布 release。
