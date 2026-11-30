@@ -113,7 +113,7 @@ export function emitPersistentMethod(m,i,{wasm=false,lookup=false,fastReserve=fa
  }
  if(nativeStateHandle){
   lines.push('const value=raw['+JSON.stringify('__axs_state_call_'+m.name)+'](this.#handle'+(args.length?','+args.join(','):'')+');');
-  if(m.kind==='records')lines.push('const len=value.length/spec.vector.width,rows=new Array(len);for(let j=0;j<len;j++){const k=j*spec.vector.width;rows[j]={'+m.recordFields.map((f,k)=>JSON.stringify(f.name)+':value[k+'+k+']').join(',')+'};}return rows;');
+  if(m.kind==='records'){const vector=Number.isSafeInteger(m.resultVector)?'spec.vectors['+m.resultVector+']':'spec.vector';lines.push('const w='+vector+'.width,len=value.length/w,rows=new Array(len);for(let j=0;j<len;j++){const k=j*w;rows[j]={'+m.recordFields.map((f,k)=>JSON.stringify(f.name)+':value[k+'+k+']').join(',')+'};}return rows;');}
   else lines.push('return value;');
   return [m.name+'('+params.join(',')+'){if(!this.#handle)throw new Error("AXS persistent instance disposed");if(arguments.length>'+params.length+')throw new TypeError("AXS persistent method arity");',...lines,'}'].join('\n');
  }

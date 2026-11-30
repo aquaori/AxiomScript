@@ -6,6 +6,7 @@ import {spawnSync} from 'node:child_process';
 import {extractHIR} from './frontend.mjs';
 import {analyzeSemanticHIR,analyzeSemanticFile} from './semantic.mjs';
 import {writeMetadata} from './metadata.mjs';
+import {wasmPersistentOwnerC,writeWasmPersistentOwner} from './wasm-persistent-owner.mjs';
 import {linkNative} from './pgo.mjs';
 import {inlineScalarHIR} from './scalar-inline.mjs';
 import {strengthenResidues} from './residue-strength.mjs';
@@ -58,8 +59,9 @@ export function nativeDispatch(exports,entry,checked=false){
   });
   return '#include <stdio.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n'+prototypes.join('\n')+'\nint main(int argc,char **argv){if(argc<'+(entry?1:2)+')return 2;\n'+cases.join('\n')+'\nreturn 2;}\n';
 }
-export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false,pgoTrain,wasmLookup=false}={}){
+export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false,pgoTrain,wasmLookup=false,wasmPersistentOwner=false}={}){
   if(!/^[0-3]$/.test(String(opt)))throw Error('invalid optimization level');
+  if(wasmPersistentOwner&&target!=='wasm')throw Error('WASM owner requires WASM target');
   if(pgoTrain&&target!=='native')throw Error('PGO currently requires native standalone');
   if(target==='native'&&!['x64','arm64'].includes(process.arch))throw Error('native backend requires a 64-bit host');
   out=path.resolve(out);fs.mkdirSync(path.dirname(out),{recursive:true});
@@ -73,8 +75,10 @@ export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false,
     fs.writeFileSync(wrapper,nativeDispatch(result.exports,dispatch?null:entry||result.exports[0].name,result.checked_native));
     flags.push(out+'.ll',wrapper);
   }
+  const ownerSource=wasmPersistentOwner?wasmPersistentOwnerC(result):null;
   linkNative(flags,out,{pgoTrain});
-  writeMetadata(result,out,target,{wasmLookup});
+  if(ownerSource){const c=out+'.owner.c',b=out+'.owner.wasm';fs.writeFileSync(c,ownerSource);linkNative([...flags,'-flto','-mbulk-memory','-ffreestanding','-Wl,--max-memory=268435456',c],b);writeWasmPersistentOwner(result,out,b);}
+  writeMetadata(result,out,target,{wasmLookup,wasmPersistentOwner});
   return out;
 }
 async function main(){

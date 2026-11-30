@@ -22,7 +22,7 @@ export function summarizeHeapEffects(hir,report){
  let work=0;
  function tick(){if(++work>2000000)throw Error('HTE analysis budget exceeded');}
  function local(f){
-  const info=reports.get(f.name),out=blank(),stmts=new Map();
+  const info=reports.get(f.name),out=blank(),stmts=new Map(),slots=new Map((info.stateBindings??[]).map(b=>[b.id,b]));
   function scan(xs,at){for(const [i,s] of xs.entries()){const loc=at+'.'+i;stmts.set(loc,s);if(s.op==='if'){scan(s.yes,loc+'.yes');scan(s.no,loc+'.no');}else if(s.op==='while'||s.op==='block')scan(s.body,loc+'.body');}}
   scan(f.body,'body');
   const edges=new Map();for(const e of info.cfg.edges){if(e.kind==='may-fail')continue;const a=edges.get(e.from)??[];a.push(e.to);edges.set(e.from,a);}
@@ -41,9 +41,10 @@ export function summarizeHeapEffects(hir,report){
    switch(x.op){
     case 'num':case 'bool':return new Set([scalar]);
     case 'null':return new Set([nil]);
-    case 'var':return env.get(x.id)??new Set([unknown]);
-    case 'update':case 'opt_none':return new Set([scalar]);
-    case 'assign_expr':sub(x.value,'value');return new Set([scalar]);
+    case 'var':if(slots.has(x.id)){emit(out.reads,new Set(['state:'+slots.get(x.id).slot]),'scalar');return new Set([scalar]);}return env.get(x.id)??new Set([unknown]);
+    case 'update':if(slots.has(x.id)){emit(out.reads,new Set(['state:'+slots.get(x.id).slot]),'scalar');emit(out.writes,new Set(['state:'+slots.get(x.id).slot]),'scalar');}return new Set([scalar]);
+    case 'opt_none':return new Set([scalar]);
+    case 'assign_expr':sub(x.value,'value');if(slots.has(x.id))emit(out.writes,new Set(['state:'+slots.get(x.id).slot]),'scalar');return new Set([scalar]);
     case 'opt_some':case 'opt_present':case 'opt_truth':case 'opt_value':sub(x.value,'value');return new Set([scalar]);
     case 'opt_or':sub(x.value,'value');sub(x.fallback,'fallback');return new Set([scalar]);
     case 'opt_eq':case 'opt_same':sub(x.left,'left');sub(x.right,'right');return new Set([scalar]);
@@ -68,11 +69,11 @@ export function summarizeHeapEffects(hir,report){
     case 'unary':sub(x.value,'value');return new Set([scalar]);
     case 'binary':sub(x.left,'left');sub(x.right,'right');return new Set([scalar]);
     case 'call':return invoke(x.function,x.args.map((v,i)=>sub(v,'args.'+i)));
-    case 'grid_size':case 'grid_row_index':case 'grid_row_size':case 'grid_row_get':case 'grid_row_pop':case 'grid_row_search':{
+    case 'grid_size':case 'grid_row_ref':case 'grid_row_size':case 'grid_row_get':case 'grid_row_pop':case 'grid_row_search':{
      const t=env.get(x.id)??new Set([unknown]);emit(out.reads,t,'nested-vector');
-     if(x.row)sub(x.row,'row');if(x.index)sub(x.index,'index');if(x.fallback)sub(x.fallback,'fallback');
+     if(x.ref)sub(x.ref,'ref');if(x.index)sub(x.index,'index');if(x.fallback)sub(x.fallback,'fallback');
      if(x.op==='grid_row_search'){sub(x.value,'value');sub(x.start,'start');}
-     if(x.op==='grid_row_pop')emit(out.writes,t,'nested-vector');return new Set([scalar]);
+     if(x.op==='grid_row_pop')emit(out.writes,t,'nested-vector');return new Set([x.op==='grid_row_ref'?'rowref:'+x.id:scalar]);
     }
     case 'vec_search':{sub(x.value,'value');sub(x.start,'start');emit(out.reads,env.get(x.id)??new Set([unknown]),'vector');return new Set([scalar]);}
     case 'vec_size':case 'vec_get':case 'vec_pop':case 'vec_reduce':{const t=env.get(x.id)??new Set([unknown]);emit(out.reads,t,'vector');if(x.op==='vec_get')sub(x.index,'index');if(x.op==='vec_pop')emit(out.writes,t,'vector');if(x.op==='vec_get'||x.op==='vec_pop')return union(new Set([scalar]),sub(x.fallback,'fallback'));if(x.op==='vec_reduce'){sub(x.initial,'initial');invoke(x.function,[new Set([scalar]),new Set([scalar])]);}return new Set([scalar]);}
@@ -90,11 +91,13 @@ export function summarizeHeapEffects(hir,report){
   function transfer(s,input,at){
    const env=cloneEnv(input),sub=(v,k)=>expr(v,env,at+'.'+k);
    switch(s.op){
-    case 'let':case 'assign':env.set(s.id,sub(s.value,'value'));break;
+    case 'let':case 'assign':{const v=sub(s.value,'value');if(slots.has(s.id))emit(out.writes,new Set(['state:'+slots.get(s.id).slot]),'scalar');else env.set(s.id,v);break;}
     case 'declare':env.set(s.id,new Set([unknown]));break;
     case 'grid_init':{const site='a:'+f.name+':'+at;out.allocations.add(site);env.set(s.id,new Set([site]));for(const [i,r] of s.rows.entries())for(const [j,v] of r.entries())store(new Set([site]),'nested-vector',sub(v,'rows.'+i+'.'+j));break;}
-    case 'grid_append':case 'grid_clear':case 'grid_row_clear':case 'grid_row_push':case 'grid_row_splice':{
-     const t=env.get(s.id)??new Set([unknown]);emit(out.reads,t,'nested-vector');emit(out.writes,t,'nested-vector');if(s.row)sub(s.row,'row');if(s.start)sub(s.start,'start');if(s.count)sub(s.count,'count');
+    case 'grid_append':case 'grid_insert_copy':case 'grid_insert_move':case 'grid_take_suffix':case 'grid_clear':case 'grid_row_clear':case 'grid_row_push':case 'grid_row_splice':{
+     const t=env.get(s.id)??new Set([unknown]);emit(out.reads,t,'nested-vector');emit(out.writes,t,'nested-vector');if(s.ref)sub(s.ref,'ref');if(s.index)sub(s.index,'index');if(s.start)sub(s.start,'start');if(s.count)sub(s.count,'count');
+     if(s.op==='grid_take_suffix'){const site='a:'+f.name+':'+at+':suffix';out.allocations.add(site);env.set(s.out,new Set([site]));}
+     if(s.op==='grid_insert_move'){const v=env.get(s.source)??new Set([unknown]);store(t,'nested-vector',v);env.delete(s.source);}
      for(const [i,v] of (s.items??[]).entries())store(t,'nested-vector',sub(v,'items.'+i));break;
     }
     case 'vec_init':{const site='a:'+f.name+':'+at;out.allocations.add(site);env.set(s.id,new Set([site]));for(const [i,v] of s.items.entries())store(new Set([site]),'vector',sub(v,'items.'+i));break;}
@@ -110,10 +113,11 @@ export function summarizeHeapEffects(hir,report){
     }
     case 'if':case 'while':sub(s.cond,'cond');break;
     case 'return':for(const v of sub(s.value,'value'))out.returns.add(v);break;
+    case 'trap':break;
     case 'eval':sub(s.value,'value');break;
    }return env;
   }
-  const init=new Map(info.params.map((p,i)=>[p.id,new Set([['num','bool'].includes(p.kind)?scalar:'p:'+i])]));
+  const init=new Map([...info.params.map((p,i)=>[p.id,new Set([['num','bool'].includes(p.kind)?scalar:'p:'+i])]),...(info.stateBindings??[]).map(p=>[p.id,new Set(['state:'+p.slot])])]);
   const states=new Map([['entry',init]]),todo=['entry'],queued=new Set(todo);
   while(todo.length){tick();const loc=todo.shift();queued.delete(loc);const before=states.get(loc),after=stmts.has(loc)?transfer(stmts.get(loc),before,loc):before;
    for(const target of edges.get(loc)??[]){const prev=states.get(target),next=prev?joinEnv(prev,after):cloneEnv(after);if(!prev||!sameEnv(prev,next)){states.set(target,next);if(!queued.has(target)){todo.push(target);queued.add(target);}}}

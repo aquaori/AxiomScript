@@ -1,0 +1,102 @@
+name: AXS G26 correctness checkpoint
+on:
+  push:
+    branches: [feat/verified-ir]
+    paths:
+      - 'src/**'
+      - 'crates/**'
+      - 'tests/g26-*.mjs'
+      - 'benchmarks/aevia/scene-sequence/**'
+      - '.github/workflows/g26-correctness.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: g26-correctness-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  frozen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.5'
+      - name: Build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm time
+          npm ci --ignore-scripts --no-audit --no-fund
+          cargo build --locked --release --bins
+          npm install --prefix build/g4 --no-audit --no-fund --ignore-scripts @thi.ng/api@8.12.28
+      - name: Frozen primary and holdout native differential
+        env:
+          G4_MODE: g20
+          G4_EXTERNAL_CORRECTNESS: '1'
+        run: |
+          node benchmarks/g4/run.mjs
+          G4_HOLDOUT=1 node benchmarks/g4/run.mjs
+      - name: Zero-import WASM O0 and O3 differential
+        env:
+          G4_WASM_OUT: build/g26/frozen-wasm
+        run: node benchmarks/g4/wasm-correctness.mjs
+      - name: Report exact coverage
+        run: |
+          node --input-type=module -e 'import fs from "node:fs";import assert from "node:assert/strict";const read=p=>JSON.parse(fs.readFileSync(p));const a=read("build/g4/external-correctness-primary.json"),b=read("build/g4/external-correctness-holdout.json"),w=read("build/g26/frozen-wasm/frozen-wasm.json");const rows=[...a.rows,...b.rows];assert.equal(rows.length,36);const good=rows.filter(r=>r.correct);assert.equal(w.summary.wasmCorrect,good.length);console.log("G26_FROZEN "+JSON.stringify({total:36,correct:good.length,ids:good.map(r=>r.id),milestone:good.length>=26}));assert(good.length>=22,"G26 coverage regression");'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: g26-frozen-correctness
+          path: |
+            build/g4/external-correctness-*.json
+            build/g4/rows/
+            build/g26/frozen-wasm/frozen-wasm.json
+  graph:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.5'
+      - name: Build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm
+          npm ci --ignore-scripts --no-audit --no-fund
+          cargo build --locked --release --bins
+      - name: G26 semantic, owner and oracle tests
+        run: |
+          set -o pipefail
+          mkdir -p build/g26
+          for t in tests/g26-*.mjs; do node "$t" || exit $?; done | tee build/g26/semantic.log
+          node benchmarks/aevia/scene-sequence/run.test.mjs | tee build/g26/oracle.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: g26-graph-correctness
+          path: build/g26/*.log
+  native-kernel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.5'
+      - name: Build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm
+          npm ci --ignore-scripts --no-audit --no-fund
+          cargo build --locked --release --bins
+      - name: Independent frozen shard
+        run: node benchmarks/native-kernel/run.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: g26-native-kernel-shard
+          path: build/native-kernel-shard-01/report.json

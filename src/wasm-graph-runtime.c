@@ -61,3 +61,8 @@ void *realloc(void *p,size_t n){
 }
 // No sweeping: reject a backend lifetime leak instead of hiding it.
 void axs_graph_heap_boundary(void){if(live||head||tail)abort();cursor=base();}
+
+// State ownership has an exact live-allocation census, derived from the
+// verified layout and its private collection descriptors. No raw handle
+// crosses the public boundary. This catches leaked temporary regions.
+void axs_graph_heap_owned_boundary(size_t expected){if(live!=expected)abort();if(!expected)axs_graph_heap_boundary();}

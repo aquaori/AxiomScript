@@ -4,6 +4,7 @@
 import fs from 'node:fs';import path from 'node:path';
 import {typedSnapshotSource} from './typed-snapshot.mjs';
 import {emitValueFunction,emitPersistentMethod} from './static-facade.mjs';
+import {multiPersistentFacade} from './multi-persistent-facade.mjs';
 export function writeWasmValueFacade(result,out,{lookup=false,suffix=''}={}){
  const specs=result.hir?.value_abi??[];if(!specs.length)return;
  const module=new WebAssembly.Module(fs.readFileSync(out));
@@ -36,6 +37,7 @@ export function writeWasmPersistentFacade(result,out,{lookup=false,fastReserve=f
  const p=result.hir?.persistent_abi;if(!p)return;
  const module=new WebAssembly.Module(fs.readFileSync(out));
  if(WebAssembly.Module.imports(module).length)throw Error('persistent WASM facade requires freestanding module');
+ if(p.vectors?.length>1){fs.writeFileSync(out+suffix+'.class.mjs',multiPersistentFacade(result,out,{wasm:true}));return;}
  const src=[
  "import fs from 'node:fs';import {types} from 'node:util';",
  ...(lookup?["const own=Object.hasOwn,enumerable=Function.call.bind(Object.prototype.propertyIsEnumerable),getter=Function.call.bind(Object.prototype.__lookupGetter__);"]:[]),

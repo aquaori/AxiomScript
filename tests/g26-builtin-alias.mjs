@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
+import {compileRegionGraph} from '../src/region-graph.mjs';
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'axs-g26-alias-'));
+const write=(p,s)=>{fs.mkdirSync(path.dirname(p),{recursive:true});fs.writeFileSync(p,s);return p;};
+write(path.join(root,'array.js'),'var array = Array.prototype;\nexport var slice = array.slice;\nexport var map = array.map;\n');
+const entry=write(path.join(root,'entry.ts'),'import {slice as f} from "./array.js"; export function run(n:number):number{let sum=0;for(let i=0;i<n;i++)sum+=f.call([i%11,2,3,4],1).length;return sum;}');
+const out=compileRegionGraph(entry,{entries:['run'],inferJS:true,denseArrays:true,referenceLoops:true});
+assert.match(out.c,/axs_graph_checked_run/);let checks=1;
+const bad=write(path.join(root,'bad.js'),'var array=Array.prototype; export var slice=array.slice; slice=Array.prototype.map; export function run(n){return n;}');
+assert.throws(()=>compileRegionGraph(bad,{entries:['run'],inferJS:true,denseArrays:true}),/builtin alias must be read-only|only plain synchronous/);checks++;
+const escape=write(path.join(root,'escape.js'),'var array=Array.prototype; export var slice=array.slice; export function run(n){return slice;}');
+assert.throws(()=>compileRegionGraph(escape,{entries:['run'],inferJS:true,denseArrays:true}),/unsupported expression|scalar|return/);checks++;
+console.log('G26_BUILTIN_ALIAS '+JSON.stringify({checks,scope:'read-only Array.prototype method aliases; nonescaping slice.call(...).length scalarization; mutation/escape rejected'}));

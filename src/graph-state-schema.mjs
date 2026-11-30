@@ -1,0 +1,90 @@
+// The shared state schema is a type/ownership boundary, not a trust token.
+// Recompute each binding's kind from the physical slot, never from caller claims.
+const fail=m=>{throw Error('AXS graph state: '+m)};
+const ident=s=>typeof s==='string'&&/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(s);
+const id=x=>Number.isSafeInteger(x)&&x>=0&&x<=0xffffffff;
+const bits=x=>typeof x==='string'&&/^[a-f0-9]{16}$/.test(x);
+const scalar=k=>k==='num'||k==='bool';
+const exact=(x,keys)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
+const reserved=new Set(['constructor','dispose','prototype','__proto__','then','live']);
+export function validateGraphState(hir){
+ const state=hir.state_abi,bindings=new Map();
+ if(!state){if(hir.functions?.some(f=>f.stateBindings!==undefined)||hir.inline_functions?.some(f=>f.stateBindings!==undefined))fail('state bindings without owner');return null;}
+ if(!exact(state,Object.hasOwn(state,'ctor')?['className','fields','methods','ctor']:['className','fields','methods'])||!ident(state.className)||reserved.has(state.className)||!Array.isArray(state.fields)||!state.fields.length||state.fields.length>128||!Array.isArray(state.methods)||!state.methods.length)fail('invalid owner schema');
+ const names=new Set();
+ for(const f of state.fields){
+  if(!exact(f,['name','kind','initial'])||!ident(f.name)||reserved.has(f.name)||names.has(f.name))fail('invalid field');
+  names.add(f.name);
+  if(f.kind==='num'){if(!bits(f.initial))fail('numeric initializer must be binary64 bits');}
+  else if(f.kind==='bool'){if(typeof f.initial!=='boolean')fail('boolean initializer');}
+  else if(f.kind==='map'){if(f.initial!==null)fail('map initializer must be empty');}
+  else if(f.kind==='vector'){if(!Array.isArray(f.initial)||f.initial.length>4096||!f.initial.every(bits))fail('vector initializer');}
+  else if(f.kind==='grid'){if(!Array.isArray(f.initial)||f.initial.length>4096||f.initial.some(r=>!Array.isArray(r)||r.length>64||!r.every(bits)))fail('grid initializer');}
+  else fail('unsupported owner field kind');
+ }
+ let ctor=null;
+ if(Object.hasOwn(state,'ctor')){
+  const c=state.ctor;
+  if(!exact(c,['params','bindings'])||!Array.isArray(c.params)||c.params.length>32||!Array.isArray(c.bindings)||c.bindings.length>state.fields.length)fail('invalid constructor ABI');
+  for(const p of c.params){
+   if(!p||!exact(p,Object.hasOwn(p,'default')?['kind','default']:['kind'])||!scalar(p.kind)||Object.hasOwn(p,'default')&&!(p.kind==='num'?bits(p.default):typeof p.default==='boolean'))fail('invalid constructor parameter');
+  }
+  const slots=new Set();
+  for(const b of c.bindings){
+   if(!exact(b,['slot','param'])||!id(b.slot)||!id(b.param)||slots.has(b.slot)||b.slot>=state.fields.length||b.param>=c.params.length||state.fields[b.slot].kind!==c.params[b.param].kind)fail('invalid constructor binding');
+   slots.add(b.slot);
+  }
+  ctor=c;
+ }
+ if(hir.inline_functions?.some(f=>f.stateBindings!==undefined))fail('state cannot be captured in inline helpers');
+ for(const f of hir.functions){
+  if(f.stateBindings===undefined){if(f.exported)fail('mixed public scalar and state ABI');continue;}
+  if(!Array.isArray(f.stateBindings)||f.stateBindings.length!==state.fields.length)fail('incomplete owner binding table');
+  const slots=new Set(),ids=new Set(f.params.map(p=>p.id)),resolved=[];
+  for(const b of f.stateBindings){
+   if(!exact(b,['id','slot'])||!id(b.id)||!id(b.slot)||b.slot>=state.fields.length||slots.has(b.slot)||ids.has(b.id))fail('overlapping or invalid owner binding');
+   slots.add(b.slot);ids.add(b.id);resolved.push({id:b.id,slot:b.slot,kind:state.fields[b.slot].kind});
+  }
+  bindings.set(f.name,resolved);
+ }
+ const methodNames=new Set(),exports=new Set(),methods=[];
+ for(const m of state.methods){
+  if(!exact(m,Object.hasOwn(m,'accessor')?['name','exportName','params','ret','accessor']:['name','exportName','params','ret'])||!ident(m.name)||reserved.has(m.name)||names.has(m.name)||methodNames.has(m.name)||exports.has(m.exportName)||!Array.isArray(m.params)||!['num','bool','void'].includes(m.ret)||Object.hasOwn(m,'accessor')&&(m.accessor!==true||m.params.length!==0||m.ret==='void'))fail('invalid method ABI');
+  const f=hir.functions.find(f=>f.name===m.exportName);
+  if(!f?.exported||!bindings.has(f.name)||f.ret!==(m.ret==='void'?'num':m.ret)||m.params.length!==f.params.length||m.params.some((p,i)=>!exact(p,['kind'])||!scalar(p.kind)||p.kind!==f.params[i].kind))fail('method signature mismatch');
+  methodNames.add(m.name);exports.add(m.exportName);methods.push(m);
+ }
+ if(hir.functions.some(f=>f.exported&&!exports.has(f.name)))fail('unlisted public method');
+ return {className:state.className,fields:state.fields,methods,bindings,...(ctor?{ctor}:{})};
+}
+export function graphStateC(state){
+ if(!state)return '';
+ const ctype={num:'double',bool:'int',vector:'AXSVector',grid:'AXSStableGrid',map:'AXSMap'};
+ const c=['typedef struct AXSState {'+state.fields.map((f,i)=>ctype[f.kind]+' s'+i+';').join('')+'} AXSState;','void axs_state_destroy(AXSState *s){if(!s)return;'];
+ for(const [i,f] of state.fields.entries()){
+  if(f.kind==='vector')c.push('free(s->s'+i+'.data);');
+  if(f.kind==='grid')c.push('axs_stable_grid_destroy(&s->s'+i+');');
+  if(f.kind==='map')c.push('free(s->s'+i+'.slots);');
+ }
+ c.push('free(s);}','size_t axs_state_live(AXSState *s){if(!s)return 0;size_t n=1;');
+ for(const [i,f] of state.fields.entries()){
+  if(f.kind==='vector')c.push('n+=s->s'+i+'.data!=NULL;');
+  if(f.kind==='map')c.push('n+=s->s'+i+'.slots!=NULL;');
+  if(f.kind==='grid')c.push('n+=axs_stable_grid_live_blocks(&s->s'+i+');');
+ }
+ const params=(state.ctor?.params??[]).map((p,i)=>ctype[p.kind]+' a'+i);
+ c.push('return n;}','AXSState* axs_state_create(int *status'+(params.length?','+params.join(','):'')+'){*status=0;');
+ for(const [i,p] of (state.ctor?.params??[]).entries())if(p.kind==='bool')c.push('if(a'+i+'!=0&&a'+i+'!=1){*status=3;return NULL;}');
+ c.push('AXSState *s=calloc(1,sizeof(AXSState));if(!s){*status=2;return NULL;}');
+ const literal=b=>'axs_bits(UINT64_C(0x'+b+'))';
+ for(const [i,f] of state.fields.entries()){
+  const s='s->s'+i;
+  if(f.kind==='num')c.push(s+'='+literal(f.initial)+';');
+  if(f.kind==='bool')c.push(s+'='+(f.initial?1:0)+';');
+  if(f.kind==='vector')for(const b of f.initial)c.push('if(!axs_vec_push(&'+s+','+literal(b)+'))goto oom;');
+  if(f.kind==='grid')for(const r of f.initial)c.push('{AXSStableRowRef ref;if(axs_stable_grid_append_copy(&'+s+','+(r.length?'(double[]){'+r.map(literal).join(',')+'}':'NULL')+','+r.length+',&ref)!=AXS_STABLE_OK)goto oom;}');
+ }
+ for(const b of state.ctor?.bindings??[])c.push('s->s'+b.slot+'=a'+b.param+';');
+ c.push('return s;oom:*status=2;axs_state_destroy(s);return NULL;}');
+ return c.join('\n')+'\n';
+}

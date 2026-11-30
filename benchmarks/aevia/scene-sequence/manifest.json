@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "upstream": {
+    "repository": "https://github.com/aquaori/aevia.git",
+    "commit": "8e2f00bab647c07805552da520f13e227a0a7707",
+    "sources": {
+      "spatialGridIndex.ts": "f42da08828dd8bf8b647b8cb774d4e1f4e327f0c",
+      "renderOrderIndex.ts": "70801754cbb96d9a63cadeafac6f1a7db52527d3",
+      "sceneCore.ts": "17f1169774d9a1f9de4e678f35122cefeb121fbd",
+      "sceneEngine.ts": "d7dd1b85bf109c59725c542b7e253f928e0dc93b"
+    }
+  },
+  "workload": {
+    "spatialTraceSha256": "e8c8a2ba0044b8071772852ec282940e0f422d36fdf75fa897e211e582954ddb",
+    "orderKeysSha256": "6b89a81f478abf543c1a9494f2bc6833cfdf3ea903c53793df7d7eb9d613a240",
+    "orderTraceSha256": "52f0bf280ab7d3fbeffbd18f2c0c49ceaf6767f66a9d336fff32be0bf01f2d5b",
+    "spatialPublicOperations": 245,
+    "orderPublicOperations": 227,
+    "orderBlockSize": 4,
+    "throughputDenominator": "One public API call represented by one frozen trace entry. Reindex callback lookups are reported separately and are not added to the denominator."
+  }
+}
