@@ -10,6 +10,45 @@ const isRef=t=>typeof t==='string'&&(t==='null'||t.startsWith('r'));
 const ct=t=>t==='num'?'double':t==='bool'?'int':'size_t';
 const primitive=t=>t==='num'||t==='bool';
 const bitOps={'&':'and','|':'or','^':'xor','<<':'shl','>>':'shr','>>>':'ushr'};
+// Region-preserving specialization of internal reference helpers. This is
+// bounded HIR inlining, not a reference ABI across separately compiled code.
+function expandReferenceHelpers(hir){
+ const helpers=new Map(),ordinary=new Set(hir.functions.map(f=>f.name));
+ let next=0,fuel=100000;
+ const walk=(x,fn)=>{if(!x||typeof x!=='object')return;fn(x);for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(z=>walk(z,fn)):walk(v,fn);};
+ walk(hir,x=>{if(Number.isSafeInteger(x.id))next=Math.max(next,x.id+1);});
+ for(const h of hir.inline_functions||[]){
+  if(ordinary.has(h.name)||helpers.has(h.name)||!Array.isArray(h.params)||new Set(h.params).size!==h.params.length||!h.params.every(Number.isSafeInteger)||!Array.isArray(h.body)||h.body.at(-1)?.op!=='return')fail('invalid reference helper');
+  for(const id of h.params)next=Math.max(next,id+1);
+  helpers.set(h.name,h);
+ }
+ function clone(x,map,stack){
+  if(!x||typeof x!=='object')return x;
+  if(--fuel<0)fail('reference helper expansion budget exceeded');
+  if(Array.isArray(x))return x.map(z=>clone(z,map,stack));
+  if(x.op==='call'&&helpers.has(x.function)){
+   const h=helpers.get(x.function);
+   if(stack.includes(h.name)||stack.length>=16||x.args.length!==h.params.length)fail('recursive or invalid reference helper');
+   const args=x.args.map(z=>clone(z,map,stack)),locals=new Map();
+   const fresh=id=>{if(!Number.isSafeInteger(id)||locals.has(id)||!Number.isSafeInteger(next))fail('invalid helper local');locals.set(id,next++);};
+   h.params.forEach(fresh);
+   const body=h.body.slice(0,-1);
+   for(const node of body)walk(node,z=>{
+    if(['return','while','break','continue','inline'].includes(z.op))fail('reference helper requires single terminal return and no loops');
+    if(z.op==='let'||z.op==='declare')fresh(z.id);
+   });
+   const scope=[...stack,h.name],expanded=clone(body,locals,scope),result=clone(h.body.at(-1).value,locals,scope);
+   return {op:'inline',params:h.params.map(id=>locals.get(id)),args,body:expanded,result};
+  }
+  const y=Object.fromEntries(Object.entries(x).map(([k,v])=>[k,clone(v,map,stack)]));
+  if(map&&['let','declare','assign','var'].includes(x.op)){
+   if(!map.has(x.id))fail('reference helper uses external local');
+   y.id=map.get(x.id);
+  }
+  return y;
+ }
+ return hir.functions.map(f=>({...f,body:clone(f.body,null,[])}));
+}
 function infer(f,signatures){
  const vars=new Map(),types=new Map(),shapes=[],byKey=new Map(),pending=[],loops=[];
  let next=0;
@@ -45,6 +84,7 @@ function infer(f,signatures){
       else fail('unsupported binary '+op);break;
     }
     case 'conditional':bind(sub(e.cond),'bool');unify(t,sub(e.yes));unify(t,sub(e.no));break;
+    case 'inline':{if(!Array.isArray(e.params)||e.params.length!==e.args.length)fail('invalid inline helper');const values=e.args.map(sub),scope=new Set();for(let i=0;i<values.length;i++)declare(e.params[i],values[i],true,scope);const final=block(e.body,scope,depth);unify(t,expr(e.result,final,depth));break;}
     case 'call':{const sig=signatures.get(e.function);if(!sig||!Array.isArray(e.args)||e.args.length!==sig.params.length)fail('invalid scalar call');for(let i=0;i<e.args.length;i++)bind(sub(e.args[i]),sig.params[i]);bind(t,sig.ret);break;}
     default:fail('unsupported expression '+e.op+' (external effects and reference escape are forbidden)');
    }
@@ -72,6 +112,7 @@ function infer(f,signatures){
       default:fail('unsupported statement '+x.op);
      }
    }
+   return env;
  }
  const env=new Set();
  if(!primitive(f.ret)||!f.params.every(p=>primitive(p.kind)))fail('scalar ABI required');
@@ -101,6 +142,7 @@ function infer(f,signatures){
    const local=new Set(),used=new Set();let alloc=false;
    const walk=v=>{if(!v||typeof v!=='object')return;
      if(v.op==='let'||v.op==='declare')local.add(v.id);
+     if(v.op==='inline')v.params.forEach(id=>local.add(id));
      if(v.op==='var'||v.op==='assign')used.add(v.id);
      if(v.op==='object')alloc=true;
      for(const x of Object.values(v))if(typeof x==='object')Array.isArray(x)?x.forEach(walk):walk(x);
@@ -143,6 +185,7 @@ function audit(f,a,signatures){
     else{if(!['+','-','*','/','%','**','min','max'].includes(x.operator)&&!Object.hasOwn(bitOps,x.operator))fail('audit: unknown binary');same(l,'num');same(t,'num');}
     break;}
    case 'conditional':same(sub(x.cond),'bool');same(sub(x.yes),t);same(sub(x.no),t);break;
+   case 'inline':{if(x.params.length!==x.args.length)fail('audit: inline arity');const values=x.args.map(sub),scope=new Map();for(let i=0;i<values.length;i++)decl(x.params[i],values[i],scope);const final=block(x.body,scope,forbidden,0);same(t,e(x.result,final,forbidden));break;}
    case 'call':{const sig=signatures.get(x.function);if(!sig||x.args.length!==sig.params.length)fail('audit: call signature');same(t,sig.ret);for(let i=0;i<x.args.length;i++)same(sub(x.args[i]),sig.params[i]);break;}
    default:fail('audit: unsupported expression');
   }return t;
@@ -172,6 +215,7 @@ function audit(f,a,signatures){
     default:fail('audit: unsupported statement');
    }
   }
+  return env;
  }
  const env=new Map();for(const p of f.params)decl(p.id,p.kind,env);block(f.body,env,new Set(),0);
  if(defs.size!==a.bindings.size)fail('audit: incomplete binding certificate');
@@ -186,6 +230,7 @@ function auditDefinite(f){
  function read(x,unset){
   if(!x||typeof x!=='object')return;
   if(x.op==='var'&&unset.has(x.id))fail('possibly uninitialized local read');
+  if(x.op==='inline'){for(const arg of x.args)read(arg,unset);const final=block(x.body,new Set());read(x.result,final);return;}
   for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(z=>read(z,unset)):read(v,unset);
  }
  function block(xs,input){
@@ -326,6 +371,7 @@ function emitFunction(f,a,p,instrument,ring,extentChecks){
       if(op==='**'){if(e.right.op!=='num'||e.right.bits!=='4000000000000000')fail('only square');return temp(k,l+' * '+l);}
       return temp(k,l+' '+({'===':'==','!==':'!='}[op]||op)+' '+r);
     }
+    case 'inline':{const args=e.args.map(expr),v=temp(k,'0');line('{');for(let i=0;i<args.length;i++)line(ct(a.bindings.get(e.params[i]).kind)+' v'+e.params[i]+' = '+args[i]+';');block(e.body,null);line(v+' = '+expr(e.result)+';');line('}');return v;}
     case 'call':{if(instrument)fail('instrumented scalar calls require a separate accounting protocol');const args=e.args.map(expr);const v=temp(k,'axs_graph_checked_'+e.function+'(status'+(args.length?', '+args.join(', '):'')+')');line('if(*status)goto done;');return v;}
     case 'conditional':{const c=expr(e.cond),v=temp(k,'0');line('if('+c+'){');const y=expr(e.yes);line(v+' = '+y+';');line('}else{');const n=expr(e.no);line(v+' = '+n+';');line('}');return v;}
     default:fail('unsupported codegen expression');
@@ -376,10 +422,10 @@ function declarations(p,ring){
  return l.join('\n');
 }
 export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=true,ringReuse=true,extentChecks=false}={}){
- if(hir.version!==1||hir.inline_functions?.length||!Array.isArray(hir.functions)||!hir.functions.length)fail('unsupported HIR module or reference-valued call');
+ if(hir.version!==1||!Array.isArray(hir.functions)||!hir.functions.length)fail('unsupported HIR module or reference-valued call');
  if(hir.value_abi?.length)fail('value ABI is not supported by graph backend');
- const functions=[],chunks=[],signatures=new Map(),edges=new Map();
- for(const f of hir.functions){
+ const functions=[],chunks=[],signatures=new Map(),edges=new Map(),expanded=expandReferenceHelpers(hir);
+ for(const f of expanded){
   if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name)||f.name.startsWith('axs_')||signatures.has(f.name)||!primitive(f.ret)||!f.params.every(p=>primitive(p.kind)))fail('invalid scalar ABI or function name');
   signatures.set(f.name,{params:f.params.map(p=>p.kind),ret:f.ret});
   const calls=new Set();const scan=x=>{if(!x||typeof x!=='object')return;if(x.op==='call')calls.add(x.function);for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(scan):scan(v);};scan(f.body);edges.set(f.name,calls);
@@ -387,7 +433,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  const visiting=new Set(),done=new Set();
  function visit(n){if(done.has(n))return;if(visiting.has(n)||!edges.has(n))fail('recursive or unresolved graph scalar call');visiting.add(n);for(const v of edges.get(n))visit(v);visiting.delete(n);done.add(n);}
  for(const n of edges.keys())visit(n);
- for(const f of hir.functions){
+ for(const f of expanded){
   const a=infer(f,signatures);audit(f,a,signatures);auditDefinite(f);const p=plan?plan.find(x=>x.name===f.name)?.schemas:planFor(a,layout,prune);
   verifyPlan(a,p);
   const ring=ringReuse?boundedRing(f,a):null;
@@ -400,9 +446,9 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  }
  if(new Set(functions.map(f=>f.name)).size!==functions.length||!functions.some(f=>f.exported))fail('invalid exports');
  const prototypes=instrument?'':([...signatures].map(([n,s])=>ct(s.ret)+' axs_graph_checked_'+n+'(int *'+(s.params.length?', '+s.params.map(ct).join(', '):'')+');').join('\n')+'\n');
- const numeric='static uint32_t axs_u32(double x){if(!isfinite(x)||x==0)return 0;double y=fmod(trunc(x),4294967296.0);if(y<0)y+=4294967296.0;return (uint32_t)y;}\nstatic double axs_signed(uint32_t x){return x>=UINT32_C(2147483648)?(double)x-4294967296.0:(double)x;}\nstatic double axs_and(double a,double b){return axs_signed(axs_u32(a)&axs_u32(b));}\nstatic double axs_or(double a,double b){return axs_signed(axs_u32(a)|axs_u32(b));}\nstatic double axs_xor(double a,double b){return axs_signed(axs_u32(a)^axs_u32(b));}\nstatic double axs_shl(double a,double b){return axs_signed(axs_u32(a)<<(axs_u32(b)&31));}\nstatic double axs_ushr(double a,double b){return (double)(axs_u32(a)>>(axs_u32(b)&31));}\nstatic double axs_shr(double a,double b){uint32_t x=axs_u32(a),n=axs_u32(b)&31;uint32_t y=x>>n;if(n&&(x&UINT32_C(2147483648)))y|=UINT32_MAX<<(32-n);return axs_signed(y);}\n';
+ const numeric='static uint32_t axs_u32(double x){if(x>=-4294967296.0&&x<4294967296.0)return (uint32_t)(int64_t)x;if(!isfinite(x)||x==0)return 0;double y=fmod(trunc(x),4294967296.0);if(y<0)y+=4294967296.0;return (uint32_t)y;}\nstatic double axs_signed(uint32_t x){return x>=UINT32_C(2147483648)?(double)x-4294967296.0:(double)x;}\nstatic double axs_and(double a,double b){return axs_signed(axs_u32(a)&axs_u32(b));}\nstatic double axs_or(double a,double b){return axs_signed(axs_u32(a)|axs_u32(b));}\nstatic double axs_xor(double a,double b){return axs_signed(axs_u32(a)^axs_u32(b));}\nstatic double axs_shl(double a,double b){return axs_signed(axs_u32(a)<<(axs_u32(b)&31));}\nstatic double axs_ushr(double a,double b){return (double)(axs_u32(a)>>(axs_u32(b)&31));}\nstatic double axs_shr(double a,double b){uint32_t x=axs_u32(a),n=axs_u32(b)&31;uint32_t y=x>>n;if(n&&(x&UINT32_C(2147483648)))y|=UINT32_MAX<<(32-n);return axs_signed(y);}\n';
  const pre='#include <stdint.h>\n#include <stddef.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\nstatic double axs_bits(uint64_t u){double d;memcpy(&d,&u,8);return d;}\nstatic double axs_min(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)||signbit(b)?-0.0:0.0;return a<b?a:b;}\nstatic double axs_max(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)&&signbit(b)?-0.0:0.0;return a>b?a:b;}\n';
- return {version:1,backend:'region-graph-c',instrument,hir,functions,c:pre+numeric+(instrument?'typedef struct {size_t objects,resets,peakLive,peakBytes;} AXSGraphStats;\nstatic void axs_graph_peak(AXSGraphStats *s,size_t live,size_t bytes){if(live>s->peakLive)s->peakLive=live;if(bytes>s->peakBytes)s->peakBytes=bytes;}\n':'')+prototypes+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; acyclic scalar calls; no external references; checked handles; function/iteration region lifetime and bounded-age ring; not end-to-end formally verified'};
+ return {version:1,backend:'region-graph-c',instrument,hir,functions,c:pre+numeric+(instrument?'typedef struct {size_t objects,resets,peakLive,peakBytes;} AXSGraphStats;\nstatic void axs_graph_peak(AXSGraphStats *s,size_t live,size_t bytes){if(live>s->peakLive)s->peakLive=live;if(bytes>s->peakBytes)s->peakBytes=bytes;}\n':'')+prototypes+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; acyclic scalar calls and bounded internal reference helper specialization; no external references; checked handles; function/iteration region lifetime and bounded-age ring; not end-to-end formally verified'};
 }
 export function compileRegionGraph(file,{entries,...opts}={}){return compileGraphHIR(extractHIR(file,{entries,graphNumeric:true}),opts);}
 export function linkRegionGraph(result,out,{entry,opt='3'}={}){
