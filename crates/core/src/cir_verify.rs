@@ -125,6 +125,11 @@ fn block(xs:&[Inst],s:&mut State,d:&mut Definitions,sigs:&Signatures,end:End<'_>
                 indexed(s,*object,*len,true)?;scalar(s,*index)?;scalar(s,*value)?;
                 if index.kind!=Kind::Num||value.kind!=Kind::Num{return fail("invalid index store kinds");}
             }
+            Inst::RecordLoad{buffer,index,stride,field,dst}=>{
+                scalar(s,*buffer)?;scalar(s,*index)?;
+                if buffer.kind!=Kind::Buffer||index.kind!=Kind::Num||dst.kind!=Kind::Num||!(1..=32).contains(stride)||field>=stride{return fail("invalid checked record load");}
+                define(s,d,*dst)?;
+            }
             Inst::BufferLength{buffer,dst}=>{
                 scalar(s,*buffer)?;
                 if buffer.kind!=Kind::Buffer||dst.kind!=Kind::Num{return fail("invalid buffer length kinds");}define(s,d,*dst)?;
