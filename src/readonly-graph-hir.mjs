@@ -1,0 +1,159 @@
+// Immutable call-region graph HIR. Only direct checked calls, scalar return
+// values and borrowed graph reads; no allocation, mutation, closure or escape.
+const fail=m=>{throw Error('AXS read-only graph: '+m);};
+const ident=s=>typeof s==='string'&&/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(s);
+const reserved=new Set(['__proto__','constructor','prototype','toString','toLocaleString','valueOf','hasOwnProperty','isPrototypeOf','propertyIsEnumerable','__defineGetter__','__defineSetter__','__lookupGetter__','__lookupSetter__']);
+const field=s=>typeof s==='string'&&s.length<=1024&&!reserved.has(s);
+const scalar=k=>k==='num'||k==='bool';
+const exact=(x,keys)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
+const id=x=>Number.isSafeInteger(x)&&x>=0&&x<=0x7fffffff;
+const binary=new Set(['===','!==','<','<=','>','>=','+','-','*','/','&&','||','??']);
+const numeric=new Set(['<','<=','>','>=','+','-','*','/']);
+const kind=(ts,t)=>t.flags&ts.TypeFlags.NumberLike?'num':t.flags&ts.TypeFlags.BooleanLike||t.isUnion()&&t.types.every(x=>x.flags&ts.TypeFlags.BooleanLike)?'bool':null;
+export function lowerReadOnlyGraph({ts,checker,rows,funcs,resolve,constants,staticValues,builtin,fail:bad}){
+ const functions=[];let seq=0;
+ for(const row of rows){
+  const {n,functionName,exported}=row;
+  if(n.typeParameters||n.asteriskToken||n.modifiers?.some(m=>![ts.SyntaxKind.ExportKeyword,ts.SyntaxKind.DefaultKeyword].includes(m.kind)))bad(n,'read-only graph requires synchronous monomorphic code');
+  const ret=kind(ts,checker.getReturnTypeOfSignature(checker.getSignatureFromDeclaration(n)));
+  if(!ret)bad(n,'read-only graph result must be scalar');
+  const locals=new Map();
+  function declare(p,mutable){
+   if(!ts.isIdentifier(p.name)||p.dotDotDotToken||p.questionToken||p.modifiers?.length)bad(p,'read-only graph requires fixed lexical bindings');
+   const s=resolve(p.name);if(!s||locals.has(s))bad(p,'duplicate lexical binding');
+   const i=seq++;locals.set(s,{id:i,mutable});return i;
+  }
+  const params=n.parameters.map(p=>{if(p.initializer)bad(p,'read-only graph default parameter unsupported');return declare(p,true);});
+  function expr(x){
+   if(ts.isParenthesizedExpression(x)||ts.isAsExpression(x)||ts.isTypeAssertionExpression(x)||ts.isNonNullExpression(x)||ts.isSatisfiesExpression(x))return expr(x.expression);
+   if(ts.isNumericLiteral(x)){const v=Number(x.text.replaceAll('_',''));if(!Number.isFinite(v))bad(x,'numeric literal out of range');const b=Buffer.alloc(8);b.writeDoubleBE(v);return {op:'num',bits:b.toString('hex')};}
+   if(ts.isStringLiteral(x)||ts.isNoSubstitutionTemplateLiteral(x))return {op:'str',value:x.text};
+   if(x.kind===ts.SyntaxKind.TrueKeyword||x.kind===ts.SyntaxKind.FalseKeyword)return {op:'bool',value:x.kind===ts.SyntaxKind.TrueKeyword};
+   if(x.kind===ts.SyntaxKind.NullKeyword)return {op:'null'};
+   if(ts.isIdentifier(x)){
+    const s=resolve(x),l=locals.get(s);if(l)return {op:'var',id:l.id};
+    const c=constants.get(s);if(c)return structuredClone(c);
+    const v=staticValues.get(s);if(v?.kind==='string')return {op:'str',value:v.value};if(v?.kind==='null')return {op:'null'};
+    if(x.text==='undefined'&&checker.getTypeAtLocation(x).flags===ts.TypeFlags.Undefined&&(!s?.declarations?.length||builtin(x)))return {op:'undef'};
+    bad(x,'read-only graph unbound or mutable module value');
+   }
+   if(ts.isPropertyAccessExpression(x)){
+    if(!field(x.name.text)||ts.isOptionalChain(x)&&!x.questionDotToken)bad(x,'unsupported property or multi-segment optional chain');
+    return {op:'get',object:expr(x.expression),field:x.name.text,optional:!!x.questionDotToken};
+   }
+   if(ts.isElementAccessExpression(x)){
+    if(x.questionDotToken||ts.isOptionalChain(x)||!kind(ts,checker.getTypeAtLocation(x.argumentExpression))||kind(ts,checker.getTypeAtLocation(x.argumentExpression))!=='num')bad(x,'read-only graph requires numeric index');
+    return {op:'index',object:expr(x.expression),index:expr(x.argumentExpression)};
+   }
+   if(ts.isPrefixUnaryExpression(x)&&[ts.SyntaxKind.ExclamationToken,ts.SyntaxKind.MinusToken,ts.SyntaxKind.PlusToken].includes(x.operator)){
+    const operator=ts.tokenToString(x.operator);if(operator!=='!'&&kind(ts,checker.getTypeAtLocation(x.operand))!=='num')bad(x,'numeric unary operand required');
+    return {op:'unary',operator,value:expr(x.operand)};
+   }
+   if(ts.isBinaryExpression(x)){
+    const operator=x.operatorToken.getText();if(!binary.has(operator))bad(x,'unsupported read-only binary operation '+operator);
+    if(numeric.has(operator)&&[x.left,x.right].some(y=>kind(ts,checker.getTypeAtLocation(y))!=='num'))bad(x,'numeric operands required');
+    return {op:'bin',operator,left:expr(x.left),right:expr(x.right)};
+   }
+   if(ts.isConditionalExpression(x))return {op:'select',condition:expr(x.condition),yes:expr(x.whenTrue),no:expr(x.whenFalse)};
+   if(ts.isCallExpression(x)&&ts.isIdentifier(x.expression)&&!x.questionDotToken&&!x.typeArguments&&!x.arguments.some(ts.isSpreadElement)){
+    const name=funcs.get(resolve(x.expression));if(!name)bad(x,'unverified call target');
+    return {op:'call',name,args:x.arguments.map(expr)};
+   }
+   bad(x,'unsupported read-only graph expression '+ts.SyntaxKind[x.kind]);
+  }
+  function declarations(list){
+   if(!(list.flags&(ts.NodeFlags.Let|ts.NodeFlags.Const)))bad(list,'read-only graph requires let/const');
+   return list.declarations.map(d=>{if(!d.initializer)bad(d,'initializer required');const value=expr(d.initializer),mutable=!(list.flags&ts.NodeFlags.Const),id=declare(d,mutable);return {op:'let',id,mutable,value};});
+  }
+  function update(x){
+   if(ts.isBinaryExpression(x)&&ts.isIdentifier(x.left)){
+    const l=locals.get(resolve(x.left)),operator=x.operatorToken.getText();if(!l?.mutable||!['=','+=','-=','*=','/='].includes(operator))bad(x,'only mutable local assignment allowed');
+    const v=expr(x.right);if(operator!=='='&&[x.left,x.right].some(y=>kind(ts,checker.getTypeAtLocation(y))!=='num'))bad(x,'numeric assignment required');
+    return {op:'set',id:l.id,value:operator==='='?v:{op:'bin',operator:operator[0],left:{op:'var',id:l.id},right:v}};
+   }
+   if((ts.isPrefixUnaryExpression(x)||ts.isPostfixUnaryExpression(x))&&ts.isIdentifier(x.operand)&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(x.operator)){
+    const l=locals.get(resolve(x.operand));if(!l?.mutable||kind(ts,checker.getTypeAtLocation(x.operand))!=='num')bad(x,'numeric local update required');
+    return {op:'set',id:l.id,value:{op:'bin',operator:x.operator===ts.SyntaxKind.PlusPlusToken?'+':'-',left:{op:'var',id:l.id},right:{op:'num',bits:'3ff0000000000000'}}};
+   }
+   bad(x,'read-only graph statement cannot mutate borrowed graph');
+  }
+  function stmts(x){
+   if(ts.isBlock(x))return [{op:'block',body:x.statements.flatMap(stmts)}];
+   if(ts.isVariableStatement(x))return declarations(x.declarationList);
+   if(ts.isReturnStatement(x)&&x.expression)return [{op:'return',value:expr(x.expression)}];
+   if(ts.isIfStatement(x))return [{op:'if',condition:expr(x.expression),yes:stmts(x.thenStatement),no:x.elseStatement?stmts(x.elseStatement):[]}];
+   if(ts.isExpressionStatement(x))return [update(x.expression)];
+   if(ts.isWhileStatement(x))return [{op:'while',condition:expr(x.expression),body:stmts(x.statement)}];
+   if(ts.isForStatement(x)&&x.initializer&&ts.isVariableDeclarationList(x.initializer)&&x.condition&&x.incrementor)return [{op:'block',body:[...declarations(x.initializer),{op:'while',condition:expr(x.condition),body:[{op:'block',body:stmts(x.statement)},update(x.incrementor)]}]}];
+   if(ts.isSwitchStatement(x)){
+    const cases=x.caseBlock.clauses.map(c=>{
+     if(!ts.isCaseClause(c))bad(c,'default clause unsupported in read-only graph');
+     const test=expr(c.expression);if(!['num','str','bool','null'].includes(test.op))bad(c,'literal case required');
+     return {test,body:c.statements.flatMap(stmts)};
+    });
+    return [{op:'switch',value:expr(x.expression),cases}];
+   }
+   bad(x,'unsupported read-only graph statement '+ts.SyntaxKind[x.kind]);
+  }
+  const body=ts.isBlock(n.body)?n.body.statements.flatMap(stmts):[{op:'return',value:expr(n.body)}];
+  functions.push({name:functionName,exported,params,ret,body});
+ }
+ return {version:1,kind:'readonly-graph',functions};
+}
+// Independent HIR verifier: lexical definite initialization, read-only heap,
+// call arity and acyclic calls. All reference values are borrowed from one
+// immutable invocation snapshot. Exported return tags are checked in C.
+export function verifyReadOnlyHIR(hir){
+ if(!exact(hir,['version','kind','functions'])||hir.version!==1||hir.kind!=='readonly-graph'||!Array.isArray(hir.functions)||!hir.functions.length||hir.functions.length>1024)fail('invalid HIR header');
+ const defs=new Map(),edges=new Map(),allIds=new Set();let nodes=0;
+ for(const f of hir.functions){
+  if(!exact(f,['name','exported','params','ret','body'])||!ident(f.name)||defs.has(f.name)||typeof f.exported!=='boolean'||!scalar(f.ret)||!Array.isArray(f.params)||f.params.length>64||!Array.isArray(f.body))fail('invalid function signature');
+  defs.set(f.name,f);edges.set(f.name,new Set());
+ }
+ if(!hir.functions.some(f=>f.exported))fail('no exported function');
+ function bind(env,i,mutable){if(!id(i)||allIds.has(i)||env.has(i))fail('duplicate or invalid binding');allIds.add(i);env.set(i,mutable);}
+ function expression(x,env,f,depth=0){
+  if(++nodes>100000||depth>128||!x||typeof x!=='object')fail('expression complexity');
+  const sub=y=>expression(y,env,f,depth+1);
+  switch(x.op){
+   case 'num':if(!exact(x,['op','bits'])||typeof x.bits!=='string'||!/^[a-f0-9]{16}$/.test(x.bits))fail('numeric literal');return;
+   case 'bool':if(!exact(x,['op','value'])||typeof x.value!=='boolean')fail('boolean literal');return;
+   case 'str':if(!exact(x,['op','value'])||typeof x.value!=='string'||x.value.length>65536)fail('string literal');return;
+   case 'null':case 'undef':if(!exact(x,['op']))fail('nullish literal');return;
+   case 'var':if(!exact(x,['op','id'])||!env.has(x.id))fail('unbound lexical read');return;
+   case 'get':if(!exact(x,['op','object','field','optional'])||!field(x.field)||typeof x.optional!=='boolean')fail('property read');sub(x.object);return;
+   case 'index':if(!exact(x,['op','object','index']))fail('index read');sub(x.object);sub(x.index);return;
+   case 'unary':if(!exact(x,['op','operator','value'])||!['!','-','+'].includes(x.operator))fail('unary operation');sub(x.value);return;
+   case 'bin':if(!exact(x,['op','operator','left','right'])||!binary.has(x.operator))fail('binary operation');sub(x.left);sub(x.right);return;
+   case 'select':if(!exact(x,['op','condition','yes','no']))fail('select operation');sub(x.condition);sub(x.yes);sub(x.no);return;
+   case 'call':if(!exact(x,['op','name','args'])||!defs.has(x.name)||!Array.isArray(x.args)||x.args.length!==defs.get(x.name).params.length)fail('call signature');edges.get(f.name).add(x.name);x.args.forEach(sub);return;
+   default:fail('unknown expression '+x.op);
+  }
+ }
+ function block(xs,env,f,depth=0){
+  if(!Array.isArray(xs)||depth>128)fail('invalid statement block');let returned=false;
+  for(const x of xs){
+   if(++nodes>100000||!x||typeof x!=='object')fail('statement complexity');
+   const expr=y=>expression(y,env,f),nested=y=>block(y,new Map(env),f,depth+1);
+   let term=false;
+   switch(x.op){
+    case 'let':if(!exact(x,['op','id','mutable','value'])||typeof x.mutable!=='boolean')fail('invalid binding');expr(x.value);bind(env,x.id,x.mutable);break;
+    case 'set':if(!exact(x,['op','id','value'])||env.get(x.id)!==true)fail('write to immutable or unbound local');expr(x.value);break;
+    case 'return':if(!exact(x,['op','value']))fail('return schema');expr(x.value);term=true;break;
+    case 'block':if(!exact(x,['op','body']))fail('block schema');term=nested(x.body);break;
+    case 'if':if(!exact(x,['op','condition','yes','no']))fail('if schema');expr(x.condition);{const a=nested(x.yes),b=nested(x.no);term=a&&b;}break;
+    case 'while':if(!exact(x,['op','condition','body']))fail('loop schema');expr(x.condition);nested(x.body);break;
+    case 'switch':
+     if(!exact(x,['op','value','cases'])||!Array.isArray(x.cases)||!x.cases.length||x.cases.length>256)fail('switch schema');expr(x.value);
+     for(const c of x.cases){if(!exact(c,['test','body'])||!['num','str','bool','null'].includes(c.test?.op))fail('nonliteral case');expr(c.test);if(!nested(c.body))fail('switch fallthrough unsupported');}break;
+    default:fail('unknown statement '+x.op);
+   }
+   returned=returned||term;
+  }
+  return returned;
+ }
+ for(const f of hir.functions){const env=new Map();for(const i of f.params)bind(env,i,true);block(f.body,env,f);}
+ const seen=new Set(),active=new Set();function visit(n){if(seen.has(n))return;if(active.has(n))fail('recursive call graph');active.add(n);for(const to of edges.get(n))visit(to);active.delete(n);seen.add(n);}
+ for(const n of defs.keys())visit(n);
+ return {functions:hir.functions.length,nodes,ownership:'one immutable call region; no heap writes or reference escapes'};
+}

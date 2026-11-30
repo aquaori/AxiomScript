@@ -5,7 +5,9 @@ import {createHash} from 'node:crypto';
 import {ts} from './compiler.mjs';
 import {inferCheckedJS} from './js-inference.mjs';
 import {projectScope,staticInitializer} from './project-modules.mjs';
-export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false,dynamicMaps=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false,narrowArrays=false,nativeVectors=false,inferJS=false,denseArrays=false,projectRoot,projectConfig,persistentClass,graphStateClass,persistentRowCoalesce=false,persistentHeaderCache=false,nativeBitwise=false,byteBuffers=false}={}) {
+import {lowerReadOnlyGraph} from './readonly-graph-hir.mjs';
+export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false,dynamicMaps=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false,narrowArrays=false,nativeVectors=false,inferJS=false,denseArrays=false,projectRoot,projectConfig,persistentClass,graphStateClass,persistentRowCoalesce=false,persistentHeaderCache=false,nativeBitwise=false,byteBuffers=false,readonlyGraph=false}={}) {
+  if(readonlyGraph&&(!entries?.length||inferJS||graphNumeric||persistentClass||graphStateClass||valueEntries.length))throw Error('read-only graph requires an explicit strict source slice');
   if(!Array.isArray(valueEntries)||new Set(valueEntries).size!==valueEntries.length||valueEntries.some(x=>typeof x!=='string'))throw Error('invalid value entries');
   if(entries!==undefined&&(!Array.isArray(entries)||!entries.length||new Set(entries).size!==entries.length||entries.some(x=>typeof x!=='string'||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(x))))throw Error('invalid selected entries');
   file=path.resolve(file);
@@ -502,7 +504,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     function visitReferences(n){
       if(ts.isTypeNode(n))return;
       const symbol=ts.isShorthandPropertyAssignment(n)?checker.getShorthandAssignmentValueSymbol(n):ts.isIdentifier(n)?resolve(n):null;
-      if(symbol){const target=funcs.get(symbol)||persistentMethods.get(symbol.valueDeclaration)?.functionName;if(target&&!dateIntrinsics.has(target)&&!reachable.has(target))todo.push(target);if(deferredClasses.has(symbol)||staticValues.has(symbol)&&!constants.has(symbol))fail(n,'selected body references unsupported project state or class');}
+      if(symbol){const target=funcs.get(symbol)||persistentMethods.get(symbol.valueDeclaration)?.functionName;if(target&&!dateIntrinsics.has(target)&&!reachable.has(target))todo.push(target);if(deferredClasses.has(symbol)||staticValues.has(symbol)&&!constants.has(symbol)&&!(readonlyGraph&&['string','null'].includes(staticValues.get(symbol).kind)))fail(n,'selected body references unsupported project state or class');}
       ts.forEachChild(n,visitReferences);
     }
     if(inferJS&&!project)for(const source of modules)for(const n of source.statements)if(ts.isClassDeclaration(n)||ts.isTypeAliasDeclaration(n)||ts.isInterfaceDeclaration(n))visitReferences(n);
@@ -559,6 +561,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     });
     diagnosticFailure(remaining);
   }
+  if(readonlyGraph)return lowerReadOnlyGraph({ts,checker,rows:activeRows,funcs,resolve,constants,staticValues,builtin,fail});
   function returnKind(n){
     if(n.type)return primitive(n.type)?kind(n.type):project?exactScalar(checker.getTypeFromTypeNode(n.type)):null;
     const sig=checker.getSignatureFromDeclaration(n);
