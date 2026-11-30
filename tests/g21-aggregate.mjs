@@ -34,6 +34,13 @@ try{
    const o=new Float64Array(6),t=new Float64Array(3);v.pair_aggregate_batch(packed,o,t);assert.deepEqual([...o],[...result]);assert.deepEqual([...t],[...tags]);checks+=2;
   }
  }
+ if(process.platform==='linux'){
+  const out=path.join(dir,'cli.node'),args=['src/axs.mjs','build',file,'--target','addon','--select','pair','--value-entries','pair','--project-root',dir,'--out',out,'--opt','3','--addon-lto','on','--specialized-facade','on'];
+  const p=spawnSync(process.execPath,args,{encoding:'utf8',timeout:120000});assert.equal(p.status,0,p.stderr||String(p.error));
+  const manifest=JSON.parse(fs.readFileSync(out+'.manifest.json','utf8'));assert.deepEqual(manifest.linkOptions,{lto:true,specializedFacade:true});
+  const v=await import(pathToFileURL(out+'.mjs').href);assert.deepEqual(v.pair(4,2),[6,2]);checks+=3;
+  const bad=spawnSync(process.execPath,['src/axs.mjs','build',file,'--addon-lto','on'],{encoding:'utf8'});assert.notEqual(bad.status,0);assert.match(bad.stderr,/requires addon/);checks++;
+ }
  const sdkDir=path.join(dir,'c-sdk'),meta=buildSDK(file,sdkDir,{entries:['pair','seq'],valueEntries:['pair','seq'],projectRoot:dir,wasm:true});assert.equal(meta.batches.length,0);assert.equal(meta.valueABI.length,2);
  const consumer=path.join(dir,'consumer.c'),exe=path.join(dir,'consumer'+(process.platform==='win32'?'.exe':''));
  fs.writeFileSync(consumer,'#include "axs_sdk.h"\n#include <assert.h>\nint main(void){double b[3]={0,0,7},n=0;int32_t ok=0;assert(axs_sdk_pair(4,2,b,2,&ok)==0&&ok==1&&b[0]==6&&b[1]==2&&b[2]==7);assert(axs_sdk_pair(4,2,b,1,&ok)==AXS_BAD_ARGUMENT);assert(axs_sdk_seq(3,b,3,&n)==0&&n==6&&b[0]==0&&b[1]==0&&b[2]==1);assert(axs_sdk_seq(3,b,3,b)==AXS_BAD_ARGUMENT);double i[4]={1,2,3,4},o[4],tags[2];assert(axs_sdk_pair_aggregate_batch(i,4,o,4,tags,2)==0&&o[0]==3&&o[1]==-1&&o[2]==7&&o[3]==-1&&tags[0]==1&&tags[1]==1);assert(axs_sdk_pair_aggregate_batch(i,4,i,4,tags,2)==AXS_BAD_ARGUMENT);return 0;}');

@@ -32,6 +32,17 @@ node src/axs.mjs build examples/loops.ts --target addon --out build/loops.node
 node -e "console.log(require('./build/loops.node').cyclicLoop(25))"
 ~~~
 
+For checked logical value ABI on Linux, the addon build supports explicit
+`--addon-lto on` (Clang/LLD link-time optimization) and
+`--specialized-facade on` (generated shape-specific argument/result
+conversion). The latter is enabled by the aggressive profile unless
+explicitly disabled. Both retain argument/extent/overlap checks; the
+manifest records the chosen link options. LTO requires Linux/LLD and does
+not change source semantics, allocation rules or fallback behavior.
+Use `--addon-lto off --specialized-facade off` for the prior generic path.
+Performance differs between data-resident batches and end-to-end logical
+calls; see [the matched Scene ABI experiment](docs/G22-ABI-Performance-2026-11-30.md).
+
 Native CLI boolean values use 0/1; WASM boolean ABI is i32; addon arguments
 are checked at the JS boundary. Native function bodies use direct LLVM IR;
 only the executable and addon entry wrappers are C. Electron can use the
