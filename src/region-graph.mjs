@@ -813,7 +813,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
   else{
    const generic='__axs_guard_generic_'+f.name,fast='__axs_guard_fast_'+f.name;
    const facts=ranges;
-   const fastFacts=deriveIntegerFacts(f,facts);
+   const fastFacts=deriveIntegerFacts(f,facts);functions.at(-1).fastBoundedCounters=fastFacts.boundedCounters;functions.at(-1).fastCertifiedLoops=fastFacts.certifiedLoops;
    text+=emitFunction({...f,name:generic},a,p,false,ring,extentChecks,integers,stackRing,group,integerStorage)+'\n';
    text+=emitFunction({...f,name:fast},a,p,false,ring,extentChecks,fastFacts,stackRing,group,true)+'\n';
    const params=f.params.map(x=>ct(x.kind)+' v'+x.id),args=f.params.map(x=>'v'+x.id),guard=f.params.filter(x=>ranges.has(x.id)).map(x=>{const b=ranges.get(x.id),v='v'+x.id;return '(axs_i32_guard('+v+') && '+v+'>='+b.lo+'.0 && '+v+'<='+b.hi+'.0)';}).join(' && ');

@@ -25,9 +25,13 @@ try{
   assert.deepEqual(profile.trainingOutputs,training.map(xs=>arg(ref(...xs))));assert(profile.events.some(e=>e.kind==='loopIteration'&&e.count>0));
   assert.equal(profile.functions[0].parameters[1].lo,0);assert.equal(profile.functions[0].parameters[1].hi,7);
   if(i===4)assert(profile.events.some(e=>e.kind==='read'&&e.count>0));
+  if(i===2)assert(profile.events.some(e=>e.kind==='inlineCall'&&e.count>64));
   if(i===5)assert(profile.events.some(e=>e.kind==='peakRows'&&e.count===113));
   const r=compileRegionGraph(file,{entries:['run'],integerStorage:true,guardedIntegers:true,semanticProfile:profile});
   assert(r.functions.find(f=>f.name==='run').feedbackRanges.length===2);
+  if(i===3)assert(r.functions.find(f=>f.name==='run').fastCertifiedLoops>=2);
+  if(i===4)assert(r.functions.find(f=>f.name==='run').schemas.some(x=>x.layout==='soa'));
+  if(i===2)assert(r.functions.find(f=>f.name==='run').profileHotCalls.some(x=>x.startsWith('__axs_closure_')));
   if(i===5)assert(r.functions.find(f=>f.name==='run').profileCapacity.some(([,n])=>n>=113));
   const bin=linkRegionGraph(r,path.join(dir,'profile-'+i),{entry:'run'});check(bin,ref,inputs);
   const san=bin+'-san',c=spawnSync(process.env.CLANG||'clang',['-O1','-fsanitize=address,undefined',bin+'.c','-lm','-o',san],{encoding:'utf8'});assert.equal(c.status,0,c.stderr);check(san,ref,inputs);
@@ -35,6 +39,9 @@ try{
   const forged=structuredClone(profile);forged.functions[0].parameters[1].lo=-1e30;const safe=compileRegionGraph(file,{entries:['run'],integerStorage:true,guardedIntegers:true,semanticProfile:forged});assert.equal(safe.functions.find(f=>f.name==='run').feedbackRanges.length,1);
   if(i===2){const cir=compileIR(file,{entries:['run'],scalarInline:true});assert(cir.scalarInlined>0);check(linkIR(cir,path.join(dir,'closure'),{entry:'run',opt:'3'}),ref,inputs);}
  }
+ // Exact integer facts may not round 2^53+1 back into the proven range.
+ const edgeCases=['export function run(n:number,k:number):number{let x=9007199254740992;let y=x+1;return y-x;}','export function run(n:number,k:number):number{let x=9007199254740991;let y=x+2;let z=y-x;return z;}','export function run(n:number,k:number):number{let s=0;for(let i=0;i<n;i++){if(i%3===0)continue;for(let j=0;j<7;j++){if(j>i%5)break;s+=k+j;}}return s;}'];
+ for(const [i,s] of edgeCases.entries()){write(s);const ref=await oracle(s),p=collectFeedback(file,{training});for(const [j,o] of [{integerStorage:true},{integerStorage:true,guardedIntegers:true,semanticProfile:p}].entries()){const r=compileRegionGraph(file,{entries:['run'],...o});check(linkRegionGraph(r,path.join(dir,'edge-exact-'+i+'-'+j),{entry:'run'}),ref,inputs);}}
  assert.equal(parameterProfile([[NaN],[1],[2],[-0]])[0].i32,2);
  write(cases[0]);const fb=feedbackBuild(file,path.join(dir,'feedback-build'),{entry:'run',training});assert(fb.report.profile);assert(fb.report.trials.some(x=>x.validated));check(fb.out,await oracle(cases[0]),inputs);
  // Dynamic JS is executed by the real host, with an explicit pure numeric
