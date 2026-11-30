@@ -7,7 +7,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
   if(!Array.isArray(valueEntries)||new Set(valueEntries).size!==valueEntries.length||valueEntries.some(x=>typeof x!=='string'))throw Error('invalid value entries');
   if(entries!==undefined&&(!Array.isArray(entries)||!entries.length||new Set(entries).size!==entries.length||entries.some(x=>typeof x!=='string'||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(x))))throw Error('invalid selected entries');
   file=path.resolve(file);
-  const program=ts.createProgram([file],{strict:true,noEmit:true,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,moduleResolution:ts.ModuleResolutionKind.Node10,types:[],skipLibCheck:true});
+  const program=ts.createProgram([file],{strict:true,noEmit:true,allowImportingTsExtensions:true,allowJs:true,checkJs:true,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,moduleResolution:ts.ModuleResolutionKind.Node10,types:[],skipLibCheck:true});
   const entry=program.getSourceFile(file);
   let sf=entry;
   if(!sf)throw Error('AXS frontend: file not found');
@@ -36,15 +36,18 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
   const builtin=n=>checker.getSymbolAtLocation(n)?.declarations?.every(d=>program.isSourceFileDefaultLibrary(d.getSourceFile()));
   const bufferType=n=>!!n&&ts.isTypeReferenceNode(n)&&ts.isIdentifier(n.typeName)&&n.typeName.text==='Float64Array'&&!n.typeArguments&&builtin(n.typeName);
   const primitive=n=>[ts.SyntaxKind.NumberKeyword,ts.SyntaxKind.BooleanKeyword].includes(n?.kind)||bufferType(n);
+  const paramType=p=>p.type||ts.getJSDocType(p);
+  const scalarParam=p=>primitive(paramType(p));
   const modules=[],seen=new Set(),imports=[],rows=[],constants=new Map(),valueFns=new Set(),valueAbi=[];
   let recordBindings=new Map(),recordArrays=new Map(),recordViews=new Map(),closures=new Map();
   function visit(src){
     if(seen.has(src))return;seen.add(src);modules.push(src);
     for(const n of src.statements)if(ts.isImportDeclaration(n)){
       if(n.importClause?.isTypeOnly)continue;
-      if(!ts.isStringLiteral(n.moduleSpecifier)||!/^\.\.?\//.test(n.moduleSpecifier.text)||!n.importClause||n.importClause.name||!n.importClause.namedBindings||!ts.isNamedImports(n.importClause.namedBindings)||n.attributes)fail(n,'only named relative TS imports are supported');
+      if(!ts.isStringLiteral(n.moduleSpecifier)||!/^\.\.?\//.test(n.moduleSpecifier.text)||!n.importClause||(!n.importClause.name&&!n.importClause.namedBindings)||(n.importClause.namedBindings&&!ts.isNamedImports(n.importClause.namedBindings))||n.attributes)fail(n,'only named/default relative source imports are supported');
+      if(n.importClause.namedBindings&&ts.isNamedImports(n.importClause.namedBindings)&&!n.importClause.name&&n.importClause.namedBindings.elements.length&&n.importClause.namedBindings.elements.every(e=>e.isTypeOnly))continue;
       const target=checker.getSymbolAtLocation(n.moduleSpecifier)?.declarations?.find(ts.isSourceFile);
-      if(!target||target.isDeclarationFile||!target.fileName.endsWith('.ts'))fail(n,'relative import must resolve to a TS source module');
+      if(!target||target.isDeclarationFile||!/\.(?:ts|js)$/.test(target.fileName))fail(n,'relative import must resolve to a checked JS/TS source module');
       imports.push({from:path.relative(process.cwd(),src.fileName),to:path.relative(process.cwd(),target.fileName)});
       visit(target);
     }
@@ -59,14 +62,14 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
     return null;
   }
   function register(n,nameNode,owner,source,moduleId){
-    if(!nameNode||!ts.isIdentifier(nameNode)||!n.body||n.typeParameters||n.asteriskToken||n.modifiers?.some(m=>m.kind!==ts.SyntaxKind.ExportKeyword))fail(n,'only plain synchronous functions are supported');
+    if(!nameNode||!ts.isIdentifier(nameNode)||!n.body||n.typeParameters||n.asteriskToken||n.modifiers?.some(m=>![ts.SyntaxKind.ExportKeyword,ts.SyntaxKind.DefaultKeyword].includes(m.kind)))fail(n,'only plain synchronous functions are supported');
     const sym=checker.getSymbolAtLocation(nameNode);
     if(!sym||funcs.has(sym)||constants.has(sym))fail(n,'duplicate or unresolved function');
     if(nameNode.text.startsWith('__axs_mod_')||nameNode.text.startsWith('__axs_closure_'))fail(n,'reserved function name');
     const functionName=moduleId===0?nameNode.text:'__axs_mod_'+moduleId+'_'+nameNode.text;
     funcs.set(sym,functionName);
     const exported=source===entry&&(entries?entries.includes(nameNode.text):!!owner.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword));
-    const valueABI=exported&&(valueEntries.includes(nameNode.text)||ts.getJSDocTags(owner).some(t=>t.tagName.text==='axsValue'))&&n.parameters.some(p=>!primitive(p.type));
+    const valueABI=exported&&(valueEntries.includes(nameNode.text)||ts.getJSDocTags(owner).some(t=>t.tagName.text==='axsValue'))&&n.parameters.some(p=>!scalarParam(p));
     if(valueABI)valueFns.add(functionName);
     rows.push({n,source,functionName,exported,valueABI});
   }
@@ -126,7 +129,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
       if(ts.isVariableDeclaration(n)&&n.initializer&&ts.isArrowFunction(n.initializer)){
         const a=n.initializer;
         if(!ts.isIdentifier(n.name)||!(n.parent.flags&ts.NodeFlags.Const)||a.modifiers?.length||a.typeParameters||
-          a.parameters.some(p=>!ts.isIdentifier(p.name)||!p.type||!primitive(p.type)||bufferType(p.type)||p.initializer||p.questionToken||p.dotDotDotToken))fail(n,'local closure requires const and scalar parameters');
+          a.parameters.some(p=>!ts.isIdentifier(p.name)||!paramType(p)||!scalarParam(p)||bufferType(paramType(p))||p.initializer||p.questionToken||p.dotDotDotToken))fail(n,'local closure requires const and scalar parameters');
         const ret=returnKind(a);
         if(!['num','bool'].includes(ret))fail(n,'local closure requires scalar return');
         const expression=ts.isBlock(a.body)?a.body.statements.length===1&&ts.isReturnStatement(a.body.statements[0])?a.body.statements[0].expression:null:a.body;
@@ -346,20 +349,20 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
   for(const {n,source,functionName,exported,valueABI} of activeRows){
     sf=source;recordBindings=new Map();recordArrays=new Map();recordViews=new Map();closures=new Map();
     const local=prepareClosures(n);closures=local.local;
-    if(local.rows.length&&(valueABI||n.parameters.some(p=>!primitive(p.type)||bufferType(p.type))))fail(n,'local closures currently require a scalar enclosing ABI');
+    if(local.rows.length&&(valueABI||n.parameters.some(p=>!scalarParam(p)||bufferType(paramType(p)))))fail(n,'local closures currently require a scalar enclosing ABI');
     for(const row of local.rows){
-      functions.push({name:row.name,exported:false,params:[...row.arrow.parameters.map(p=>({id:id(p.name),kind:kind(p.type)})),...row.captures],ret:row.ret,body:[node(row.expression,{op:'return',value:expr(row.expression)})]});
+      functions.push({name:row.name,exported:false,params:[...row.arrow.parameters.map(p=>({id:id(p.name),kind:kind(paramType(p))})),...row.captures],ret:row.ret,body:[node(row.expression,{op:'return',value:expr(row.expression)})]});
     }
     const ret=returnKind(n);
-    if(!exported&&(!ret||n.parameters.some(p=>!primitive(p.type)))){
+    if(!exported&&(!ret||n.parameters.some(p=>!scalarParam(p)))){
       const params=n.parameters.map(p=>{if(!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken)fail(p,'unsupported inline parameter');return id(p.name);});
       inline_functions.push({name:functionName,params,body:body(n)});continue;
     }
     const logical=[];
     const params=n.parameters.flatMap(p=>{
       if(!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken)fail(p,'unsupported parameter');
-      if(primitive(p.type)){
-        const k=kind(p.type);logical.push({kind:k});return [{id:id(p.name),kind:k}];
+      if(scalarParam(p)){
+        const k=kind(paramType(p));logical.push({kind:k});return [{id:id(p.name),kind:k}];
       }
       if(!valueABI||!p.type)fail(p,'object boundary requires explicit @axsValue scalar-record ABI');
       let t=checker.getTypeAtLocation(p.name);
