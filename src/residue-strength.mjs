@@ -19,7 +19,7 @@ function visit(x,fn,depth=0){
  if(Array.isArray(x)){for(const a of x)visit(a,fn,depth);return;}
  fn(x,depth);for(const [k,v] of Object.entries(x))if(k!=='span')visit(v,fn,depth+(x.op==='while'?1:0));
 }
-const statement=(op,x)=>({op,...x});
+const statement=(span,op,x)=>({span,op,...x});
 export function strengthenResidues(hir){
  const h=clone(hir);let next=0,count=0,recurrences=0,loops=0;
  visit(h,x=>{if(Number.isSafeInteger(x.id))next=Math.max(next,x.id+1);});
@@ -54,12 +54,12 @@ export function strengthenResidues(hir){
     }
     if(!ds.size||ds.size>16||next+ds.size+1>0xffffffff){out.push({...s,body:block(body,seen)});continue;}
     const fast=next++,res=new Map([...ds].map(d=>[d,next++]));
-    out.push(statement('let',{id:fast,mutable:false,value:bin('<=',clone(bound),num(0x7fffffff))}));
-    for(const r of res.values())out.push(statement('let',{id:r,mutable:true,value:num(0)}));
+    out.push(statement(s.span,'let',{id:fast,mutable:false,value:bin('<=',clone(bound),num(0x7fffffff))}));
+    for(const r of res.values())out.push(statement(s.span,'let',{id:r,mutable:true,value:num(0)}));
     function rewrite(x){
      if(!x||typeof x!=='object')return x;
      if(Array.isArray(x))return x.flatMap(v=>{const y=rewrite(v);if(v?.op==='assign'&&v.id===id){
-       return [y,...[...res].map(([d,r])=>statement('assign',{id:r,value:cond(bin('===',bin('+',variable(r),num(1)),num(d)),num(0),bin('+',variable(r),num(1)))}))];
+       return [y,...[...res].map(([d,r])=>statement(v.span??s.span,'assign',{id:r,value:cond(bin('===',bin('+',variable(r),num(1)),num(d)),num(0),bin('+',variable(r),num(1)))}))];
       }return [y];});
      const sp=special.get(x),d=mod(x);
      if(sp){const sum=bin('+',variable(sp.x),variable(res.get(sp.d))),reduced=cond(bin('>=',clone(sum),num(sp.d)),bin('-',clone(sum),num(sp.d)),sum);recurrences++;return cond(variable(fast),reduced,clone(x));}

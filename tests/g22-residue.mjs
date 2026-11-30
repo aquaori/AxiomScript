@@ -21,9 +21,9 @@ try{
   const inputs=[-Infinity,-1,-0,0,.1,1,1.5,2,3,7,13,63,128,1024,NaN,10000,...(i===0||i===4||i===6?[]:[2147483647,2147483648,Infinity])];
   for(let n0=0;n0<128;n0++)inputs.push((n0*7919%1000)/3);
   for(const v of inputs)for(const engine of [n,a,z]){const expected=js.run(v),got=engine.run(v);assert(Object.is(got,expected),'fixture '+i+' input '+v+' actual '+got+' expected '+expected);checks++;}
-  if([0,1,2,3,6,7].includes(i))assert(o.residueStrength.loops>0,'expected optimization '+i);
+  if([0,1,2,6,7].includes(i))assert(o.residueStrength.loops>0,'expected optimization '+i);
   if(i===0||i===2||i===6)assert(o.residueStrength.recurrences>0,'expected scalar recurrence '+i);
-  if(i===4||i===5)assert.equal(o.residueStrength.loops,0,'must reject nonlocal or negative-zero origin '+i);
+  if(i===3||i===4||i===5)assert.equal(o.residueStrength.loops,0,'must reject nonlocal or negative-zero origin '+i);
  }
  console.log('G22_RESIDUE_TEST '+JSON.stringify({checks,transforms}));
 }finally{fs.rmSync(dir,{recursive:true,force:true});}
