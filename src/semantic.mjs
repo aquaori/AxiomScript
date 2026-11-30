@@ -19,9 +19,9 @@ const schema=(x,at,required,optional=[])=>{
 const exprSpec={
  num:['bits'],bool:['value'],null:[],var:['id'],update:['id','operator','prefix'],assign_expr:['id','value'],opt_none:[],opt_some:['value'],opt_present:['value'],opt_truth:['value'],opt_value:['value','mode'],opt_or:['value','fallback'],opt_eq:['left','right'],opt_same:['left','right'],object:['fields'],array:['items'],typed_array:['items','length'],owned_array:['length'],
  index_or:['object','index','fallback'],get:['object','field'],get_index:['object','index'],array_get:['object','index'],array_length:['object'],record_load:['buffer','index','stride','field'],
- conditional:['cond','yes','no'],unary:['operator','value'],binary:['operator','left','right'],call:['function','args'],
- grid_size:['id'],grid_row_ref:['id','index'],grid_row_size:['id','ref'],grid_row_get:['id','ref','index','fallback'],grid_row_pop:['id','ref','fallback'],grid_row_search:['id','ref','mode','value','start'],
- vec_search:['id','mode','value','start'],vec_size:['id'],vec_get:['id','index','fallback'],vec_pop:['id','fallback'],vec_reduce:['id','function','initial'],map_size:['id'],map_get:['id','key','fallback'],map_has:['id','key'],map_remove:['id','key'],map_get_optional:['id','key','fallback'],map_has_optional:['id','key'],map_remove_optional:['id','key'],
+ conditional:['cond','yes','no'],unary:['operator','value'],binary:['operator','left','right'],call:['function','args'],callback_call:['callback','arg'],callback_record_compare:['callback','left','right','fields'],
+ grid_size:['id'],grid_row_ref:['id','index'],grid_row_size:['id','ref'],grid_row_get:['id','ref','index','fallback'],grid_row_get_optional:['id','ref','index'],grid_row_pop:['id','ref','fallback'],grid_row_search:['id','ref','mode','value','start'],
+ vec_search:['id','mode','value','start'],vec_size:['id'],vec_get:['id','index','fallback'],vec_get_optional:['id','index'],vec_pop:['id','fallback'],vec_reduce:['id','function','initial'],map_size:['id'],map_get:['id','key','fallback'],map_has:['id','key'],map_remove:['id','key'],map_get_optional:['id','key','fallback'],map_has_optional:['id','key'],map_remove_optional:['id','key'],
  get_optional:['object','field','fallback'],has_optional:['object','field']
 };
 const stmtSpec={
@@ -90,6 +90,11 @@ export function analyzeSemanticHIR(hir){
     if(v?.op==='var'){lookup(env,v.id,'gridref:'+owner,at+'.'+k);e.localReads.add(v.id);return;}
     fail(at+'.'+k,'stable row reference required');
    };
+   const hostrec=(v,callback,k)=>{
+    if(v?.op==='callback_call'){if(v.callback!==callback)fail(at+'.'+k,'callback record owner mismatch');sub(v,k);return;}
+    if(v?.op==='var'){lookup(env,v.id,'hostrec:'+callback,at+'.'+k);e.localReads.add(v.id);return;}
+    fail(at+'.'+k,'callback record required');
+   };
    switch(x.op){
     case 'num':if(typeof x.bits!=='string'||!/^[0-9a-f]{16}$/i.test(x.bits))fail(at,'invalid binary64 bits');break;
     case 'bool':if(typeof x.value!=='boolean')fail(at,'invalid boolean');break;
@@ -114,18 +119,25 @@ export function analyzeSemanticHIR(hir){
     case 'unary':if(!unary.has(x.operator))fail(at,'unsupported unary operator');sub(x.value,'value');break;
     case 'binary':if(!binary.has(x.operator))fail(at,'unsupported binary operator');sub(x.left,'left');sub(x.right,'right');break;
     case 'call':{const callee=signatures.get(x.function);if(!callee||callee.stateBindings.length&&!f.stateBindings.length||!Array.isArray(x.args)||callee.params.length!==x.args.length)fail(at,'unknown call or arity');x.args.forEach((v,i)=>sub(v,'args.'+i));e.calls.add(x.function);callSites.push({at,callee:x.function,argumentBindings:x.args.map(v=>v.op==='var'?v.id:null)});break;}
-    case 'grid_size':case 'grid_row_ref':case 'grid_row_size':case 'grid_row_get':case 'grid_row_pop':case 'grid_row_search':{
+    case 'callback_call':{
+     const cb=owner?.callbacks?.[x.callback];if(!cb||cb.index!==x.callback)fail(at,'unknown callback owner');sub(x.arg,'arg');e.reads.add('callback:'+x.callback);e.mayFail=true;break;
+    }
+    case 'callback_record_compare':{
+     const cb=owner?.callbacks?.[x.callback];if(!cb||!Array.isArray(x.fields)||JSON.stringify(x.fields)!==JSON.stringify(cb.fields.map((v,index)=>({...v,index}))))fail(at,'invalid callback record comparator plan');
+     hostrec(x.left,x.callback,'left');hostrec(x.right,x.callback,'right');e.reads.add('callback-record:'+x.callback);break;
+    }
+    case 'grid_size':case 'grid_row_ref':case 'grid_row_size':case 'grid_row_get':case 'grid_row_get_optional':case 'grid_row_pop':case 'grid_row_search':{
      lookup(env,x.id,'grid',at);e.localReads.add(x.id);e.reads.add('nested-vector');
      if(x.op==='grid_row_ref'){sub(x.index,'index');e.mayFail=true;break;}
      if(x.op!=='grid_size'){rowref(x.ref,x.id,'ref');e.mayFail=true;}
-     if(x.op==='grid_row_get')sub(x.index,'index');
+     if(x.op==='grid_row_get'||x.op==='grid_row_get_optional')sub(x.index,'index');
      if(x.op==='grid_row_get'||x.op==='grid_row_pop')sub(x.fallback,'fallback');
      if(x.op==='grid_row_pop'){e.writes.add('nested-vector');e.mayMutateReference=true;}
      if(x.op==='grid_row_search'){if(!['indexOf','includes'].includes(x.mode))fail(at,'invalid grid search mode');sub(x.value,'value');sub(x.start,'start');e.mayLoop=true;}
      break;
     }
     case 'vec_search':lookup(env,x.id,'vector',at);if(!['indexOf','includes'].includes(x.mode))fail(at,'invalid vector search mode');e.localReads.add(x.id);sub(x.value,'value');sub(x.start,'start');e.reads.add('vector');e.mayLoop=true;break;
-    case 'vec_size':case 'vec_get':case 'vec_pop':case 'vec_reduce':lookup(env,x.id,'vector',at);e.localReads.add(x.id);e.reads.add('vector');if(x.op==='vec_get')sub(x.index,'index');if(x.op==='vec_get'||x.op==='vec_pop')sub(x.fallback,'fallback');if(x.op==='vec_pop'){e.writes.add('vector');e.mayMutateReference=true;}if(x.op==='vec_reduce'){sub(x.initial,'initial');const f=signatures.get(x.function);if(!f||f.stateBindings.length||f.params.length!==2||f.params.some(p=>p.kind!=='num')||f.ret!=='num')fail(at,'invalid reducer');e.calls.add(x.function);callSites.push({at,callee:x.function,argumentBindings:[null,null],implicit:'vector-reducer'});e.mayLoop=true;}break;
+    case 'vec_size':case 'vec_get':case 'vec_get_optional':case 'vec_pop':case 'vec_reduce':lookup(env,x.id,'vector',at);e.localReads.add(x.id);e.reads.add('vector');if(x.op==='vec_get'||x.op==='vec_get_optional')sub(x.index,'index');if(x.op==='vec_get'||x.op==='vec_pop')sub(x.fallback,'fallback');if(x.op==='vec_pop'){e.writes.add('vector');e.mayMutateReference=true;}if(x.op==='vec_reduce'){sub(x.initial,'initial');const f=signatures.get(x.function);if(!f||f.stateBindings.length||f.params.length!==2||f.params.some(p=>p.kind!=='num')||f.ret!=='num')fail(at,'invalid reducer');e.calls.add(x.function);callSites.push({at,callee:x.function,argumentBindings:[null,null],implicit:'vector-reducer'});e.mayLoop=true;}break;
     case 'map_get_optional':case 'map_has_optional':case 'map_remove_optional':lookup(env,x.id,'map',at);e.localReads.add(x.id);e.reads.add('collection');sub(x.key,'key');if(x.op==='map_get_optional')sub(x.fallback,'fallback');if(x.op==='map_remove_optional'){e.writes.add('collection');e.mayMutateReference=true;}break;
     case 'map_size':case 'map_get':case 'map_has':case 'map_remove':lookup(env,x.id,'map',at);e.localReads.add(x.id);e.reads.add('collection');if(x.op!=='map_size')sub(x.key,'key');if(x.op==='map_get')sub(x.fallback,'fallback');if(x.op==='map_remove'){e.writes.add('collection');e.mayMutateReference=true;}break;
    }
@@ -143,8 +155,11 @@ export function analyzeSemanticHIR(hir){
       if(typeof x.mutable!=='boolean')fail(loc,'invalid mutability');
       let category='value';
       if(x.value?.op==='grid_row_ref'){sub(x.value,'value');category='gridref:'+x.value.id;}
+      else if(x.value?.op==='callback_call'){sub(x.value,'value');category='hostrec:'+x.value.callback;}
       else if(x.value?.op==='var'&&typeof env.get(x.value.id)==='string'&&env.get(x.value.id).startsWith('gridref:')){
        if(x.mutable)fail(loc,'stable row reference copy must be const');lookup(env,x.value.id,env.get(x.value.id),loc+'.value');e.localReads.add(x.value.id);category=env.get(x.value.id);
+      }else if(x.value?.op==='var'&&typeof env.get(x.value.id)==='string'&&env.get(x.value.id).startsWith('hostrec:')){
+       if(x.mutable)fail(loc,'callback record copy must be const');lookup(env,x.value.id,env.get(x.value.id),loc+'.value');e.localReads.add(x.value.id);category=env.get(x.value.id);
       }else sub(x.value,'value');
       declare(env,x.id,category,loc);mutable.set(x.id,x.mutable);t.gen=x.id;break;
      }

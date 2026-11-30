@@ -20,7 +20,8 @@ const hirDigest=hir=>createHash('sha256').update(JSON.stringify(hir)).digest('he
 const fail=m=>{throw Error('AXS-G2: '+m)};
 const isRef=t=>typeof t==='string'&&(t==='null'||t.startsWith('r'));
 const isGridRef=t=>typeof t==='string'&&/^gridref:\d+$/.test(t);
-const ct=t=>t==='num'?'double':t==='bool'?'int':t==='opt_num'?'AXSOptionalNum':isGridRef(t)?'AXSStableRowRef':'size_t';
+const isHostRec=t=>typeof t==='string'&&/^hostrec:\d+$/.test(t);
+const ct=t=>t==='num'?'double':t==='bool'?'int':t==='opt_num'?'AXSOptionalNum':isGridRef(t)?'AXSStableRowRef':isHostRec(t)?'uintptr_t':'size_t';
 const primitive=t=>t==='num'||t==='bool';
 const optionalPrefix='__axs_optional_';
 const arrayPrefix='$axs$array:',arrayLength=arrayPrefix+'length',arrayKey=i=>arrayPrefix+i;
@@ -177,7 +178,7 @@ function provenanceRollback(loop,a,outer){
  expression(loop.cond,entry,true);block(loop.body,entry);
  return valid&&alloc;
 }
-function infer(f,signatures,readOnlyMarks,provenanceMarks,stateBindings=[]){
+function infer(f,signatures,readOnlyMarks,provenanceMarks,stateBindings=[],stateCallbacks=[]){
  const vars=new Map(),types=new Map(),shapes=[],byKey=new Map(),pending=[],loops=[];
  let next=0;
  const tv=()=>({id:next++,p:null,k:null,ref:false});
@@ -212,16 +213,16 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks,stateBindings=[]){
     case 'assign_expr':if(!env.has(e.id)||!vars.get(e.id).mutable)fail('invalid assignment expression');unify(vars.get(e.id).t,sub(e.value));unify(t,vars.get(e.id).t);break;
     case 'update':if(!env.has(e.id)||!vars.get(e.id).mutable||!['+','-'].includes(e.operator)||typeof e.prefix!=='boolean')fail('invalid update expression');bind(vars.get(e.id).t,'num');bind(t,'num');break;
     case 'var':if(!env.has(e.id)||['map','vector','grid'].includes(root(vars.get(e.id).t).k))fail('unknown or out-of-scope variable');unify(t,vars.get(e.id).t);break;
-    case 'grid_size':case 'grid_row_ref':case 'grid_row_size':case 'grid_row_get':case 'grid_row_pop':case 'grid_row_search':{
+    case 'grid_size':case 'grid_row_ref':case 'grid_row_size':case 'grid_row_get':case 'grid_row_get_optional':case 'grid_row_pop':case 'grid_row_search':{
      if(!env.has(e.id)||root(vars.get(e.id).t).k!=='grid')fail('nested vector not in scope');
      if(e.op==='grid_row_ref'){bind(sub(e.index),'num');bind(t,'gridref:'+e.id);break;}
-     if(e.op!=='grid_size')bind(sub(e.ref),'gridref:'+e.id);if(e.op==='grid_row_get')bind(sub(e.index),'num');
+     if(e.op!=='grid_size')bind(sub(e.ref),'gridref:'+e.id);if(e.op==='grid_row_get'||e.op==='grid_row_get_optional')bind(sub(e.index),'num');
      if(e.op==='grid_row_get'||e.op==='grid_row_pop')bind(sub(e.fallback),'num');
      if(e.op==='grid_row_search'){if(!['indexOf','includes'].includes(e.mode))fail('invalid grid search');bind(sub(e.value),'num');bind(sub(e.start),'num');}
-     bind(t,e.op==='grid_row_search'&&e.mode==='includes'?'bool':'num');break;
+     bind(t,e.op==='grid_row_get_optional'?'opt_num':e.op==='grid_row_search'&&e.mode==='includes'?'bool':'num');break;
     }
     case 'vec_search':{if(!env.has(e.id)||root(vars.get(e.id).t).k!=='vector'||!['indexOf','includes'].includes(e.mode))fail('invalid vector search');bind(t,e.mode==='includes'?'bool':'num');bind(sub(e.value),'num');bind(sub(e.start),'num');break;}
-    case 'vec_size':case 'vec_get':case 'vec_pop':case 'vec_reduce':{if(!env.has(e.id)||root(vars.get(e.id).t).k!=='vector')fail('vector not in scope');bind(t,'num');if(e.op==='vec_get')bind(sub(e.index),'num');if(e.op==='vec_get'||e.op==='vec_pop')bind(sub(e.fallback),'num');if(e.op==='vec_reduce'){bind(sub(e.initial),'num');const sig=signatures.get(e.function);if(!sig||sig.state||sig.ret!=='num'||sig.params.length!==2||sig.params.some(k=>k!=='num'))fail('invalid vector reducer');}break;}
+    case 'vec_size':case 'vec_get':case 'vec_get_optional':case 'vec_pop':case 'vec_reduce':{if(!env.has(e.id)||root(vars.get(e.id).t).k!=='vector')fail('vector not in scope');bind(t,e.op==='vec_get_optional'?'opt_num':'num');if(e.op==='vec_get'||e.op==='vec_get_optional')bind(sub(e.index),'num');if(e.op==='vec_get'||e.op==='vec_pop')bind(sub(e.fallback),'num');if(e.op==='vec_reduce'){bind(sub(e.initial),'num');const sig=signatures.get(e.function);if(!sig||sig.state||sig.ret!=='num'||sig.params.length!==2||sig.params.some(k=>k!=='num'))fail('invalid vector reducer');}break;}
     case 'map_get_optional':case 'map_has_optional':case 'map_remove_optional':
      if(!env.has(e.id)||root(vars.get(e.id).t).k!=='map')fail('map not in scope');bind(sub(e.key),'opt_num');bind(t,e.op==='map_get_optional'?'num':'bool');if(e.op==='map_get_optional')bind(sub(e.fallback),'num');break;
     case 'map_size':case 'map_get':case 'map_has':case 'map_remove':if(!env.has(e.id)||root(vars.get(e.id).t).k!=='map')fail('map not in scope');bind(t,['map_has','map_remove'].includes(e.op)?'bool':'num');if(e.op!=='map_size')bind(sub(e.key),'num');if(e.op==='map_get')bind(sub(e.fallback),'num');break;
@@ -243,6 +244,8 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks,stateBindings=[]){
     case 'conditional':bind(sub(e.cond),'bool');unify(t,sub(e.yes));unify(t,sub(e.no));break;
     case 'inline':{if(!Array.isArray(e.params)||e.params.length!==e.args.length)fail('invalid inline helper');const values=e.args.map(sub),scope=new Set();for(let i=0;i<values.length;i++){if(e.paramKinds?.[i])bind(values[i],e.paramKinds[i]);declare(e.params[i],values[i],true,scope);}const final=block(e.body,scope,depth);unify(t,expr(e.result,final,depth));if(e.retKind)bind(t,e.retKind);break;}
     case 'call':{const sig=signatures.get(e.function);if(!sig||sig.state&&!f.stateBindings||!Array.isArray(e.args)||e.args.length!==sig.params.length)fail('invalid scalar call');for(let i=0;i<e.args.length;i++)bind(sub(e.args[i]),sig.params[i]);bind(t,sig.ret);break;}
+    case 'callback_call':{const cb=stateCallbacks[e.callback];if(!cb||cb.index!==e.callback)fail('invalid callback owner');bind(sub(e.arg),'num');bind(t,'hostrec:'+e.callback);break;}
+    case 'callback_record_compare':{const cb=stateCallbacks[e.callback];if(!cb||JSON.stringify(e.fields)!==JSON.stringify(cb.fields.map((x,index)=>({...x,index}))))fail('invalid callback comparator plan');bind(sub(e.left),'hostrec:'+e.callback);bind(sub(e.right),'hostrec:'+e.callback);bind(t,'num');break;}
     default:fail('unsupported expression '+e.op+' (external effects and reference escape are forbidden)');
    }
    return t;
@@ -345,9 +348,9 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks,stateBindings=[]){
 // The resolved type certificate is replayed without union-find or shape
 // discovery. The verifier checks every operation against its final kinds
 // and independently audits region marks using lexical entry bindings.
-function audit(f,a,signatures,stateBindings=[]){
+function audit(f,a,signatures,stateBindings=[],stateCallbacks=[]){
  const defs=new Set();
- const kind=t=>primitive(t)||t==='opt_num'||t==='null'||isGridRef(t)||(/^r\d+$/.test(t)&&a.schema[Number(t.slice(1))]?.id===Number(t.slice(1)));
+ const kind=t=>primitive(t)||t==='opt_num'||t==='null'||isGridRef(t)||isHostRec(t)||(/^r\d+$/.test(t)&&a.schema[Number(t.slice(1))]?.id===Number(t.slice(1)));
  const same=(x,y)=>{if(x!==y)fail('resolved kind mismatch '+x+' / '+y);};
  const field=(t,k)=>{if(!/^r\d+$/.test(t))fail('audit: field base is not a concrete shape');const d=a.schema[Number(t.slice(1))]?.fields.find(f=>f.name===k);if(!d)fail('audit: absent field');return d.kind;};
  function e(x,env,forbidden){
@@ -366,13 +369,13 @@ function audit(f,a,signatures,stateBindings=[]){
    case 'assign_expr':if(!env.has(x.id)||forbidden.has(x.id)||!a.bindings.get(x.id).mutable||!primitive(t))fail('audit: invalid scalar assignment expression');same(t,env.get(x.id));same(t,sub(x.value));break;
    case 'update':if(!env.has(x.id)||forbidden.has(x.id)||!a.bindings.get(x.id).mutable||!['+','-'].includes(x.operator)||typeof x.prefix!=='boolean')fail('audit: invalid update expression');same(env.get(x.id),'num');same(t,'num');break;
    case 'var':if(!env.has(x.id)||forbidden.has(x.id)||['map','vector','grid'].includes(env.get(x.id)))fail('audit: invalid reference scope');same(t,env.get(x.id));break;
-   case 'grid_size':case 'grid_row_ref':case 'grid_row_size':case 'grid_row_get':case 'grid_row_pop':case 'grid_row_search':
-    same(env.get(x.id),'grid');if(x.op==='grid_row_ref'){same(sub(x.index),'num');same(t,'gridref:'+x.id);break;}if(x.op!=='grid_size')same(sub(x.ref),'gridref:'+x.id);if(x.op==='grid_row_get')same(sub(x.index),'num');
+   case 'grid_size':case 'grid_row_ref':case 'grid_row_size':case 'grid_row_get':case 'grid_row_get_optional':case 'grid_row_pop':case 'grid_row_search':
+    same(env.get(x.id),'grid');if(x.op==='grid_row_ref'){same(sub(x.index),'num');same(t,'gridref:'+x.id);break;}if(x.op!=='grid_size')same(sub(x.ref),'gridref:'+x.id);if(x.op==='grid_row_get'||x.op==='grid_row_get_optional')same(sub(x.index),'num');
     if(x.op==='grid_row_get'||x.op==='grid_row_pop')same(sub(x.fallback),'num');
     if(x.op==='grid_row_search'){if(!['indexOf','includes'].includes(x.mode))fail('audit: invalid grid search');same(sub(x.value),'num');same(sub(x.start),'num');}
-    same(t,x.op==='grid_row_search'&&x.mode==='includes'?'bool':'num');break;
+    same(t,x.op==='grid_row_get_optional'?'opt_num':x.op==='grid_row_search'&&x.mode==='includes'?'bool':'num');break;
    case 'vec_search':same(env.get(x.id),'vector');if(!['indexOf','includes'].includes(x.mode))fail('audit: invalid vector search mode');same(t,x.mode==='includes'?'bool':'num');same(sub(x.value),'num');same(sub(x.start),'num');break;
-   case 'vec_size':case 'vec_get':case 'vec_pop':case 'vec_reduce':{same(env.get(x.id),'vector');same(t,'num');if(x.op==='vec_get')same(sub(x.index),'num');if(x.op==='vec_get'||x.op==='vec_pop')same(sub(x.fallback),'num');if(x.op==='vec_reduce'){same(sub(x.initial),'num');const sig=signatures.get(x.function);if(!sig||sig.state||sig.ret!=='num'||sig.params.length!==2||sig.params.some(k=>k!=='num'))fail('audit: invalid vector reducer');}break;}
+   case 'vec_size':case 'vec_get':case 'vec_get_optional':case 'vec_pop':case 'vec_reduce':{same(env.get(x.id),'vector');same(t,x.op==='vec_get_optional'?'opt_num':'num');if(x.op==='vec_get'||x.op==='vec_get_optional')same(sub(x.index),'num');if(x.op==='vec_get'||x.op==='vec_pop')same(sub(x.fallback),'num');if(x.op==='vec_reduce'){same(sub(x.initial),'num');const sig=signatures.get(x.function);if(!sig||sig.state||sig.ret!=='num'||sig.params.length!==2||sig.params.some(k=>k!=='num'))fail('audit: invalid vector reducer');}break;}
    case 'map_get_optional':case 'map_has_optional':case 'map_remove_optional':same(env.get(x.id),'map');same(sub(x.key),'opt_num');same(t,x.op==='map_get_optional'?'num':'bool');if(x.op==='map_get_optional')same(sub(x.fallback),'num');break;
    case 'map_size':case 'map_get':case 'map_has':case 'map_remove':same(env.get(x.id),'map');same(t,['map_has','map_remove'].includes(x.op)?'bool':'num');if(x.op!=='map_size')same(sub(x.key),'num');if(x.op==='map_get')same(sub(x.fallback),'num');break;
    case 'object':{
@@ -394,6 +397,8 @@ function audit(f,a,signatures,stateBindings=[]){
    case 'conditional':same(sub(x.cond),'bool');same(sub(x.yes),t);same(sub(x.no),t);break;
    case 'inline':{if(x.params.length!==x.args.length)fail('audit: inline arity');const values=x.args.map(sub),scope=new Map();for(let i=0;i<values.length;i++){if(x.paramKinds?.[i])same(values[i],x.paramKinds[i]);decl(x.params[i],values[i],scope);}const final=block(x.body,scope,forbidden,0);same(t,e(x.result,final,forbidden));if(x.retKind)same(t,x.retKind);break;}
    case 'call':{const sig=signatures.get(x.function);if(!sig||sig.state&&!f.stateBindings||x.args.length!==sig.params.length)fail('audit: call signature');same(t,sig.ret);for(let i=0;i<x.args.length;i++)same(sub(x.args[i]),sig.params[i]);break;}
+   case 'callback_call':{const cb=stateCallbacks[x.callback];if(!cb||cb.index!==x.callback)fail('audit: invalid callback owner');same(sub(x.arg),'num');same(t,'hostrec:'+x.callback);break;}
+   case 'callback_record_compare':{const cb=stateCallbacks[x.callback];if(!cb||JSON.stringify(x.fields)!==JSON.stringify(cb.fields.map((v,index)=>({...v,index}))))fail('audit: callback comparator plan');same(sub(x.left),'hostrec:'+x.callback);same(sub(x.right),'hostrec:'+x.callback);same(t,'num');break;}
    default:fail('audit: unsupported expression');
   }return t;
  }
@@ -804,6 +809,7 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
     case 'grid_size':return temp(k,'(double)grid'+e.id+'.len');
     case 'grid_row_ref':{const x=expr(e.index),v=temp(k,'(AXSStableRowRef){0}');line('(void)axs_stable_grid_ref_at(&grid'+e.id+','+nv(e.index,x)+',&'+v+');');return v;}
     case 'grid_row_size':{const r=gridRow(e,expr);return temp(k,'(double)'+r+'->len');}
+    case 'grid_row_get_optional':{const r=gridRow(e,expr),idx=expr(e.index),v=temp(k,'(AXSOptionalNum){0,0}');line('if(axs_vec_get('+r+','+nv(e.index,idx)+',&'+v+'.value))'+v+'.present=1;');return v;}
     case 'grid_row_get':case 'grid_row_pop':{
      const r=gridRow(e,expr),idx=e.op==='grid_row_get'?expr(e.index):null,v=temp(k,'0');
      line('if(!axs_vec_'+(idx===null?'pop':'get')+'('+r+(idx===null?'':','+nv(e.index,idx))+',&'+v+')){');line(v+' = '+expr(e.fallback)+';');line('}');return v;
@@ -814,6 +820,7 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
     }
     case 'vec_search':{const v=expr(e.value),s=expr(e.start),includes=e.mode==='includes';return temp(k,'axs_vec_search(&vec'+e.id+','+nv(e.value,v)+','+nv(e.start,s)+','+(includes?1:0)+')'+(includes?'>=0':''));}
     case 'vec_size':return temp(k,'(double)vec'+e.id+'.len');
+    case 'vec_get_optional':{const index=expr(e.index),v=temp(k,'(AXSOptionalNum){0,0}');line('if(axs_vec_get(&vec'+e.id+','+nv(e.index,index)+',&'+v+'.value))'+v+'.present=1;');return v;}
     case 'vec_get':case 'vec_pop':{const index=e.op==='vec_get'?expr(e.index):null,v=temp(k,'0');line('if(!axs_vec_'+(e.op==='vec_get'?'get':'pop')+'(&vec'+e.id+','+(index!==null?nv(e.index,index)+',':'')+'&'+v+')){');line(v+' = '+expr(e.fallback)+';');line('}');return v;}
     case 'vec_reduce':{if(folds.has(e.id))return temp(k,'fold'+e.id);if(instrument)fail('instrumented vector reducer unsupported');const init=expr(e.initial),v=temp(k,init),i='vi'+seq++;line('for(size_t '+i+'=0;'+i+'<vec'+e.id+'.len;'+i+'++){');line(v+'=axs_graph_checked_'+e.function+'(status,'+v+',vec'+e.id+'.data['+i+']);if(*status)goto done;');line('}');return v;}
     case 'map_size':return temp(k,'(double)map'+e.id+'.live');
@@ -872,6 +879,18 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
     }
     case 'inline':{const args=e.args.map(expr),v=temp(k,zero(k),exact(e));event('inlineCall',null,e.callee);line('{');for(let i=0;i<args.length;i++)line((a.bindings.get(e.params[i]).kind==='num'&&intBinding(e.params[i])?'int64_t':ct(a.bindings.get(e.params[i]).kind))+' v'+e.params[i]+' = '+args[i]+';');block(e.body,null);line(v+' = '+expr(e.result)+';');line('}');return v;}
     case 'call':{if(instrument)fail('instrumented scalar calls require a separate accounting protocol');const args=e.args.map(expr);event('call',null,e.function);const v=temp(k,'axs_graph_checked_'+e.function+'(status'+(signatures.get(e.function)?.state?', state':'')+(args.length?', '+args.join(', '):'')+')');line('if(*status)goto done;');return v;}
+    case 'callback_call':{if(!stateful||instrument)fail('host callback requires stateful uninstrumented graph');const arg=expr(e.arg),v=temp(k,'axs_host_callback_call(state->c'+e.callback+','+nv(e.arg,arg)+')');line('if(!'+v+'){*status=5;goto done;}');return v;}
+    case 'callback_record_compare':{
+      if(!stateful||instrument)fail('host record compare requires stateful uninstrumented graph');const l=expr(e.left),r=expr(e.right),out=temp(k,'0');
+      for(const f of e.fields){
+        if(f.kind==='num'){
+          const a='hn'+seq++,b='hn'+seq++;line('double '+a+'=axs_host_callback_num('+l+','+f.index+'),'+b+'=axs_host_callback_num('+r+','+f.index+');');line('if('+out+'==0 && '+a+'!='+b+')'+out+'='+a+'-'+b+';');
+        }else if(f.kind==='string'){
+          const c='hs'+seq++;line('int '+c+'=axs_host_callback_str_cmp('+l+','+f.index+','+r+','+f.index+');');line('if('+out+'==0 && '+c+'!=0)'+out+'=(double)'+c+';');
+        }else fail('unsupported callback comparator field');
+      }
+      return out;
+    }
     case 'conditional':{const c=expr(e.cond),v=temp(k,zero(k),exact(e));line('if('+c+'){');const y=expr(e.yes);line(v+' = '+y+';');line('}else{');const n=expr(e.no);line(v+' = '+n+';');line('}');return v;}
     default:fail('unsupported codegen expression');
    }
@@ -1013,7 +1032,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
   };walk(f.body);
  }
  for(const f of expanded){
-  const stateBindings=state?.bindings.get(f.name)??[];const a=infer(f,signatures,readOnlyMarks,provenanceMarks,stateBindings);let extended=!!f.stateBindings;function inspect(x,inInline=false){if(!x||typeof x!=='object')return;const inside=inInline||x.op==='inline';if(inside&&x.op==='while'||typeof x.op==='string'&&(x.op.startsWith('vec_')||x.op.startsWith('grid_')||x.op==='array_get'||x.op==='set_dynamic_index'||x.op==='update'||x.op==='assign_expr'||x.op.startsWith('opt_')||x.op.startsWith('map_')&&x.op.endsWith('_optional')))extended=true;for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(z=>inspect(z,inside)):inspect(v,inside);}inspect(f.body);if(extended){if(localGC)fail('reference helper loops require whole-call region lifetime, not local GC');a.marks.clear();a.provenance.clear();}audit(f,a,signatures,stateBindings);auditDefinite(f);
+  const stateBindings=state?.bindings.get(f.name)??[],stateCallbacks=state?.callbacks??[];const a=infer(f,signatures,readOnlyMarks,provenanceMarks,stateBindings,stateCallbacks);let extended=!!f.stateBindings;function inspect(x,inInline=false){if(!x||typeof x!=='object')return;const inside=inInline||x.op==='inline';if(inside&&x.op==='while'||typeof x.op==='string'&&(x.op.startsWith('vec_')||x.op.startsWith('grid_')||x.op==='array_get'||x.op==='set_dynamic_index'||x.op==='update'||x.op==='assign_expr'||x.op.startsWith('opt_')||x.op.startsWith('map_')&&x.op.endsWith('_optional')))extended=true;for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(z=>inspect(z,inside)):inspect(v,inside);}inspect(f.body);if(extended){if(localGC)fail('reference helper loops require whole-call region lifetime, not localGC');a.marks.clear();a.provenance.clear();}audit(f,a,signatures,stateBindings,stateCallbacks);auditDefinite(f);
   const folds=vectorFusion&&!instrument&&!feedback&&!semanticProfile&&!localGC?proveAppendFold(f,expanded):new Map();
   // The reducer has not necessarily appeared in emission order. Audit it
   // independently before any earlier producer can use a fused reducer.
@@ -1072,10 +1091,10 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  // All shifts below are in [0,52] or [0,31]; unsigned negation is modulo 2^32.
  const bitU32='uint64_t u;memcpy(&u,&x,8);unsigned e=(unsigned)((u>>52)&2047);if(e<1023||e>=1107)return 0;unsigned k=e-1023;uint64_t m=(u&UINT64_C(0xfffffffffffff))|UINT64_C(0x10000000000000);uint32_t r=k<52?(uint32_t)(m>>(52-k)):(uint32_t)m<<(k-52);return u>>63?UINT32_C(0)-r:r;';
  const numeric='static int axs_i32_guard(double x){return x>=-2147483648.0&&x<=2147483647.0&&trunc(x)==x&&(x!=0.0||!signbit(x));}\nstatic uint32_t axs_u32(double x){if(x>=-4294967296.0&&x<4294967296.0)return (uint32_t)(int64_t)x;'+(bitwiseBits?bitU32:legacyU32)+'}\nstatic int64_t axs_signed_i(uint32_t x){return x>=UINT32_C(2147483648)?(int64_t)x-INT64_C(4294967296):(int64_t)x;}\nstatic double axs_signed(uint32_t x){return (double)axs_signed_i(x);}\nstatic double axs_and(double a,double b){return axs_signed(axs_u32(a)&axs_u32(b));}\nstatic double axs_or(double a,double b){return axs_signed(axs_u32(a)|axs_u32(b));}\nstatic double axs_xor(double a,double b){return axs_signed(axs_u32(a)^axs_u32(b));}\nstatic double axs_shl(double a,double b){return axs_signed(axs_u32(a)<<(axs_u32(b)&31));}\nstatic double axs_ushr(double a,double b){return (double)(axs_u32(a)>>(axs_u32(b)&31));}\nstatic double axs_shr_bits(uint32_t x,uint32_t b){uint32_t n=b&31;uint32_t y=x>>n;if(n&&(x&UINT32_C(2147483648)))y|=UINT32_MAX<<(32-n);return axs_signed(y);}\n';
- const pre='typedef struct {double value; int present;} AXSOptionalNum;\n#include <stdint.h>\n#include <float.h>\n_Static_assert(sizeof(double)==8 && DBL_MANT_DIG==53 && DBL_MAX_EXP==1024, "binary64 required");\n#include <stddef.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\nstatic double axs_round(double x){double f=floor(x);return copysign(x-f>=0.5?f+1.0:f,x);}\nstatic int axs_same_value(double a,double b){return (a==b&&(a!=0.0||!!signbit(a)==!!signbit(b)))||(isnan(a)&&isnan(b));}\nstatic double axs_bits(uint64_t u){double d;memcpy(&d,&u,8);return d;}\nstatic double axs_min(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)||signbit(b)?-0.0:0.0;return a<b?a:b;}\nstatic double axs_max(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)&&signbit(b)?-0.0:0.0;return a>b?a:b;}\n';
+ const pre='typedef struct {double value; int present;} AXSOptionalNum;\n#include <stdint.h>\n#include <float.h>\n_Static_assert(sizeof(double)==8 && DBL_MANT_DIG==53 && DBL_MAX_EXP==1024, "binary64 required");\n#include <stddef.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\n'+(state?.callbacks?.length?'extern uintptr_t axs_host_callback_call(uintptr_t,double);\nextern double axs_host_callback_num(uintptr_t,uint32_t);\nextern int axs_host_callback_str_cmp(uintptr_t,uint32_t,uintptr_t,uint32_t);\n':'')+'static double axs_round(double x){double f=floor(x);return copysign(x-f>=0.5?f+1.0:f,x);}\nstatic int axs_same_value(double a,double b){return (a==b&&(a!=0.0||!!signbit(a)==!!signbit(b)))||(isnan(a)&&isnan(b));}\nstatic double axs_bits(uint64_t u){double d;memcpy(&d,&u,8);return d;}\nstatic double axs_min(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)||signbit(b)?-0.0:0.0;return a<b?a:b;}\nstatic double axs_max(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)&&signbit(b)?-0.0:0.0;return a>b?a:b;}\n';
  const feedbackCode=feedback?'static uint64_t axs_feedback_counts['+Math.max(1,trace.length)+'];\nstatic void axs_feedback_hit(size_t i){if(axs_feedback_counts[i]<UINT64_MAX)axs_feedback_counts[i]++;}\nstatic void axs_feedback_max(size_t i,size_t n){if(n>axs_feedback_counts[i])axs_feedback_counts[i]=n;}\nuint64_t axs_feedback_value(size_t i){return i<'+trace.length+'?axs_feedback_counts[i]:0;}\n':'';
  const usesGrid=functions.some(f=>f.nativeGrids)||state?.fields.some(f=>f.kind==='grid');
- return {version:1,backend:'region-graph-c',...(state?{state:{className:state.className,fields:state.fields,methods:state.methods,...(state.ctor?{ctor:state.ctor}:{})}}:{}),...(semantic?{semantic}:{}),instrument,feedback,feedbackEvents:trace,hir,functions,c:pre+(chunks.some(c=>c.includes('axs_pow('))?nativePowC:'')+numeric+(functions.some(f=>f.nativeMaps)||state?.fields.some(f=>f.kind==='map')?nativeMapC:'')+((functions.some(f=>f.nativeVectors)||usesGrid||state?.fields.some(f=>f.kind==='vector'))?nativeVectorC:'')+(usesGrid?nativeStableGridC:'')+graphStateC(state)+feedbackCode+(instrument?'typedef struct {size_t objects,resets,peakLive,peakBytes;} AXSGraphStats;\nstatic void axs_graph_peak(AXSGraphStats *s,size_t live,size_t bytes){if(live>s->peakLive)s->peakLive=live;if(bytes>s->peakBytes)s->peakBytes=bytes;}\n':'')+prototypes+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; acyclic scalar calls and bounded internal reference helper specialization; no external references; checked handles; stable grid slot+epoch row identity with explicit move ownership; function/iteration region lifetime and bounded-age ring; not end-to-end formally verified'};
+ return {version:1,backend:'region-graph-c',...(state?{state:{className:state.className,fields:state.fields,methods:state.methods,...(state.callbacks?.length?{callbacks:state.callbacks}:{}),...(state.ctor?{ctor:state.ctor}:{})}}:{}),...(semantic?{semantic}:{}),instrument,feedback,feedbackEvents:trace,hir,functions,c:pre+(chunks.some(c=>c.includes('axs_pow('))?nativePowC:'')+numeric+(functions.some(f=>f.nativeMaps)||state?.fields.some(f=>f.kind==='map')?nativeMapC:'')+((functions.some(f=>f.nativeVectors)||usesGrid||state?.fields.some(f=>f.kind==='vector'))?nativeVectorC:'')+(usesGrid?nativeStableGridC:'')+graphStateC(state)+feedbackCode+(instrument?'typedef struct {size_t objects,resets,peakLive,peakBytes;} AXSGraphStats;\nstatic void axs_graph_peak(AXSGraphStats *s,size_t live,size_t bytes){if(live>s->peakLive)s->peakLive=live;if(bytes>s->peakBytes)s->peakBytes=bytes;}\n':'')+prototypes+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; acyclic scalar calls and bounded internal reference helper specialization; no external references; checked handles; stable grid slot+epoch row identity with explicit move ownership; function/iteration region lifetime and bounded-age ring; not end-to-end formally verified'};
 }
 export function compileRegionGraph(file,{entries,dynamicMaps=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false,nativeVectors=false,inferJS=false,denseArrays=false,projectRoot,projectConfig,...opts}={}){
  let hir;

@@ -69,14 +69,16 @@ export function summarizeHeapEffects(hir,report){
     case 'unary':sub(x.value,'value');return new Set([scalar]);
     case 'binary':sub(x.left,'left');sub(x.right,'right');return new Set([scalar]);
     case 'call':return invoke(x.function,x.args.map((v,i)=>sub(v,'args.'+i)));
-    case 'grid_size':case 'grid_row_ref':case 'grid_row_size':case 'grid_row_get':case 'grid_row_pop':case 'grid_row_search':{
+    case 'callback_call':sub(x.arg,'arg');out.reads.add(key('callback:'+x.callback,'record'));return new Set(['hostrec:'+x.callback]);
+    case 'callback_record_compare':sub(x.left,'left');sub(x.right,'right');out.reads.add(key('callback:'+x.callback,'compare'));return new Set([scalar]);
+    case 'grid_size':case 'grid_row_ref':case 'grid_row_size':case 'grid_row_get':case 'grid_row_get_optional':case 'grid_row_pop':case 'grid_row_search':{
      const t=env.get(x.id)??new Set([unknown]);emit(out.reads,t,'nested-vector');
      if(x.ref)sub(x.ref,'ref');if(x.index)sub(x.index,'index');if(x.fallback)sub(x.fallback,'fallback');
      if(x.op==='grid_row_search'){sub(x.value,'value');sub(x.start,'start');}
      if(x.op==='grid_row_pop')emit(out.writes,t,'nested-vector');return new Set([x.op==='grid_row_ref'?'rowref:'+x.id:scalar]);
     }
     case 'vec_search':{sub(x.value,'value');sub(x.start,'start');emit(out.reads,env.get(x.id)??new Set([unknown]),'vector');return new Set([scalar]);}
-    case 'vec_size':case 'vec_get':case 'vec_pop':case 'vec_reduce':{const t=env.get(x.id)??new Set([unknown]);emit(out.reads,t,'vector');if(x.op==='vec_get')sub(x.index,'index');if(x.op==='vec_pop')emit(out.writes,t,'vector');if(x.op==='vec_get'||x.op==='vec_pop')return union(new Set([scalar]),sub(x.fallback,'fallback'));if(x.op==='vec_reduce'){sub(x.initial,'initial');invoke(x.function,[new Set([scalar]),new Set([scalar])]);}return new Set([scalar]);}
+    case 'vec_size':case 'vec_get':case 'vec_get_optional':case 'vec_pop':case 'vec_reduce':{const t=env.get(x.id)??new Set([unknown]);emit(out.reads,t,'vector');if(x.op==='vec_get'||x.op==='vec_get_optional')sub(x.index,'index');if(x.op==='vec_pop')emit(out.writes,t,'vector');if(x.op==='vec_get'||x.op==='vec_pop')return union(new Set([scalar]),sub(x.fallback,'fallback'));if(x.op==='vec_reduce'){sub(x.initial,'initial');invoke(x.function,[new Set([scalar]),new Set([scalar])]);}return new Set([scalar]);}
     case 'map_has_optional':case 'map_remove_optional':case 'map_get_optional':{
      const t=env.get(x.id)??new Set([unknown]);emit(out.reads,t,'collection');sub(x.key,'key');if(x.op==='map_remove_optional')emit(out.writes,t,'collection');if(x.op==='map_get_optional')sub(x.fallback,'fallback');return new Set([scalar]);
     }

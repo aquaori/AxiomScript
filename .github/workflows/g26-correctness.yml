@@ -8,6 +8,7 @@ on:
       - 'tests/g26-*.mjs'
       - 'benchmarks/aevia/scene-sequence/**'
       - 'benchmarks/aevia/g26-render-ir-*.mjs'
+      - 'benchmarks/aevia/g26-erase-merge.mjs'
       - '.github/workflows/g26-correctness.yml'
   workflow_dispatch:
 permissions:
@@ -73,7 +74,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p build/g26
-          for t in tests/g26-*.mjs; do node "$t" || exit $?; done | tee build/g26/semantic.log
+          for t in tests/g26-*.mjs; do case "$t" in tests/g26-render-original.mjs|tests/g26-render-host-verify.mjs|tests/g26-render-hardening.mjs) continue;; esac; node "$t" || exit $?; done | tee build/g26/semantic.log
           node benchmarks/aevia/scene-sequence/run.test.mjs | tee build/g26/oracle.log
       - uses: actions/upload-artifact@v4
         if: always()
@@ -123,6 +124,15 @@ jobs:
         run: node benchmarks/aevia/g26-render-ir-readonly.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/g26/render-ir-readonly
       - name: Original Render IR state transition differential
         run: node benchmarks/aevia/g26-render-ir-delta.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/g26/render-ir-delta
+      - name: Original erasure interval differential
+        run: node benchmarks/aevia/g26-erase-merge.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/g26/erase-merge
+      - name: Original RenderOrder and host ownership regression
+        run: |
+          set -o pipefail
+          mkdir -p build/g26/render-integrated
+          node tests/g26-render-original.mjs | tee build/g26/render-integrated/original.log
+          node tests/g26-render-host-verify.mjs | tee build/g26/render-integrated/verifier.log
+          node tests/g26-render-hardening.mjs | tee build/g26/render-integrated/hardening.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -130,3 +140,5 @@ jobs:
           path: |
             build/g26/render-ir-readonly/
             build/g26/render-ir-delta/
+            build/g26/erase-merge/
+            build/g26/render-integrated/

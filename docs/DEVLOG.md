@@ -700,3 +700,5 @@ Replace +0.3× with +100% relative improvement, independently in at least three 
 - G26: immutable call-region HIR and original nested Render IR equality (1,784 cases x four engines, generic 279 checks + sanitizer). See [G26-ReadOnly-Graph-2026-12-01.md](G26-ReadOnly-Graph-2026-12-01.md). Frozen checkpoint ff90dfe Actions 46484560972 verified 24/36 Native/WASM, all three jobs pass; no stopping milestone yet.
 
 - G26: extend verified call-region graph to original diffRenderIR/applyRenderIRDelta (512 frames, 14,596 differential checks), direct local collection ownership, checked result identities and cyclic clone. 112 generic checks + ASan/UBSan/LSan. SceneCore/SceneEngine and index integration still pending; 24/36 confirmed.
+
+- G26: original erasure interval functions 2,236 checks; closed generator 70 generic + 60 exact frozen prime comparisons, candidate 25/36. RenderOrder hardened main integration 920 original checks + 102 hardening + 4 forged-HIR rejects; 644 constructor checks preserved. Live iterator mutation semantics pending. No throughput work. See G26-ReadOnly-Graph-2026-12-01.md.

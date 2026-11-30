@@ -155,21 +155,61 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   // vectors/grids and numeric Map/Set. State identities cannot escape.
   function registerGraphState(n,source){
     if(!project||source!==entry||graphSpec||!n.name||n.name.text!==graphStateClass||n.typeParameters||n.heritageClauses?.length||n.modifiers?.some(m=>m.kind!==ts.SyntaxKind.ExportKeyword))fail(n,'graph state requires a closed project entry class');
-    const spec={className:n.name.text,fields:[],methods:[]},names=new Set();let ctor=null;const uninitialized=new Set();
+    const spec={className:n.name.text,fields:[],callbacks:[],methods:[],ctor:null},names=new Set();
     const privateField=m=>m.modifiers?.some(x=>x.kind===ts.SyntaxKind.PrivateKeyword)&&m.modifiers.every(x=>[ts.SyntaxKind.PrivateKeyword,ts.SyntaxKind.ReadonlyKeyword].includes(x.kind));
     const numberBits=x=>{const v=literal(x)??(ts.isIdentifier(x)?constants.get(resolve(x)):null);if(v?.op!=='num')fail(x,'state initializer must be a closed numeric literal');return v.bits;};
+    const ctor=n.members.find(ts.isConstructorDeclaration)??null;
+    const ctorParams=new Map();
+    if(ctor){
+      if(!ctor.body||ctor.typeParameters||ctor.modifiers?.length)fail(ctor,'graph state constructor must be concrete and unmodified');
+      for(const [index,p] of ctor.parameters.entries()){
+        if(!ts.isIdentifier(p.name)||p.questionToken||p.dotDotDotToken||p.modifiers?.length)fail(p,'graph state constructor parameter must be an identifier');
+        const t=checker.getTypeAtLocation(p.name),calls=checker.getSignaturesOfType(t,ts.SignatureKind.Call);
+        if(calls.length){
+          if(calls.length!==1||p.initializer)fail(p,'graph state callback constructor parameter must be required and monomorphic');
+          const sig=calls[0],ps=sig.getParameters();
+          if(ps.length!==1||!(checker.getTypeOfSymbolAtLocation(ps[0],p).flags&ts.TypeFlags.NumberLike))fail(p,'graph state callback requires one numeric parameter');
+          const rt=checker.getReturnTypeOfSignature(sig),props=checker.getPropertiesOfType(rt);
+          if(!(rt.flags&ts.TypeFlags.Object)||checker.getIndexInfosOfType(rt).length||!props.length||props.length>32)fail(p,'graph state callback requires a fixed record result');
+          const fields=props.map(s=>{const ft=checker.getTypeOfSymbolAtLocation(s,p);return {name:s.getName(),kind:ft.flags&ts.TypeFlags.NumberLike?'num':ft.flags&ts.TypeFlags.StringLike?'string':ft.flags&ts.TypeFlags.BooleanLike?'bool':null};});
+          if(fields.some(f=>!f.kind))fail(p,'graph state callback record fields must be scalar/string');
+          ctorParams.set(resolve(p.name),{index,kind:'callback',fields,param:p});
+        }else{
+          const kind=paramKind(p);if(!['num','bool'].includes(kind))fail(p,'graph state constructor supports scalar or fixed-record callback parameters');
+          const row={index,kind,param:p};
+          if(p.initializer){const v=literal(p.initializer)??(ts.isIdentifier(p.initializer)?constants.get(resolve(p.initializer)):null);if(!v||v.op!==kind)fail(p.initializer,'graph state constructor default must be closed scalar');row.default=kind==='num'?v.bits:v.value;}
+          ctorParams.set(resolve(p.name),row);
+        }
+      }
+    }
+    const ctorAssign=new Map();
+    if(ctor)for(const s of ctor.body.statements){
+      if(!ts.isExpressionStatement(s)||!ts.isBinaryExpression(s.expression)||s.expression.operatorToken.kind!==ts.SyntaxKind.EqualsToken||!ts.isPropertyAccessExpression(s.expression.left)||s.expression.left.expression.kind!==ts.SyntaxKind.ThisKeyword||!ts.isIdentifier(s.expression.right))fail(s,'graph state constructor body only supports direct parameter-to-field assignment');
+      const f=resolve(s.expression.left.name),p=ctorParams.get(resolve(s.expression.right));if(!f||!p||ctorAssign.has(f))fail(s,'invalid or duplicate graph state constructor binding');
+      ctorAssign.set(f,p);
+    }
     for(const m of n.members){
-      if(ts.isConstructorDeclaration(m)){if(ctor||!m.body||m.modifiers?.length||m.parameters.some(p=>!ts.isIdentifier(p.name)||p.questionToken||p.dotDotDotToken||p.modifiers?.length||!['num','bool'].includes(paramKind(p))||p.initializer&&!internalDefault(p)))fail(m,'graph state constructor requires fixed scalar parameters and closed defaults');ctor=m;continue;}
+      if(ts.isConstructorDeclaration(m))continue;
       if(!m.name||!ts.isIdentifier(m.name)||names.has(m.name.text)||['constructor','dispose','prototype','__proto__','then'].includes(m.name.text))fail(m,'invalid graph state member');
       const key=m.name.text;names.add(key);
       if(ts.isPropertyDeclaration(m)){
-        if(!privateField(m)||m.questionToken||m.exclamationToken)fail(m,'graph state fields must be private initialized data');
+        if(!privateField(m)||m.questionToken||m.exclamationToken)fail(m,'graph state fields must be private owned data');
         const t=checker.getTypeAtLocation(m.name),e=m.initializer,elem=checker.isArrayType(t)?checker.getTypeArguments(t)[0]:null,nested=elem&&checker.isArrayType(elem)?checker.getTypeArguments(elem)[0]:null;
         let kind,initial,set=false,keyKind='number';
-        if(!e){
-          kind=t.flags===ts.TypeFlags.Number?'num':t.flags&ts.TypeFlags.BooleanLike||t.isUnion()&&t.types.every(x=>x.flags&ts.TypeFlags.BooleanLike)?'bool':null;if(!kind)fail(m,'uninitialized state field must be scalar');
-          initial=kind==='num'?num(0).bits:false;uninitialized.add(key);
-        }else if(elem?.flags===ts.TypeFlags.Number&&ts.isArrayLiteralExpression(e)){kind='vector';initial=e.elements.map(numberBits);}
+        const binding=ctorAssign.get(resolve(m.name));
+        if(binding?.kind==='callback'){
+          const sig=checker.getSignaturesOfType(t,ts.SignatureKind.Call);
+          const fields=sig.length===1?checker.getPropertiesOfType(checker.getReturnTypeOfSignature(sig[0])).map(s=>{const ft=checker.getTypeOfSymbolAtLocation(s,m);return {name:s.getName(),kind:ft.flags&ts.TypeFlags.NumberLike?'num':ft.flags&ts.TypeFlags.StringLike?'string':ft.flags&ts.TypeFlags.BooleanLike?'bool':null};}):[];
+          if(e||sig.length!==1||JSON.stringify(binding.fields)!==JSON.stringify(fields))fail(m,'graph callback field must exactly match its constructor callback');
+          spec.callbacks.push({name:key,id:id(m.name),symbol:resolve(m.name),decl:m,index:spec.callbacks.length,param:binding.index,fields:binding.fields});
+          continue;
+        }
+        if(binding){
+          const fieldKind=t.flags&ts.TypeFlags.NumberLike?'num':t.flags&ts.TypeFlags.BooleanLike?'bool':null;
+          if(binding.kind!==fieldKind)fail(m,'graph constructor field type mismatch');
+          kind=binding.kind;const initialValue=e?(literal(e)??(ts.isIdentifier(e)?constants.get(resolve(e)):null)):null;if(e&&initialValue?.op!==kind)fail(m,'constructor field initializer must be closed scalar');initial=e?(kind==='num'?initialValue.bits:initialValue.value):(kind==='num'?'0000000000000000':false);
+        }else if(!e)fail(m,'graph state field requires initializer or constructor binding');
+        else if(elem?.flags===ts.TypeFlags.Number&&ts.isArrayLiteralExpression(e)){kind='vector';initial=e.elements.map(numberBits);}
         else if(nested?.flags===ts.TypeFlags.Number&&ts.isArrayLiteralExpression(e)){kind='grid';initial=e.elements.map(r=>{if(!ts.isArrayLiteralExpression(r))fail(r,'state grid rows must be dense fresh literals');return r.elements.map(numberBits);});}
         else if(nested?.flags===ts.TypeFlags.Number&&ts.isCallExpression(e)&&ts.isPropertyAccessExpression(e.expression)&&e.expression.name.text==='from'&&ts.isIdentifier(e.expression.expression)&&e.expression.expression.text==='Array'&&builtin(e.expression.expression)&&e.arguments.length===2){
           const [shape,cb]=e.arguments;
@@ -188,33 +228,98 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         }else{const v=literal(e)??(ts.isIdentifier(e)?constants.get(resolve(e)):null);if(!v||!['num','bool'].includes(v.op)||!(v.op==='num'?t.flags&ts.TypeFlags.NumberLike:t.flags&ts.TypeFlags.BooleanLike||t.isUnion()&&t.types.every(x=>x.flags&ts.TypeFlags.BooleanLike)))fail(m,'unsupported graph state field');kind=v.op;initial=kind==='num'?v.bits:v.value;}
         const slot=spec.fields.length;spec.fields.push({name:key,kind,initial,id:id(m.name),symbol:resolve(m.name),decl:m,slot,set,keyKind});
       }else if(ts.isMethodDeclaration(m)||ts.isGetAccessorDeclaration(m)){
-        if(!m.body||m.typeParameters||m.asteriskToken||m.modifiers?.some(x=>![ts.SyntaxKind.PublicKeyword,ts.SyntaxKind.PrivateKeyword].includes(x.kind))||m.parameters.some(p=>!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken||p.modifiers?.length||!['num','bool'].includes(paramKind(p))))fail(m,'graph state methods require fixed scalar parameters');
-        const accessor=ts.isGetAccessorDeclaration(m);if(accessor&&(m.parameters.length||m.modifiers?.some(x=>x.kind===ts.SyntaxKind.PrivateKeyword)))fail(m,'graph getter requires a public scalar result');
+        const accessor=ts.isGetAccessorDeclaration(m);if(accessor&&m.modifiers?.some(x=>x.kind===ts.SyntaxKind.PrivateKeyword))fail(m,'graph getter requires a public scalar result');
+        const callbackParam=p=>{
+          if(!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken||p.modifiers?.length)return null;
+          const sigs=checker.getSignaturesOfType(checker.getTypeAtLocation(p.name),ts.SignatureKind.Call);
+          if(sigs.length!==1)return null;const sig=sigs[0],ps=sig.getParameters();
+          if(ps.length!==1||!(checker.getTypeOfSymbolAtLocation(ps[0],p).flags&ts.TypeFlags.NumberLike)||!(checker.getReturnTypeOfSignature(sig).flags&ts.TypeFlags.Void))return null;
+          return {kind:'callback_void_num'};
+        };
+        if(!m.body||m.typeParameters||accessor&&m.parameters.length||!accessor&&m.parameters.some(p=>!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken||p.modifiers?.length||!['num','bool'].includes(paramKind(p))&&!callbackParam(p))||m.modifiers?.some(x=>![ts.SyntaxKind.PublicKeyword,ts.SyntaxKind.PrivateKeyword].includes(x.kind)))fail(m,'graph state methods require verified scalar/callback parameters');
         const exported=!m.modifiers?.some(x=>x.kind===ts.SyntaxKind.PrivateKeyword),functionName='__axs_persist_'+spec.className+'_'+key;
         if(exported&&!entries?.includes(functionName))fail(m,'graph state requires every public method selected');
-        const ret=returnKind(m)??(checker.getReturnTypeOfSignature(checker.getSignatureFromDeclaration(m)).flags&ts.TypeFlags.Void?'void':null);
-        if(!ret||!['num','bool','void'].includes(ret)||accessor&&ret==='void')fail(m,'graph state method requires scalar or void result');
-        const row={n:m,source,functionName,exported,valueABI:false,graphState:spec,method:key,graphRet:ret,accessor};persistentMethods.set(m,row);rows.push(row);
+        const sig=checker.getSignatureFromDeclaration(m),rt=checker.getReturnTypeOfSignature(sig);
+        let ret=returnKind(m)??(rt.flags&ts.TypeFlags.Void?'void':optionalNumber(rt)?'opt_num':checker.isArrayType(rt)&&checker.getTypeArguments(rt)[0]?.flags&ts.TypeFlags.Number?'vector_num':null);
+        if(m.asteriskToken){
+          const yieldType=checker.getTypeArguments(rt)?.[0]??checker.getIndexTypeOfType(rt,ts.IndexKind.Number);
+          if(!yieldType||!(yieldType.flags&ts.TypeFlags.NumberLike))fail(m,'graph generator must yield numbers');
+          ret='iterator_num';
+        }
+        if(!ret||!['num','bool','void','opt_num','vector_num','iterator_num'].includes(ret))fail(m,'graph state method requires scalar, optional numeric, numeric vector, iterator or void result');
+        const graphParams=m.parameters.map(p=>['num','bool'].includes(paramKind(p))?{kind:paramKind(p)}:callbackParam(p));
+        const row={n:m,source,functionName,exported,valueABI:false,graphState:spec,method:key,graphRet:ret,graphParams,graphAccessor:accessor};persistentMethods.set(m,row);rows.push(row);
       }else fail(m,'unsupported graph state member');
     }
-    if(ctor){
-      const params=ctor.parameters.map(p=>{const kind=paramKind(p),v=internalDefault(p);return {kind,...(v?{default:kind==='num'?v.bits:v.value}:{})};});
-      const bindings=[],assigned=new Set();
-      for(const stmt of ctor.body.statements){
-        const e=ts.isExpressionStatement(stmt)?stmt.expression:null;
-        if(!e||!ts.isBinaryExpression(e)||e.operatorToken.kind!==ts.SyntaxKind.EqualsToken||!ts.isPropertyAccessExpression(e.left)||e.left.expression.kind!==ts.SyntaxKind.ThisKeyword||!ts.isIdentifier(e.right))fail(stmt,'graph state constructor must directly assign scalar parameters to fields');
-        const f=spec.fields.find(f=>f.symbol===resolve(e.left.name)),param=ctor.parameters.findIndex(p=>resolve(p.name)===resolve(e.right));
-        if(!f||param<0||assigned.has(f.slot)||params[param].kind!==f.kind)fail(stmt,'invalid graph state constructor field binding');
-        assigned.add(f.slot);uninitialized.delete(f.name);bindings.push({slot:f.slot,param});
+    const gridFor=n=>{
+      n=unassert(n);if(!ts.isPropertyAccessExpression(n)||n.questionDotToken||n.expression.kind!==ts.SyntaxKind.ThisKeyword)return null;
+      const f=spec.fields.find(f=>f.kind==='grid'&&f.symbol===resolve(n.name));return f??null;
+    };
+    const oneDecl=list=>ts.isVariableDeclarationList(list)&&list.declarations.length===1&&ts.isIdentifier(list.declarations[0].name)?list.declarations[0]:null;
+    const projectDirect=row=>{
+      const m=row.n,xs=m.body?.statements;if(!xs)return null;
+      if(row.graphAccessor&&xs.length===1&&ts.isReturnStatement(xs[0])&&ts.isPropertyAccessExpression(xs[0].expression)&&xs[0].expression.name.text==='length'){
+        const f=gridFor(xs[0].expression.expression);if(f)return {kind:'grid_size',slot:f.slot};
       }
-      if(params.length||bindings.length)spec.ctor={params,bindings};
+      if(row.graphRet==='iterator_num'&&xs.length===1&&ts.isForOfStatement(xs[0])&&!xs[0].awaitModifier){
+        const d=oneDecl(xs[0].initializer),f=gridFor(xs[0].expression),s=xs[0].statement;
+        if(d&&f&&ts.isExpressionStatement(s)&&ts.isYieldExpression(s.expression)&&s.expression.asteriskToken&&ts.isIdentifier(s.expression.expression)&&resolve(s.expression.expression)===resolve(d.name))return {kind:'grid_iterator',slot:f.slot};
+      }
+      if(row.graphParams?.length===1&&row.graphParams[0]?.kind==='callback_void_num'&&row.graphRet==='void'&&xs.length===1&&ts.isForOfStatement(xs[0])&&!xs[0].awaitModifier){
+        const outer=xs[0],bd=oneDecl(outer.initializer),f=gridFor(outer.expression),inner=ts.isBlock(outer.statement)&&outer.statement.statements.length===1?outer.statement.statements[0]:null;
+        if(bd&&f&&ts.isForOfStatement(inner)&&!inner.awaitModifier&&ts.isIdentifier(inner.expression)&&resolve(inner.expression)===resolve(bd.name)){
+          const rd=oneDecl(inner.initializer),st=inner.statement,c=ts.isExpressionStatement(st)&&ts.isCallExpression(st.expression)?st.expression:null,p=m.parameters[0];
+          if(rd&&c&&ts.isIdentifier(c.expression)&&ts.isIdentifier(p.name)&&resolve(c.expression)===resolve(p.name)&&c.arguments.length===1&&ts.isIdentifier(c.arguments[0])&&resolve(c.arguments[0])===resolve(rd.name))return {kind:'grid_for_each',slot:f.slot};
+        }
+      }
+      if(xs.length===2&&ts.isVariableStatement(xs[0])&&xs[0].declarationList.declarations.length===1&&ts.isReturnStatement(xs[1])){
+        const d=xs[0].declarationList.declarations[0],init=d.initializer,ret=xs[1].expression;
+        if(ts.isIdentifier(d.name)&&ts.isElementAccessExpression(init)&&!init.questionDotToken){
+          const f=gridFor(init.expression),idx=init.argumentExpression;
+          const outerLast=ts.isBinaryExpression(idx)&&idx.operatorToken.kind===ts.SyntaxKind.MinusToken&&ts.isPropertyAccessExpression(idx.left)&&idx.left.name.text==='length'&&gridFor(idx.left.expression)===f&&ts.isNumericLiteral(idx.right)&&Number(idx.right.text)===1;
+          if(f&&outerLast&&ts.isElementAccessExpression(ret)&&ret.questionDotToken&&ts.isIdentifier(ret.expression)&&resolve(ret.expression)===resolve(d.name)&&ts.isBinaryExpression(ret.argumentExpression)&&ret.argumentExpression.operatorToken.kind===ts.SyntaxKind.MinusToken&&ts.isPropertyAccessExpression(ret.argumentExpression.left)&&ts.isIdentifier(ret.argumentExpression.left.expression)&&resolve(ret.argumentExpression.left.expression)===resolve(d.name)&&ret.argumentExpression.left.name.text==='length'&&ts.isNumericLiteral(ret.argumentExpression.right)&&Number(ret.argumentExpression.right.text)===1)return {kind:'grid_last_optional',slot:f.slot};
+        }
+      }
+      return null;
+    };
+    const classRows=rows.filter(r=>r.graphState===spec);
+    for(const row of classRows){row.graphProjection=projectDirect(row);if(row.graphProjection?.kind==='grid_last_optional')row.graphRet='opt_num';}
+    for(const row of classRows)if(!row.graphProjection&&row.graphRet==='vector_num'){
+      const xs=row.n.body?.statements;
+      if(xs?.length===3&&ts.isVariableStatement(xs[0])&&xs[0].declarationList.declarations.length===1&&ts.isExpressionStatement(xs[1])&&ts.isReturnStatement(xs[2])){
+        const d=xs[0].declarationList.declarations[0],call=ts.isCallExpression(xs[1].expression)?xs[1].expression:null;
+        if(ts.isIdentifier(d.name)&&ts.isArrayLiteralExpression(d.initializer)&&!d.initializer.elements.length&&call&&ts.isPropertyAccessExpression(call.expression)&&call.expression.expression.kind===ts.SyntaxKind.ThisKeyword&&call.arguments.length===1&&ts.isArrowFunction(call.arguments[0])&&ts.isIdentifier(xs[2].expression)&&resolve(xs[2].expression)===resolve(d.name)){
+          const target=persistentMethods.get(checker.getResolvedSignature(call)?.declaration),cb=call.arguments[0],p=cb.parameters[0],body=cb.body;
+          if(target?.graphProjection?.kind==='grid_for_each'&&ts.isIdentifier(p?.name)&&ts.isCallExpression(body)&&ts.isPropertyAccessExpression(body.expression)&&ts.isIdentifier(body.expression.expression)&&resolve(body.expression.expression)===resolve(d.name)&&body.expression.name.text==='push'&&body.arguments.length===1&&ts.isIdentifier(body.arguments[0])&&resolve(body.arguments[0])===resolve(p.name))row.graphProjection={kind:'grid_flatten',slot:target.graphProjection.slot};
+        }
+      }
     }
-    if(uninitialized.size)fail(n,'graph state scalar fields must be initialized before publication');
+    if(ctor){
+      for(const [field] of ctorAssign)if(!spec.fields.some(f=>f.symbol===field)&&!spec.callbacks.some(f=>f.symbol===field))fail(ctor,'graph constructor assigns an unknown state field');
+      spec.ctor={params:ctor.parameters.map(p=>{const row=ctorParams.get(resolve(p.name));return row.kind==='callback'?{kind:'callback',fields:row.fields}:{kind:row.kind,...(Object.hasOwn(row,'default')?{default:row.default}:{})};}),bindings:spec.fields.flatMap(f=>{const b=ctorAssign.get(f.symbol);return b?[{slot:f.slot,param:b.index}]:[]}),...(spec.callbacks.length?{callbacks:spec.callbacks.map(c=>({slot:c.index,param:c.param,fields:c.fields}))}:{})};
+    }
     graphSpec=spec;
   }
   const stateMember=n=>activeGraph&&ts.isPropertyAccessExpression(n)&&!n.questionDotToken&&n.expression.kind===ts.SyntaxKind.ThisKeyword?activeGraph.fields.find(f=>f.symbol===resolve(n.name)):null;
+  const stateCallback=n=>activeGraph&&ts.isPropertyAccessExpression(n)&&!n.questionDotToken&&n.expression.kind===ts.SyntaxKind.ThisKeyword?activeGraph.callbacks?.find(f=>f.symbol===resolve(n.name)):null;
   const collectionSymbol=n=>ts.isIdentifier(n)?ts.isPropertyAccessExpression(n.parent)&&n.parent.name===n?null:resolve(n):stateMember(n)?.symbol;
   const stateMethod=n=>activeGraph&&ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&!n.questionDotToken&&!n.expression.questionDotToken&&n.expression.expression.kind===ts.SyntaxKind.ThisKeyword?persistentMethods.get(checker.getResolvedSignature(n)?.declaration):null;
+  function stateMethodInvalidatesGrid(row,symbol,seen=new Set()){
+    if(!row||seen.has(row))return false;seen.add(row);let bad=false;
+    function scan(x){
+      if(bad)return;
+      if(ts.isBinaryExpression(x)&&x.operatorToken.kind===ts.SyntaxKind.EqualsToken&&ts.isPropertyAccessExpression(x.left)&&x.left.name.text==='length'){
+        const recv=unassert(x.left.expression);
+        if(ts.isPropertyAccessExpression(recv)&&recv.expression.kind===ts.SyntaxKind.ThisKeyword&&resolve(recv.name)===symbol&&ts.isNumericLiteral(x.right)&&Number(x.right.text)===0){bad=true;return;}
+      }
+      if(ts.isCallExpression(x)){
+        const target=stateMethod(x);if(target&&stateMethodInvalidatesGrid(target,symbol,seen)){bad=true;return;}
+      }
+      if(x!==row.n&&ts.isFunctionLike(x))return;
+      ts.forEachChild(x,scan);
+    }
+    scan(row.n.body);return bad;
+  }
   // Persistent scalar-record class. Host owns the header and data buffers;
   // native methods borrow them synchronously, never retain a pointer.
   // No observable field/reference identity, dynamic dispatch, constructor
@@ -493,6 +598,89 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       if(ts.isIdentifier(d.name)&&d.initializer&&normalizedCall(d.initializer,arg,context)&&ts.isExpressionStatement(xs[1])&&ts.isCallExpression(xs[1].expression)&&!xs[1].expression.arguments.some(ts.isSpreadElement)&&xs[1].expression.arguments.length===1&&ts.isPropertyAccessExpression(xs[1].expression.expression)&&same(xs[1].expression.expression.expression,resolve(d.name))&&xs[1].expression.expression.name.text==='setMilliseconds'&&ts.isNumericLiteral(xs[1].expression.arguments[0])&&Number.isInteger(Number(xs[1].expression.arguments[0].text))&&Number(xs[1].expression.arguments[0].text)>=0&&Number(xs[1].expression.arguments[0].text)<=999&&ts.isReturnStatement(xs[2])&&same(xs[2].expression,resolve(d.name)))dateIntrinsics.set(row.functionName,{kind:'set_milliseconds',milliseconds:Number(xs[1].expression.arguments[0].text),required:1});
     }
   }
+  // Structurally verified comparison intrinsics. These are recognized by AST
+  // semantics only, never by function/package/path names.
+  const utf8Comparators=new Set(),recordComparators=new Map();
+  const scalarStringKind=t=>t.flags&ts.TypeFlags.NumberLike?'num':t.flags&ts.TypeFlags.BooleanLike?'bool':t.flags&ts.TypeFlags.StringLike?'string':null;
+  function verifiedUtf8Comparator(row){
+    const ps=row?.n.parameters;
+    if(!ps||ps.length!==2||!ps.every(p=>ts.isIdentifier(p.name)&&checker.getTypeAtLocation(p.name).flags&ts.TypeFlags.StringLike)||!ts.isBlock(row.n.body)||returnKind(row.n)!=='num')return false;
+    const [leftParam,rightParam]=ps.map(p=>resolve(p.name)),xs=row.n.body.statements;
+    const sameId=(n,sym)=>ts.isIdentifier(n)&&resolve(n)===sym;
+    const zero=n=>ts.isNumericLiteral(n)&&Number(n.text)===0;
+    const one=n=>ts.isNumericLiteral(n)&&Number(n.text)===1;
+    const minusOne=n=>ts.isPrefixUnaryExpression(n)&&n.operator===ts.SyntaxKind.MinusToken&&one(n.operand);
+    const prop=(n,obj,name)=>ts.isPropertyAccessExpression(n)&&!n.questionDotToken&&sameId(n.expression,obj)&&n.name.text===name;
+    const regexTest=(n,sym)=>ts.isCallExpression(n)&&!n.questionDotToken&&!n.typeArguments&&n.arguments.length===1&&sameId(n.arguments[0],sym)&&ts.isPropertyAccessExpression(n.expression)&&!n.expression.questionDotToken&&n.expression.name.text==='test'&&ts.isRegularExpressionLiteral(n.expression.expression)&&n.expression.expression.text==='/\\P{ASCII}/u';
+    if(xs.length!==3)return false;
+    const eq=xs[0];
+    if(!ts.isIfStatement(eq)||eq.elseStatement||!ts.isBinaryExpression(eq.expression)||eq.expression.operatorToken.kind!==ts.SyntaxKind.EqualsEqualsEqualsToken||!sameId(eq.expression.left,leftParam)||!sameId(eq.expression.right,rightParam)||!ts.isReturnStatement(eq.thenStatement)||!zero(eq.thenStatement.expression))return false;
+    const nonAscii=xs[1];
+    if(!ts.isIfStatement(nonAscii)||nonAscii.elseStatement||!ts.isBinaryExpression(nonAscii.expression)||nonAscii.expression.operatorToken.kind!==ts.SyntaxKind.BarBarToken||!regexTest(nonAscii.expression.left,leftParam)||!regexTest(nonAscii.expression.right,rightParam)||!ts.isBlock(nonAscii.thenStatement))return false;
+    const body=nonAscii.thenStatement.statements;
+    if(body.length!==5)return false;
+    const decl=(st,kind=ts.NodeFlags.Const)=>{
+      if(!ts.isVariableStatement(st)||!(st.declarationList.flags&kind)||st.declarationList.declarations.length!==1)return null;
+      const d=st.declarationList.declarations[0];return ts.isIdentifier(d.name)&&d.initializer?d:null;
+    };
+    const enc=decl(body[0]);if(!enc||!ts.isNewExpression(enc.initializer)||!ts.isIdentifier(enc.initializer.expression)||enc.initializer.expression.text!=='TextEncoder'||!builtin(enc.initializer.expression)||enc.initializer.typeArguments||enc.initializer.arguments?.length)return false;
+    const encSym=resolve(enc.name);
+    const encoded=(st,param)=>{
+      const d=decl(st);if(!d||!ts.isCallExpression(d.initializer)||d.initializer.questionDotToken||d.initializer.typeArguments||d.initializer.arguments.length!==1||!sameId(d.initializer.arguments[0],param)||!ts.isPropertyAccessExpression(d.initializer.expression)||d.initializer.expression.questionDotToken||!sameId(d.initializer.expression.expression,encSym)||d.initializer.expression.name.text!=='encode'||!builtin(d.initializer.expression.name))return null;
+      return resolve(d.name);
+    };
+    const left=encoded(body[1],leftParam),right=encoded(body[2],rightParam);if(!left||!right)return false;
+    const loop=body[3];
+    if(!ts.isForStatement(loop)||!loop.initializer||!ts.isVariableDeclarationList(loop.initializer)||!(loop.initializer.flags&ts.NodeFlags.Let)||loop.initializer.declarations.length!==1)return false;
+    const id=loop.initializer.declarations[0];if(!ts.isIdentifier(id.name)||!zero(id.initializer))return false;const iSym=resolve(id.name);
+    if(!loop.condition||!ts.isBinaryExpression(loop.condition)||loop.condition.operatorToken.kind!==ts.SyntaxKind.LessThanToken||!sameId(loop.condition.left,iSym))return false;
+    const limit=loop.condition.right;
+    if(!ts.isCallExpression(limit)||limit.questionDotToken||limit.typeArguments||limit.arguments.length!==2||!ts.isPropertyAccessExpression(limit.expression)||limit.expression.name.text!=='min'||!ts.isIdentifier(limit.expression.expression)||limit.expression.expression.text!=='Math'||!builtin(limit.expression.expression)||!prop(limit.arguments[0],left,'length')||!prop(limit.arguments[1],right,'length'))return false;
+    if(!loop.incrementor||!ts.isPostfixUnaryExpression(loop.incrementor)||loop.incrementor.operator!==ts.SyntaxKind.PlusPlusToken||!sameId(loop.incrementor.operand,iSym)||!ts.isBlock(loop.statement)||loop.statement.statements.length!==1)return false;
+    const diff=loop.statement.statements[0];
+    const elem=(n,obj)=>{n=unassert(n);return ts.isElementAccessExpression(n)&&!n.questionDotToken&&sameId(n.expression,obj)&&sameId(n.argumentExpression,iSym);};
+    if(!ts.isIfStatement(diff)||diff.elseStatement||!ts.isBinaryExpression(diff.expression)||diff.expression.operatorToken.kind!==ts.SyntaxKind.ExclamationEqualsEqualsToken||!elem(diff.expression.left,left)||!elem(diff.expression.right,right)||!ts.isReturnStatement(diff.thenStatement)||!ts.isBinaryExpression(diff.thenStatement.expression)||diff.thenStatement.expression.operatorToken.kind!==ts.SyntaxKind.MinusToken||!elem(diff.thenStatement.expression.left,left)||!elem(diff.thenStatement.expression.right,right))return false;
+    const tail=body[4];if(!ts.isReturnStatement(tail)||!ts.isBinaryExpression(tail.expression)||tail.expression.operatorToken.kind!==ts.SyntaxKind.MinusToken||!prop(tail.expression.left,left,'length')||!prop(tail.expression.right,right,'length'))return false;
+    const ascii=xs[2];if(!ts.isReturnStatement(ascii)||!ts.isConditionalExpression(ascii.expression)||!ts.isBinaryExpression(ascii.expression.condition)||ascii.expression.condition.operatorToken.kind!==ts.SyntaxKind.LessThanToken||!sameId(ascii.expression.condition.left,leftParam)||!sameId(ascii.expression.condition.right,rightParam)||!minusOne(ascii.expression.whenTrue)||!one(ascii.expression.whenFalse))return false;
+    return true;
+  }
+  if(graphStateClass)for(const row of rows)if(verifiedUtf8Comparator(row))utf8Comparators.add(row.functionName);
+  function propertyPair(n,left,right){
+    if(!ts.isPropertyAccessExpression(n.left)||!ts.isPropertyAccessExpression(n.right)||resolve(n.left.expression)!==left||resolve(n.right.expression)!==right||n.left.name.text!==n.right.name.text)return null;
+    return n.left.name.text;
+  }
+  function verifiedRecordComparator(row){
+    const ps=row?.n.parameters;if(!ps||ps.length!==2||!ps.every(p=>ts.isIdentifier(p.name))||!ts.isBlock(row.n.body)||returnKind(row.n)!=='num')return null;
+    const left=resolve(ps[0].name),right=resolve(ps[1].name),lt=checker.getTypeAtLocation(ps[0].name),rt=checker.getTypeAtLocation(ps[1].name);
+    const lp=checker.getPropertiesOfType(lt),rp=checker.getPropertiesOfType(rt);
+    if(!(lt.flags&ts.TypeFlags.Object)||!(rt.flags&ts.TypeFlags.Object)||lp.length!==rp.length||!lp.length||lp.length>32)return null;
+    const shape=lp.map((p,i)=>p.getName()===rp[i]?.getName()?{name:p.getName(),kind:scalarStringKind(checker.getTypeOfSymbolAtLocation(p,ps[0])),index:i}:null);
+    if(shape.some(x=>!x?.kind))return null;
+    const byName=new Map(shape.map(x=>[x.name,x])),plan=[],locals=new Map(),xs=row.n.body.statements;
+    for(let i=0;i<xs.length;i++){
+      const s=xs[i];
+      if(ts.isIfStatement(s)&&ts.isBinaryExpression(s.expression)&&s.expression.operatorToken.kind===ts.SyntaxKind.ExclamationEqualsEqualsToken&&ts.isReturnStatement(s.thenStatement)&&ts.isBinaryExpression(s.thenStatement.expression)&&s.thenStatement.expression.operatorToken.kind===ts.SyntaxKind.MinusToken){
+        const field=propertyPair(s.expression,left,right),ret=propertyPair(s.thenStatement.expression,left,right),meta=byName.get(field);
+        if(!field||field!==ret||meta?.kind!=='num')return null;plan.push(meta);continue;
+      }
+      if(ts.isVariableStatement(s)&&s.declarationList.declarations.length===1){
+        const d=s.declarationList.declarations[0];if(!ts.isIdentifier(d.name)||!d.initializer||!ts.isCallExpression(d.initializer)||!ts.isIdentifier(d.initializer.expression)||d.initializer.arguments.length!==2)return null;
+        const callee=funcs.get(resolve(d.initializer.expression));if(!utf8Comparators.has(callee))return null;
+        const [a,b]=d.initializer.arguments;if(!ts.isPropertyAccessExpression(a)||!ts.isPropertyAccessExpression(b)||resolve(a.expression)!==left||resolve(b.expression)!==right||a.name.text!==b.name.text)return null;
+        const meta=byName.get(a.name.text);if(meta?.kind!=='string')return null;locals.set(resolve(d.name),meta);continue;
+      }
+      if(ts.isIfStatement(s)&&ts.isBinaryExpression(s.expression)&&s.expression.operatorToken.kind===ts.SyntaxKind.ExclamationEqualsEqualsToken&&ts.isIdentifier(s.expression.left)&&ts.isNumericLiteral(s.expression.right)&&Number(s.expression.right.text)===0&&ts.isReturnStatement(s.thenStatement)&&ts.isIdentifier(s.thenStatement.expression)&&resolve(s.thenStatement.expression)===resolve(s.expression.left)){
+        const meta=locals.get(resolve(s.expression.left));if(!meta)return null;plan.push(meta);locals.delete(resolve(s.expression.left));continue;
+      }
+      if(ts.isReturnStatement(s)&&s.expression&&ts.isBinaryExpression(s.expression)&&s.expression.operatorToken.kind===ts.SyntaxKind.MinusToken){
+        const field=propertyPair(s.expression,left,right),meta=byName.get(field);if(!field||meta?.kind!=='num'||i!==xs.length-1)return null;plan.push(meta);continue;
+      }
+      return null;
+    }
+    if(locals.size||plan.length!==shape.length||new Set(plan.map(x=>x.index)).size!==shape.length)return null;
+    return {fields:plan.map(({name,kind,index})=>({name,kind,index}))};
+  }
+  if(graphStateClass)for(const row of rows){const plan=verifiedRecordComparator(row);if(plan)recordComparators.set(row.functionName,plan);}
   for(const name of valueEntries)if(!rows.some(r=>r.functionName===name&&r.valueABI))throw Error('unknown or non-record value entry '+name);
   let activeRows=rows;
   if(entries){
@@ -505,7 +693,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     function visitReferences(n){
       if(ts.isTypeNode(n))return;
       const symbol=ts.isShorthandPropertyAssignment(n)?checker.getShorthandAssignmentValueSymbol(n):ts.isIdentifier(n)?resolve(n):null;
-      if(symbol){const target=funcs.get(symbol)||persistentMethods.get(symbol.valueDeclaration)?.functionName;if(target&&!dateIntrinsics.has(target)&&!reachable.has(target))todo.push(target);if(deferredClasses.has(symbol)||staticValues.has(symbol)&&!constants.has(symbol)&&!(readonlyGraph&&['string','null'].includes(staticValues.get(symbol).kind)))fail(n,'selected body references unsupported project state or class');}
+      if(symbol){const target=funcs.get(symbol)||persistentMethods.get(symbol.valueDeclaration)?.functionName;if(target&&!dateIntrinsics.has(target)&&(!graphStateClass||!utf8Comparators.has(target)&&!recordComparators.has(target))&&!reachable.has(target))todo.push(target);if(deferredClasses.has(symbol)||staticValues.has(symbol)&&!constants.has(symbol)&&!(readonlyGraph&&['string','null'].includes(staticValues.get(symbol).kind)))fail(n,'selected body references unsupported project state or class');}
       ts.forEachChild(n,visitReferences);
     }
     if(inferJS&&!project)for(const source of modules)for(const n of source.statements)if(ts.isClassDeclaration(n)||ts.isTypeAliasDeclaration(n)||ts.isInterfaceDeclaration(n))visitReferences(n);
@@ -514,7 +702,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       const row=byName.get(name);if(!row)throw Error('invalid call graph');
       function visitCalls(n){
         if(ts.isCallExpression(n)&&ts.isIdentifier(n.expression)){
-          const target=funcs.get(resolve(n.expression));if(target&&!dateIntrinsics.has(target)&&!reachable.has(target))todo.push(target);
+          const target=funcs.get(resolve(n.expression));if(target&&!dateIntrinsics.has(target)&&(!graphStateClass||!utf8Comparators.has(target)&&!recordComparators.has(target))&&!reachable.has(target))todo.push(target);
         }
         ts.forEachChild(n,visitCalls);
       }
@@ -1234,7 +1422,9 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       if(ts.isElementAccessExpression(p)&&p.expression===x&&!p.questionDotToken){
         const [q,z]=parent(p);
         if(mutation(q,z))fail(p,'nested vector indexed write unsupported');
-        if(!ts.isBinaryExpression(z)||z.left!==q||z.operatorToken.kind!==ts.SyntaxKind.QuestionQuestionToken)fail(p,'nested vector item requires nullish fallback');
+        const optionalBinding=ts.isVariableDeclaration(z)&&z.initializer===q&&ts.isIdentifier(z.name)&&optionalLocals.has(resolve(z.name));
+        const asserted=ts.isNonNullExpression(q);
+        if((!ts.isBinaryExpression(z)||z.left!==q||z.operatorToken.kind!==ts.SyntaxKind.QuestionQuestionToken)&&!optionalNumber(checker.getTypeAtLocation(p))&&!optionalBinding&&!asserted)fail(p,'nested vector item requires nullish fallback, non-null assertion or optional numeric flow');
         if(!numeric(checker.getTypeAtLocation(p.argumentExpression)))fail(p,'nested vector numeric index required');return;
       }
       if(ts.isPropertyAccessExpression(p)&&p.expression===x&&!p.questionDotToken){
@@ -1281,10 +1471,10 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     }
     uses(owner.body);
     for(const g of outer.values())if(g.clear&&g.aliases)fail(g.decl,'outer clear conflicts with stable row aliases');
-    if(activeGraph&&[...outer.values()].some(g=>g.state&&g.aliases)){
-      // Until transitive borrow effects are available, never let a row
-      // alias survive a private method that could clear/rebuild its owner.
-      const check=x=>{if(stateMethod(x))fail(x,'state method call with a live row borrow requires interprocedural lifetime proof');ts.forEachChild(x,check);};check(owner.body);
+    if(activeGraph){
+      for(const g of outer.values())if(g.state&&g.aliases){
+        const check=x=>{const target=stateMethod(x);if(target&&stateMethodInvalidatesGrid(target,g.symbol))fail(x,'state method call may invalidate a live row borrow');ts.forEachChild(x,check);};check(owner.body);
+      }
     }
     return {outer,aliases,transfers};
   }
@@ -1722,6 +1912,13 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         if(!(n.parent.flags&(ts.NodeFlags.Let|ts.NodeFlags.Const)))fail(n,'optional var storage unsupported');
         out.add(resolve(n.name));
       }
+      if(ts.isVariableDeclaration(n)&&ts.isIdentifier(n.name)&&n.initializer){
+        let v=unassert(n.initializer);
+        if(ts.isElementAccessExpression(v)&&!v.questionDotToken){
+          const base=checker.getTypeAtLocation(v.expression),elem=checker.isArrayType(base)?checker.getTypeArguments(base)[0]:null;
+          if(elem?.flags&ts.TypeFlags.NumberLike)out.add(resolve(n.name));
+        }
+      }
       ts.forEachChild(n,scan);
     }
     scan(owner.body);
@@ -1760,7 +1957,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   }
   function optionLike(n){
     while(ts.isParenthesizedExpression(n))n=n.expression;
-    return undefinedValue(n)||ts.isIdentifier(n)&&optionalLocals.has(resolve(n))||
+    return undefinedValue(n)||ts.isIdentifier(n)&&optionalLocals.has(resolve(n))||ts.isElementAccessExpression(n)&&optionalNumber(checker.getTypeAtLocation(n))||
       (ts.isConditionalExpression(n)||ts.isCallExpression(n)&&ts.isIdentifier(n.expression)&&funcs.has(resolve(n.expression)))&&optionalNumber(checker.getTypeAtLocation(n));
   }
   function optionExpr(n){
@@ -1768,7 +1965,11 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     if(undefinedValue(n))return {op:'opt_none'};
     if(ts.isIdentifier(n)&&optionalLocals.has(resolve(n)))return variable(id(n));
     if(ts.isConditionalExpression(n))return {op:'conditional',cond:condition(n.condition),yes:optionExpr(n.whenTrue),no:optionExpr(n.whenFalse)};
-    if(ts.isCallExpression(n)&&optionalNumber(checker.getTypeAtLocation(n)))return expr(n);
+    if(ts.isElementAccessExpression(n)&&!n.questionDotToken){
+      const row=gridRow(n.expression);if(row)return {op:'grid_row_get_optional',...row,index:expr(n.argumentExpression)};
+      const v=vectors.get(collectionSymbol(n.expression));if(v)return {op:'vec_get_optional',id:v.id,index:expr(n.argumentExpression)};
+    }
+    if((ts.isCallExpression(n)||ts.isElementAccessExpression(n))&&optionalNumber(checker.getTypeAtLocation(n)))return expr(n);
     if(checker.getTypeAtLocation(n).flags&ts.TypeFlags.NumberLike)return {op:'opt_some',value:expr(n)};
     fail(n,'unsupported optional numeric source');
   }
@@ -1907,6 +2108,13 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       }
     }
     if(activeGraph){
+      if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)){
+        const cb=stateCallback(n.expression);
+        if(cb){
+          if(n.questionDotToken||n.expression.questionDotToken||n.typeArguments||n.arguments.length!==1||n.arguments.some(ts.isSpreadElement)||!(checker.getTypeAtLocation(n.arguments[0]).flags&ts.TypeFlags.NumberLike))fail(n,'graph callback requires one numeric argument');
+          return {op:'callback_call',callback:cb.index,arg:expr(n.arguments[0])};
+        }
+      }
       const m=stateMethod(n);
       if(m){if(m.exported||n.typeArguments||n.arguments.length!==m.n.parameters.length||n.arguments.some(ts.isSpreadElement)||m.graphRet==='void'&&!ts.isExpressionStatement(n.parent))fail(n,'invalid graph state private call');return {op:'call',function:m.functionName,args:n.arguments.map(expr)};}
       const f=stateMember(n);if(f){if(!['num','bool'].includes(f.kind))fail(n,'state collection identity cannot escape');return variable(f.id);}
@@ -1945,8 +2153,10 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     if(ts.isElementAccessExpression(n)&&!n.questionDotToken){
       const tuple=ts.isIdentifier(n.expression)?tupleBindings.get(resolve(n.expression)):null;
       if(tuple){const i=index(n.argumentExpression);if(i>=tuple.length)fail(n,'tuple index out of bounds');return variable(tuple[i].id);}
+      const row=gridRow(n.expression);
+      if(row&&optionalNumber(checker.getTypeAtLocation(n)))return {op:'grid_row_get_optional',...row,index:expr(n.argumentExpression)};
       const v=vectors.get(collectionSymbol(n.expression));
-      if(v){if(v.fixedLen===null||!fixedIndex(n.argumentExpression)||Number(n.argumentExpression.text)>=v.fixedLen)fail(n,'vector read requires proven fixed index');return {op:'vec_get',id:v.id,index:num(Number(n.argumentExpression.text)),fallback:num(0)};}
+      if(v){if(optionalNumber(checker.getTypeAtLocation(n)))return {op:'vec_get_optional',id:v.id,index:expr(n.argumentExpression)};if(v.fixedLen===null||!fixedIndex(n.argumentExpression)||Number(n.argumentExpression.text)>=v.fixedLen)fail(n,'vector read requires proven fixed index');return {op:'vec_get',id:v.id,index:num(Number(n.argumentExpression.text)),fallback:num(0)};}
       if(graphNumeric&&denseArrays&&arrayType(n.expression)&&!fixedIndex(n.argumentExpression))return {op:'array_get',object:expr(n.expression),index:expr(n.argumentExpression)};
       return {op:'get_index',object:expr(n.expression),index:index(n.argumentExpression)};
     }
@@ -1998,7 +2208,14 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       const sym=resolve(n.operand),d=sym?.valueDeclaration;if(!d||!(checker.getTypeAtLocation(n.operand).flags&ts.TypeFlags.NumberLike)||constants.has(sym)||recordBindings.has(sym)||captureCells.has(id(n.operand))||ts.isVariableDeclaration(d)&&(d.parent.flags&ts.NodeFlags.Const))fail(n,'update expression requires mutable scalar binding');
       return {op:'update',id:id(n.operand),operator:n.operator===ts.SyntaxKind.PlusPlusToken?'+':'-',prefix:ts.isPrefixUnaryExpression(n)};
     }
-    if(graphNumeric&&denseArrays&&ts.isNonNullExpression(n)&&optionLike(n.expression)){if(!(checker.getTypeAtLocation(n.expression).flags&ts.TypeFlags.NumberLike))fail(n,'non-null assertion does not prove optional numeric presence');return expr(n.expression);}
+    if(graphNumeric&&denseArrays&&ts.isNonNullExpression(n)){
+      const inner=unassert(n.expression);
+      if(ts.isElementAccessExpression(inner)&&!inner.questionDotToken){
+        const row=gridRow(inner.expression);if(row)return {op:'opt_value',mode:'require',value:{op:'grid_row_get_optional',...row,index:expr(inner.argumentExpression)}};
+        const v=vectors.get(collectionSymbol(inner.expression));if(v)return {op:'opt_value',mode:'require',value:{op:'vec_get_optional',id:v.id,index:expr(inner.argumentExpression)}};
+      }
+      if(optionLike(n.expression)){if(!(checker.getTypeAtLocation(n.expression).flags&ts.TypeFlags.NumberLike))fail(n,'non-null assertion does not prove optional numeric presence');return expr(n.expression);}
+    }
     if(graphNumeric&&denseArrays&&ts.isPrefixUnaryExpression(n)&&n.operator===ts.SyntaxKind.PlusToken){
       if(optionLike(n.operand))return {op:'opt_value',mode:'coerce',value:optionExpr(n.operand)};
       if(checker.getTypeAtLocation(n.operand).flags&ts.TypeFlags.NumberLike)return expr(n.operand);
@@ -2079,6 +2296,15 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     }
     if(ts.isCallExpression(n)&&ts.isIdentifier(n.expression)&&dateIntrinsics.has(funcs.get(resolve(n.expression)))){
       return dateIntrinsicCall(n,false);
+    }
+    if(ts.isCallExpression(n)&&ts.isIdentifier(n.expression)){
+      const plan=recordComparators.get(funcs.get(resolve(n.expression)));
+      if(plan){
+        if(n.questionDotToken||n.typeArguments||n.arguments.length!==2||n.arguments.some(ts.isSpreadElement))fail(n,'verified record comparator requires two ordinary arguments');
+        const sig=JSON.stringify(plan.fields.map(({name,kind})=>({name,kind}))),matches=(activeGraph?.callbacks??[]).filter(c=>JSON.stringify(c.fields)===sig);
+        if(matches.length!==1)fail(n,'record comparator requires one exact callback record owner');
+        return {op:'callback_record_compare',callback:matches[0].index,left:expr(n.arguments[0]),right:expr(n.arguments[1]),fields:plan.fields};
+      }
     }
     if(ts.isCallExpression(n)){const r=closedFactoryCall(n);if(r)return r;}
     if(ts.isCallExpression(n)&&!vectorCall(n)){const r=denseReduce(n);if(r)return r;}
@@ -2532,9 +2758,14 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   }
   const functions=[],inline_functions=[];
   const body=n=>ts.isBlock(n.body)?[...[...hoistedVars.values()].map(v=>node(v.decl,{op:'declare',id:v.id})),...stmts(n.body),...(activeOptionalReturn?[node(n,{op:'return',value:{op:'opt_none'}})]:[])]:aggregateOutput?aggregateReturn(n.body,n.body):[node(n.body,{op:'return',value:activeOptionalReturn?optionExpr(n.body):expr(n.body)})];
-  for(const {n,source,functionName,exported,valueABI,persistent,method,closedBindings,closedParamKinds,graphState,graphRet,accessor} of activeRows){
-    if(!closedBindings&&n.parameters.some(callableParam)){if(entries?.includes(functionName))fail(n,'callable export requires a runtime ABI');continue;}
+  for(const {n,source,functionName,exported,valueABI,persistent,method,closedBindings,closedParamKinds,graphState,graphRet,graphParams,graphAccessor,graphProjection} of activeRows){
+    if(!closedBindings&&n.parameters.some(callableParam)&&!graphState){if(entries?.includes(functionName))fail(n,'callable export requires a runtime ABI');continue;}
     closedParams=closedBindings??new Map();
+    if(graphState&&graphProjection){
+      if(!exported)fail(n,'graph projection must be a public ABI member');
+      graphState.methods.push({name:method,exportName:functionName,params:graphParams??[],ret:graphRet,...(graphAccessor?{accessor:true}:{}),projection:graphProjection});
+      continue;
+    }
     const valueParams=n.parameters.filter(p=>!closedParams.has(resolve(p.name)));
     closedValueKinds=new Map(valueParams.map((p,i)=>[resolve(p.name),closedParamKinds?.[i]??null]).filter(([,k])=>k));
     prepareIterators(n);optionalLocals=prepareOptional(n);activeOptionalReturn=!!optionalReturn(n);
@@ -2563,10 +2794,11 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       }else functions.push({name:row.name,exported:false,params,ret:row.ret,body:b});
     }
     if(graphState){
+      if(graphParams?.some(p=>!['num','bool'].includes(p.kind)))fail(n,'callback graph method requires a verified projection ABI');
       const params=n.parameters.map(p=>({id:id(p.name),kind:paramKind(p)}));
       const b=body(n);if(graphRet==='void')b.push(node(n,{op:'return',value:num(0)}));
       functions.push({name:functionName,exported,params,ret:graphRet==='void'?'num':graphRet,stateBindings:graphState.fields.map(f=>({id:f.id,slot:f.slot})),body:b});
-      if(exported)graphState.methods.push({name:method,exportName:functionName,params:params.map(p=>({kind:p.kind})),ret:graphRet,...(accessor?{accessor:true}:{})});
+      if(exported)graphState.methods.push({name:method,exportName:functionName,params:params.map(p=>({kind:p.kind})),ret:graphRet,...(graphAccessor?{accessor:true}:{})});
       activeGraph=null;continue;
     }
     let ret=returnKind(n);
@@ -2695,5 +2927,5 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   functions.push(...vectorCallbacks);
   if(captureCells.size){for(const f of functions)lowerCaptureCells(f,false);for(const f of inline_functions)lowerCaptureCells(f,true);}
   const sources=modules.map(src=>({path:path.relative(process.cwd(),src.fileName),sha256:createHash('sha256').update(inferredJS?.originals.get(host.getCanonicalFileName(src.fileName))??src.text).digest('hex')}));
-  return {version:1,functions,inline_functions,...(optionalRecords||denseArrays||stableGridUsed?{features:{...(optionalRecords?{optionalRecords:true}:{}),...(denseArrays?{denseArrays:true}:{}),...(stableGridUsed?{stableGrid:true}:{})}}:{}),dependencies:{sources,imports,selected:entries||null,valueEntries,...(project?{project:{root:path.relative(process.cwd(),project.root),config:project.config?path.relative(process.cwd(),project.config):null,initializationOrder:initOrder.map(x=>path.relative(process.cwd(),x.fileName)),discardedStaticValues:staticValues.size-constants.size,deferredClasses:deferredClasses.size}}:{}),...(inferredJS?{jsInference:{rounds:inferredJS.rounds,excludedImplicitAny,excludedDeadBooleanArithmetic,verifiedNumericCoercions:inferredJS.numericCoercions??[],scalarFolds:inferredJS.folds??[],annotations:inferredJS.annotations.map(a=>({...a,file:path.relative(process.cwd(),a.file)}))}}:{})},value_abi:valueAbi,...(graphSpec?{state_abi:{className:graphSpec.className,fields:graphSpec.fields.map(({name,kind,initial})=>({name,kind,initial})),methods:graphSpec.methods,...(graphSpec.ctor?{ctor:graphSpec.ctor}:{})}}:{}),...(persistentSpec?{persistent_abi:persistentSpec}:{})};
+  return {version:1,functions,inline_functions,...(optionalRecords||denseArrays||stableGridUsed?{features:{...(optionalRecords?{optionalRecords:true}:{}),...(denseArrays?{denseArrays:true}:{}),...(stableGridUsed?{stableGrid:true}:{})}}:{}),dependencies:{sources,imports,selected:entries||null,valueEntries,...(project?{project:{root:path.relative(process.cwd(),project.root),config:project.config?path.relative(process.cwd(),project.config):null,initializationOrder:initOrder.map(x=>path.relative(process.cwd(),x.fileName)),discardedStaticValues:staticValues.size-constants.size,deferredClasses:deferredClasses.size}}:{}),...(inferredJS?{jsInference:{rounds:inferredJS.rounds,excludedImplicitAny,excludedDeadBooleanArithmetic,verifiedNumericCoercions:inferredJS.numericCoercions??[],scalarFolds:inferredJS.folds??[],annotations:inferredJS.annotations.map(a=>({...a,file:path.relative(process.cwd(),a.file)}))}}:{})},value_abi:valueAbi,...(graphSpec?{state_abi:{className:graphSpec.className,fields:graphSpec.fields.map(({name,kind,initial})=>({name,kind,initial})),...(graphSpec.callbacks.length?{callbacks:graphSpec.callbacks.map(({name,index,param,fields})=>({name,index,param,fields}))}:{}),methods:graphSpec.methods,...(graphSpec.ctor?{ctor:graphSpec.ctor}:{})}}:{}),...(persistentSpec?{persistent_abi:persistentSpec}:{})};
 }
