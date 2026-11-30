@@ -9,7 +9,7 @@ const aggregateDecl=f=>'export function '+f.name+'_aggregate_batch(input: Float6
 const batchDecl=f=>'export function '+f.name+'_batch(input: Float64Array, output: Float64Array'+Array.from({length:f.buffers||0},(_,i)=>', shared'+i+': Float64Array').join('')+'): void;';
 const type=k=>k==='num'?'number':k==='bool'?'boolean':'Float64Array';
 const paramType=p=>p.kind==='tuple'?'readonly ['+p.fields.map(f=>type(f.kind)).join(', ')+']':p.kind==='record_array'?'ReadonlyArray<'+paramType({...p,kind:'record'})+'>':p.kind==='nullable_record'?paramType({...p,kind:'record'})+' | null':p.kind==='record'?'{ '+p.fields.map(f=>'readonly '+JSON.stringify(f.name)+': '+type(f.kind)).join('; ')+' }':type(p.kind);
-function writeValueFacade(result,out,valueABI,specializedFacade=false,reuseResultBuffer=false){
+function writeValueFacade(result,out,valueABI,specializedFacade=false,reuseResultBuffer=false,dynamicResult=false){
   if(!valueABI.length)return;
   const logical=new Map(valueABI.map(f=>[f.name,f]));
   const specs=result.exports.map(f=>logical.get(f.name)||{name:f.name,ret:f.ret,params:f.params.map(kind=>({kind}))});
@@ -59,7 +59,7 @@ function writeValueFacade(result,out,valueABI,specializedFacade=false,reuseResul
     "}"
   ];
   source.push("function invoke(spec,args){const values=flatten(spec,args);if(!spec.output)return raw[spec.name](...values);const o=spec.output;if(o.kind==='numeric_array'){let b=new Float64Array(128),n=raw[spec.name](...values,b);if(!Number.isSafeInteger(n)||n<0||n>o.maxElements)throw new RangeError('AXS result array capacity');if(n>b.length){b=new Float64Array(n);if(raw[spec.name](...values,b)!==n)throw new Error('AXS result replay length mismatch');}return Array.from(b.subarray(0,n));}const b=new Float64Array(o.fields.length);const ok=raw[spec.name](...values,b);if(o.aliases?.includes(ok-2))return args[ok-2];if(o.aliases?.length&&ok!==0&&ok!==1)throw new Error('AXS aggregate alias status');if(!ok){if(o.nullable)return null;throw new Error('AXS aggregate output failed');}const xs=o.fields.map((f,i)=>f.kind==='bool'?b[i]!==0:b[i]);return o.kind==='tuple'?xs:Object.fromEntries(o.fields.map((f,i)=>[f.name,xs[i]]));}");
-  specs.forEach((f,i)=>{const code=specializedFacade&&emitValueFunction(f,i,{reuseResultBuffer});if(code)source.push(code);else source.push("const fn"+i+"=(...args)=>invoke(specs["+i+"],args);","export {fn"+i+" as "+f.name+"};");});
+  specs.forEach((f,i)=>{const code=specializedFacade&&emitValueFunction(f,i,{reuseResultBuffer,dynamicResult});if(code)source.push(code);else source.push("const fn"+i+"=(...args)=>invoke(specs["+i+"],args);","export {fn"+i+" as "+f.name+"};");});
   for(const [i,f] of (result.batch_exports||[]).entries()){
     if(logical.has(f.name))continue; // raw record batches use the flattened ABI, not the logical facade.
     source.push("const bulk"+i+"=raw["+JSON.stringify(f.name+'_batch')+"];","export {bulk"+i+" as "+f.name+"_batch};");
@@ -69,11 +69,11 @@ function writeValueFacade(result,out,valueABI,specializedFacade=false,reuseResul
   fs.writeFileSync(out+'.mjs',source.join('\n')+'\n');
   fs.writeFileSync(out+'.d.mts',specs.map(f=>'export function '+f.name+'('+f.params.map((p,i)=>'arg'+i+': '+paramType(p)).join(', ')+'): '+(f.output?(f.output.kind==='numeric_array'?'number[]':f.output.kind==='tuple'?'['+f.output.fields.map(f=>type(f.kind)).join(', ')+']':'{ '+f.output.fields.map(f=>JSON.stringify(f.name)+': '+type(f.kind)).join('; ')+' }')+(f.output.nullable?' | null':''):type(f.ret))+';').concat((result.batch_exports||[]).filter(f=>!logical.has(f.name)).map(batchDecl)).concat(aggregateBatches.map(aggregateDecl)).join('\n')+'\n');
 }
-export function writeMetadata(result,out,target,{lto=false,specializedFacade=false,reuseResultBuffer=false}={}){
+export function writeMetadata(result,out,target,{lto=false,specializedFacade=false,reuseResultBuffer=false,dynamicResult=false}={}){
   const hash=s=>createHash('sha256').update(s).digest('hex');
   const valueABI=result.hir?.value_abi||[];
   const aggregateBatches=target==='addon'?aggregateBatchSpecs(result.exports,valueABI):[];
-  const meta={version:1,target,linkOptions:{lto,specializedFacade,reuseResultBuffer},aggregateBatches,persistentABI:result.hir?.persistent_abi??null,exports:result.exports,batchExports:result.batch_exports||[],valueABI,checkedNative:!!result.checked_native,dependencies:result.hir?.dependencies||null,effects:result.effects||null,llvmSha256:hash(result.llvm),binarySha256:hash(fs.readFileSync(out))};
+  const meta={version:1,target,linkOptions:{lto,specializedFacade,reuseResultBuffer,...(dynamicResult?{dynamicResult:true}:{})},aggregateBatches,persistentABI:result.hir?.persistent_abi??null,exports:result.exports,batchExports:result.batch_exports||[],valueABI,checkedNative:!!result.checked_native,dependencies:result.hir?.dependencies||null,effects:result.effects||null,llvmSha256:hash(result.llvm),binarySha256:hash(fs.readFileSync(out))};
   fs.writeFileSync(out+'.manifest.json',JSON.stringify(meta,null,2)+'\n');
   if(target==='wasm'){writeWasmValueFacade(result,out);writeWasmPersistentFacade(result,out);}
   if(target==='addon'){
@@ -81,7 +81,7 @@ export function writeMetadata(result,out,target,{lto=false,specializedFacade=fal
     for(const f of result.batch_exports||[])declarations.push(batchDecl(f));
     for(const f of aggregateBatches)declarations.push(aggregateDecl(f));
     fs.writeFileSync(out+'.d.ts',declarations.join('\n')+'\n');
-    writeValueFacade(result,out,valueABI,specializedFacade,reuseResultBuffer);
+    writeValueFacade(result,out,valueABI,specializedFacade,reuseResultBuffer,dynamicResult);
     const facade=persistentFacade(result,out,{specializedFacade});if(facade)fs.writeFileSync(out+'.class.mjs',facade);
   }
 }

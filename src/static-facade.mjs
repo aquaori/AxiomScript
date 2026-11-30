@@ -29,7 +29,8 @@ export function emitSnapshot(p,v,prefix){
  for(const f of p.fields)field(f.name,f.kind,p.kind==='record'&&p.exactOwn);
  return {lines,args};
 }
-export function emitValueFunction(f,i,{reuseResultBuffer=false,wasm=false}={}){
+export function emitValueFunction(f,i,{reuseResultBuffer=false,wasm=false,dynamicResult=false}={}){
+ if(f.output?.kind==='numeric_array'&&!wasm&&!dynamicResult)return null;
  if((wasm||f.output?.kind==='numeric_array')&&f.params.some(p=>p.kind==='buffer'||p.kind==='record_array'))return null;
  const params=f.params.map((_,j)=>'a'+j),lines=[],args=[];
  for(const [j,p] of f.params.entries()){const s=emitSnapshot(p,params[j],'p'+j);if(!s)return null;if(wasm&&['num','bool'].includes(p.kind))lines.push('if(typeof '+params[j]+'!=='+JSON.stringify(p.kind==='num'?'number':'boolean')+')throw new TypeError("AXS scalar argument");');lines.push(...s.lines);args.push(...s.args);}

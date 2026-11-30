@@ -35,7 +35,7 @@ export function strengthenResidues(hir){
     if(s.op!=='while'){out.push(s);if(s.op==='let')seen.add(s.id);continue;}
     const c=s.cond,id=c?.left?.id,bound=c?.right,body=s.body;
     const origin=defs.get(id),allWrites=writes.get(id)||[];
-    if(c?.op!=='binary'||c.operator!=='<'||c.left.op!=='var'||!seen.has(id)||origin?.length!==1||origin[0].op!=='let'||literal(origin[0].value)!==0||
+    if(c?.op!=='binary'||c.operator!=='<'||c.left.op!=='var'||!seen.has(id)||origin?.length!==1||origin[0].op!=='let'||!Object.is(literal(origin[0].value),0)||out.at(-1)!==origin[0]||
       !bound||!['var','num'].includes(bound.op)||ref(bound,id)||bound.op==='var'&&(writes.get(bound.id)||[]).some(w=>contains(body,w))||
       !allWrites.length||allWrites.length>128||allWrites.some(w=>!contains(body,w)||!addOne(w.value,id))||
       !body.length||body.at(-1).op!=='assign'||body.at(-1).id!==id){out.push({...s,body:block(body,seen)});continue;}

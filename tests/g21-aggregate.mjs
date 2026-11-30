@@ -28,11 +28,11 @@ try{
  assert.throws(()=>compileIR(file,{...options,batch:true}),/aggregate output ABI/);checks++;
  // Static facade and LTO candidates: positive, identity and negative parity.
  if(process.platform==='linux'){
-  for(const [name,options] of [['static',{specializedFacade:true}],['lto',{lto:true}],['combined',{specializedFacade:true,lto:true}],['scratch',{specializedFacade:true,reuseResultBuffer:true}],['scratchLto',{specializedFacade:true,reuseResultBuffer:true,lto:true}]]){
+  for(const [name,options] of [['static',{specializedFacade:true}],['lto',{lto:true}],['combined',{specializedFacade:true,lto:true}],['scratch',{specializedFacade:true,reuseResultBuffer:true}],['scratchLto',{specializedFacade:true,reuseResultBuffer:true,lto:true}],['dynamic',{specializedFacade:true,reuseResultBuffer:true,dynamicResult:true}]]){
    const f=linkAddon(c,path.join(dir,name+'.node'),{opt:'3',...options}),v=await import(pathToFileURL(f+'.mjs').href);
    for(const a of [-0,NaN,Infinity,-Infinity,1,2])for(const b of [-0,0,NaN,3]){assert.deepEqual(v.pair(a,b),sdk.pair(a,b));assert.deepEqual(v.point(a),sdk.point(a));assert.deepEqual(v.maybe([a,b]),sdk.maybe([a,b]));assert(Object.is(v.dot([a,b],[b,a]),sdk.dot([a,b],[b,a])));checks+=4;}
    const keep=v.pair(3,4),next=v.pair(5,6);assert.deepEqual(keep,[7,-1]);assert.deepEqual(next,[11,-1]);assert.notEqual(keep,next);keep[0]=99;assert.deepEqual(v.pair(3,4),[7,-1]);checks+=4;
-   assert.equal(v.bounds([1,2],obj,true),obj);assert.deepEqual(v.bounds([-2,-3],obj,false),sdk.bounds([-2,-3],obj,false));assert.deepEqual(v.union(null,b0),b0);assert.deepEqual(v.seq(129),sdk.seq(129));checks+=4;
+   assert.equal(v.bounds([1,2],obj,true),obj);assert.deepEqual(v.bounds([-2,-3],obj,false),sdk.bounds([-2,-3],obj,false));assert.deepEqual(v.union(null,b0),b0);assert.deepEqual(v.seq(129),sdk.seq(129));assert.deepEqual(v.seq(4096),sdk.seq(4096));assert.deepEqual(v.seq(2),sdk.seq(2));checks+=6;
    for(const bad of [[1],[1,,],new Proxy([1,2],{}),Object.assign([1,2],{[Symbol.iterator]:()=>{throw Error('must not execute');}}),[1,'2']]){assert.throws(()=>v.copy(bad));checks++;}
    for(const bad of [{x:2,y:5,z:1},{y:5,x:2},Object.defineProperty({x:2,y:5},'x',{enumerable:false}),{get x(){throw Error('must not execute');},y:5}]){assert.throws(()=>v.union(null,bad),TypeError);checks++;}
    assert.throws(()=>v.pair(1));assert.throws(()=>v.pair(1,2,3));checks+=2;
