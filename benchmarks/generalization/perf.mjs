@@ -30,7 +30,9 @@ for(const [name,n,getSource] of cases){
   const oracle=(await import('data:text/javascript;base64,'+Buffer.from(transpile(text)).toString('base64'))).run;
   const expected=Array.from({length:7},(_,i)=>oracle(n+i));
   engines.v8=[process.execPath,app];
-  for(const [label,opts] of [['axs-old-region',{ringReuse:false,extentChecks:true}],['axs-ring-checked',{ringReuse:true,extentChecks:true}],['axs-auto',{}]]){
+  const configs=[['axs-old-region',{ringReuse:false,extentChecks:true}],['axs-ring-checked',{ringReuse:true,extentChecks:true}],['axs-auto',{}]];
+  if(name.startsWith('pixi-'))configs.push(['axs-compute-base',{integerFacts:false,inlineScalar:false}],['axs-range-only',{inlineScalar:false}],['axs-inline-only',{integerFacts:false}]);
+  for(const [label,opts] of configs){
    attempt(label,()=>{
     const t=performance.now(),r=compileRegionGraph(src,{entries:['run'],...opts});
     row.plans[label]={functions:r.functions,compileMs:performance.now()-t};
@@ -55,6 +57,6 @@ for(const [name,n,getSource] of cases){
  }catch(e){row.setupFailure=String(e.message||e).slice(0,1200);}
  console.log('G3_PERF '+JSON.stringify({...row,results:Object.fromEntries(Object.entries(row.results).map(([k,{samples,...v}])=>[k,v]))}));
 }
-write('report.json',JSON.stringify({cpu:os.cpus()[0]?.model,versions,method:'3 fresh processes x 8 warmups and 12 timed calls; rotated order; exact scalar results each sample; old-region toggle is current backend with ring and extent optimizations disabled, not original commit; external functions unchanged with appended driver; no fast-math; process RSS measured separately',rows},null,2)+'\n');
+write('report.json',JSON.stringify({cpu:os.cpus()[0]?.model,versions,method:'3 fresh processes x 8 warmups and 12 timed calls; rotated order; exact scalar results each sample; old-region toggle is current backend with ring and extent optimizations disabled, not original commit; compute-base disables integer certificates and scalar inlining but keeps the bounded conversion helper; external functions unchanged with appended driver; no fast-math; process RSS measured separately',rows},null,2)+'\n');
 console.log('G3_PERF_DONE '+JSON.stringify({cpu:os.cpus()[0]?.model,versions,missing:rows.map(r=>({name:r.name,missing:r.missing,setup:r.setupFailure}))}));
 assert(rows.every(r=>r.results.v8&&r.results['axs-auto']),'required G3 performance case did not validate');
