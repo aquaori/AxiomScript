@@ -18,7 +18,7 @@ fn scan(xs:&[Inst],fields:&mut BTreeSet<(String,Kind)>,objects:&mut BTreeSet<usi
         _=>{}
     }}
 }
-struct Emitter<'a>{out:String,target:Target,plan:Option<&'a FunctionPlan>,seq:usize}
+struct Emitter<'a>{out:String,target:Target,plan:Option<&'a FunctionPlan>,seq:usize,checked:bool}
 impl<'a> Emitter<'a>{
     fn fresh(&mut self)->usize{let x=self.seq;self.seq+=1;x}
     fn line(&mut self,s:impl AsRef<str>){self.out.push_str("  ");self.out.push_str(s.as_ref());self.out.push('\n');}
@@ -86,6 +86,23 @@ impl<'a> Emitter<'a>{
             let t=self.fresh();self.line(format!("%t{t} = zext i1 %r{} to i32",v.reg));format!("i32 %t{t}")
         }
     }
+    // Checked native ABI: a failure unwinds statically enumerated allocation
+    // sites in each frame. Only error paths visit all slots; no tracing GC.
+    fn failure(&mut self,code:u32){
+        if self.checked{
+            self.line(format!("store i32 {code}, ptr %error, align 4"));
+            self.line("br label %axs_error");
+        }else{self.line("call void @llvm.trap()");self.line("unreachable");}
+    }
+    fn checked_alloc(&mut self,name:&str,size:&str,slot:&str)->String{
+        let id=self.fresh();let bad=self.fresh();
+        self.line(format!("{name} = call ptr @malloc(i64 {size})"));
+        self.line(format!("%t{bad} = icmp eq ptr {name}, null"));
+        self.line(format!("br i1 %t{bad}, label %oom{id}, label %alloc_ok{id}"));
+        self.label(&format!("oom{id}"));self.failure(2);
+        let label=format!("alloc_ok{id}");self.label(&label);
+        self.line(format!("store ptr {name}, ptr {slot}, align 8"));label
+    }
     fn block(&mut self,xs:&[Inst],back:Option<(&str,&str)>){
         for x in xs{match x{
             Inst::Number{dst,bits}=>self.line(format!("%r{dst} = select i1 true, double 0x{bits:016X}, double 0x{bits:016X}")),
@@ -131,8 +148,9 @@ impl<'a> Emitter<'a>{
                 self.line(format!("%t{range} = and i1 %t{lo}, %t{hi}"));
                 self.line(format!("%t{valid} = or i1 %t{nan}, %t{range}"));
                 self.line(format!("br i1 %t{valid}, label %owned_ok{id}, label %owned_bad{id}"));
-                self.label(&format!("owned_bad{id}"));self.line("call void @llvm.trap()");self.line("unreachable");
+                self.label(&format!("owned_bad{id}"));self.failure(1);
                 self.label(&format!("owned_ok{id}"));
+                let mut init_pred=format!("owned_ok{id}");
                 let pos=self.fresh();let safe=self.fresh();let n=self.fresh();
                 self.line(format!("%t{pos} = fcmp ogt double %r{r}, 0.000000e+00"));
                 self.line(format!("%t{safe} = select i1 %t{pos}, double %r{r}, double 0.000000e+00"));
@@ -142,12 +160,13 @@ impl<'a> Emitter<'a>{
                     let wide=self.fresh();let bytes=self.fresh();let size=self.fresh();let empty=self.fresh();let p=self.fresh();
                     self.line(format!("%t{wide} = zext i32 %t{n} to i64"));self.line(format!("%t{bytes} = mul i64 %t{wide}, 8"));
                     self.line(format!("%t{empty} = icmp eq i64 %t{bytes}, 0"));self.line(format!("%t{size} = select i1 %t{empty}, i64 8, i64 %t{bytes}"));
-                    self.line(format!("%t{p} = call ptr @axs_alloc(i64 %t{size})"));format!("%t{p}")
+                    let name=format!("%t{p}");
+                    init_pred=self.checked_alloc(&name,&format!("%t{size}"),&format!("%owned_p{object}"));name
                 }else{format!("%owned_data{object}")};
                 self.line(format!("store ptr {ptr}, ptr %owned_p{object}, align 8"));
                 self.line(format!("br label %owned_zero{id}"));self.label(&format!("owned_zero{id}"));
                 let i=self.fresh();let next=self.fresh();let more=self.fresh();let p=self.fresh();
-                self.line(format!("%t{i} = phi i32 [ 0, %owned_ok{id} ], [ %t{next}, %owned_body{id} ]"));
+                self.line(format!("%t{i} = phi i32 [ 0, %{init_pred} ], [ %t{next}, %owned_body{id} ]"));
                 self.line(format!("%t{more} = icmp ult i32 %t{i}, %t{n}"));self.line(format!("br i1 %t{more}, label %owned_body{id}, label %owned_end{id}"));
                 self.label(&format!("owned_body{id}"));self.line(format!("%t{p} = getelementptr double, ptr {ptr}, i32 %t{i}"));
                 self.line(format!("store volatile double 0.000000e+00, ptr %t{p}, align 8"));
@@ -168,7 +187,10 @@ impl<'a> Emitter<'a>{
                 self.line(format!("br i1 %t{valid}, label %own_store{id}, label %own_end{id}"));self.label(&format!("own_store{id}"));
                 self.line(format!("%t{ptr} = getelementptr double, ptr %t{p}, i32 %t{i}"));self.line(format!("store double %r{}, ptr %t{ptr}, align 8",value.reg));self.line(format!("br label %own_end{id}"));self.label(&format!("own_end{id}"));
             }
-            Inst::Alloc{object}=>{let o=&self.plan.unwrap().objects[object];if o.place==Place::Heap{self.line(format!("%o{object} = call ptr @axs_alloc(i64 {})",o.bytes));}},
+            Inst::Alloc{object}=>{
+                let o=&self.plan.unwrap().objects[object];
+                if o.place==Place::Heap{let size=o.bytes.to_string();self.checked_alloc(&format!("%o{object}"),&size,&format!("%live_p{object}"));}
+            },
             Inst::Store{object,field,value}=>if let Some(v)=value.scalar(){
                 let p=self.ptr(*object,field,v.kind);self.line(format!("store {} %r{}, ptr {p}, align {}",ty(v.kind),v.reg,alignment(v.kind)));
             },
@@ -229,13 +251,25 @@ impl<'a> Emitter<'a>{
             }
             Inst::ReadRef{..}=>{}, // reference identity and topology are static
             Inst::Release{drop,..}=>for id in drop{
-                if self.plan.unwrap().owned_sites.contains(id)&&self.target==Target::Native{let (p,_)=self.owned_parts(*id);self.line(format!("call void @free(ptr %t{p})"));}
-                else if self.plan.unwrap().objects[id].place==Place::Heap{self.line(format!("call void @free(ptr %o{id})"));}
+                if self.plan.unwrap().owned_sites.contains(id)&&self.target==Target::Native{
+                    let (p,_)=self.owned_parts(*id);self.line(format!("call void @free(ptr %t{p})"));
+                    self.line(format!("store ptr null, ptr %owned_p{id}, align 8"));
+                }else if self.plan.unwrap().objects[id].place==Place::Heap{
+                    self.line(format!("call void @free(ptr %o{id})"));self.line(format!("store ptr null, ptr %live_p{id}, align 8"));
+                }
             },
             Inst::Call{dst,function,args}=>{
-                let args=args.iter().map(|v|self.to_abi(*v)).collect::<Vec<_>>().join(", ");
-                if dst.kind==Kind::Num{self.line(format!("%r{} = call double @axs_fn_{function}({args})",dst.reg));}
-                else{let t=self.fresh();self.line(format!("%t{t} = call i32 @axs_fn_{function}({args})"));self.line(format!("%r{} = icmp ne i32 %t{t}, 0",dst.reg));}
+                let mut args=args.iter().map(|v|self.to_abi(*v)).collect::<Vec<_>>();
+                if self.checked{args.insert(0,"ptr %error".into());}
+                let args=args.join(", ");let symbol=if self.checked{"axs_checked"}else{"axs_fn"};
+                if dst.kind==Kind::Num{self.line(format!("%r{} = call double @{symbol}_{function}({args})",dst.reg));}
+                else{let t=self.fresh();self.line(format!("%t{t} = call i32 @{symbol}_{function}({args})"));self.line(format!("%r{} = icmp ne i32 %t{t}, 0",dst.reg));}
+                if self.checked{
+                    let st=self.fresh();let bad=self.fresh();let id=self.fresh();
+                    self.line(format!("%t{st} = load i32, ptr %error, align 4"));
+                    self.line(format!("%t{bad} = icmp ne i32 %t{st}, 0"));
+                    self.line(format!("br i1 %t{bad}, label %axs_error, label %call_ok{id}"));self.label(&format!("call_ok{id}"));
+                }
             }
             Inst::SlotInit{slot,value}|Inst::SlotStore{slot,value}=>self.line(format!("store {} %r{}, ptr %s{slot}, align {}",ty(value.kind),value.reg,alignment(value.kind))),
             Inst::SlotLoad{slot,dst}=>self.line(format!("%r{} = load {}, ptr %s{slot}, align {}",dst.reg,ty(dst.kind),alignment(dst.kind))),
@@ -268,7 +302,9 @@ impl<'a> Emitter<'a>{
         let params=f.params.iter().map(|v|if v.kind==Kind::Buffer{format!("ptr %p{}, i32 %n{}",v.reg,v.reg)}else{format!("{} %{}{}",abi(v.kind),if v.kind==Kind::Num{"r"}else{"a"},v.reg)}).collect::<Vec<_>>().join(", ");
         let linkage=if f.exported{""}else{"internal "};
         let attr=attr.map_or(String::new(),|a|format!(" #{a}"));
-        let _=writeln!(self.out,"define {linkage}{} @axs_fn_{}({params}){attr} {{",abi(f.ret),f.name);
+        let symbol=if self.checked{"axs_checked"}else{"axs_fn"};
+        let signature=if self.checked{if params.is_empty(){"ptr %error".into()}else{format!("ptr %error, {params}")}}else{params.clone()};
+        let _=writeln!(self.out,"define {linkage}{} @{symbol}_{}({signature}){attr} {{",abi(f.ret),f.name);
         self.label("entry");
         for p in &f.params{
             if p.kind==Kind::Bool{self.line(format!("%r{} = icmp ne i32 %a{}, 0",p.reg,p.reg));}
@@ -281,23 +317,56 @@ impl<'a> Emitter<'a>{
         scan(&f.body,&mut fields,&mut objects,&mut slots);
         for id in &p.owned_sites{
             self.line(format!("%owned_p{id} = alloca ptr, align 8"));self.line(format!("%owned_n{id} = alloca i32, align 4"));
+            if self.checked{self.line(format!("store ptr null, ptr %owned_p{id}, align 8"));}
             if self.target==Target::Wasm{self.line(format!("%owned_data{id} = alloca [{} x double], align 8",crate::cir::OWNED_CAP));}
+        }
+        if self.checked{
+            for (&id,o) in &p.objects{if o.place==Place::Heap{
+                self.line(format!("%live_p{id} = alloca ptr, align 8"));
+                self.line(format!("store ptr null, ptr %live_p{id}, align 8"));
+            }}
         }
         for (slot,k) in slots{self.line(format!("%s{slot} = alloca {}, align {}",ty(k),alignment(k)));}
         for (region,r) in p.regions.iter().enumerate(){self.line(format!("%region{region} = alloca [{} x i8], align 8",r.bytes));}
         for (&id,o) in &p.objects{if o.place==Place::Scalar{for (i,f) in o.fields.iter().enumerate(){self.line(format!("%o{id}f{i} = alloca {}, align {}",ty(f.kind),alignment(f.kind)));}}}
         self.block(&f.body,None);
+        if self.checked{
+            self.label("axs_error");
+            for id in &p.owned_sites{
+                let t=self.fresh();self.line(format!("%t{t} = load ptr, ptr %owned_p{id}, align 8"));self.line(format!("call void @free(ptr %t{t})"));
+            }
+            for (&id,o) in &p.objects{if o.place==Place::Heap{
+                let t=self.fresh();self.line(format!("%t{t} = load ptr, ptr %live_p{id}, align 8"));self.line(format!("call void @free(ptr %t{t})"));
+            }}
+            self.line(if f.ret==Kind::Num{"ret double 0.000000e+00"}else{"ret i32 0"});
+        }
         self.out.push_str("}\n\n");
+        if self.checked&&f.exported{
+            // Preserve the raw ABI for existing callers. Only the checked
+            // entry can report a failure without trapping.
+            let _=writeln!(self.out,"define {} @axs_fn_{}({params}) {{",abi(f.ret),f.name);
+            self.label("entry");self.line("%status = alloca i32, align 4");self.line("store i32 0, ptr %status, align 4");
+            let mut args=vec!["ptr %status".to_owned()];
+            for v in &f.params{
+                if v.kind==Kind::Buffer{args.push(format!("ptr %p{}, i32 %n{}",v.reg,v.reg));}
+                else{args.push(format!("{} %{}{}",abi(v.kind),if v.kind==Kind::Num{"r"}else{"a"},v.reg));}
+            }
+            self.line(format!("%result = call {} @axs_checked_{}({})",abi(f.ret),f.name,args.join(", ")));
+            self.line("%code = load i32, ptr %status, align 4");self.line("%failed = icmp ne i32 %code, 0");
+            self.line("br i1 %failed, label %bad, label %ok");
+            self.label("bad");self.line("call void @llvm.trap()");self.line("unreachable");
+            self.label("ok");self.line(format!("ret {} %result",abi(f.ret)));self.out.push_str("}\n\n");
+        }
     }
 }
+pub fn checked_native(target:Target,p:&ModulePlan)->bool{target==Target::Native&&p.functions.iter().any(|f|f.heap_sites>0)}
 pub fn emit(m:Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan)->Result<String,String>{
     memory::verify(&m,target,mode,budget,p)?;
     let m=m.module();
-    let mut e=Emitter{out:String::new(),target,plan:None,seq:0};
-    if p.functions.iter().any(|f|!f.owned_sites.is_empty()){e.out.push_str("declare void @llvm.trap()\n");}
-    if p.functions.iter().any(|f|f.heap_sites>0){
-        e.out.push_str("declare ptr @malloc(i64)\ndeclare void @free(ptr)\ndeclare void @abort() noreturn\ndefine internal ptr @axs_alloc(i64 %size) {\nentry:\n  %p = call ptr @malloc(i64 %size)\n  %bad = icmp eq ptr %p, null\n  br i1 %bad, label %oom, label %ok\noom:\n  call void @abort()\n  unreachable\nok:\n  ret ptr %p\n}\n\n");
-    }
+    let checked=checked_native(target,p);
+    let mut e=Emitter{out:String::new(),target,plan:None,seq:0,checked};
+    if checked||p.functions.iter().any(|f|!f.owned_sites.is_empty()){e.out.push_str("declare void @llvm.trap()\n");}
+    if checked{e.out.push_str("declare ptr @malloc(i64)\ndeclare void @free(ptr)\n\n");}
     let mut attrs=Vec::new();
     for (f,plan) in m.functions.iter().zip(&p.functions){
         let attr=if target==Target::Wasm&&f.exported{let id=attrs.len();attrs.push((id,f.name.clone()));Some(id)}else{None};
