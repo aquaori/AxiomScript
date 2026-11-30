@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';
-import {createRequire} from 'node:module';import {pathToFileURL} from 'node:url';import {compileIR,linkIR} from '../src/axs.mjs';import {linkAddon} from '../src/addon.mjs';import {createWasmHost} from '../src/wasm-host.mjs';
+import {createRequire} from 'node:module';import {pathToFileURL} from 'node:url';import {compileIR,linkIR,invoke} from '../src/axs.mjs';import {linkAddon} from '../src/addon.mjs';import {createWasmHost} from '../src/wasm-host.mjs';
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'axs-modules-'));
 try{
  const p=path.join(dir,'main.ts');
@@ -44,6 +44,28 @@ try{
  fs.writeFileSync(p,'/** @axsValue */\nexport function bad(p:{x:number},q:{x:number}):boolean{return p===q;}');assert.throws(()=>compileIR(p));
  fs.writeFileSync(p,'/** @axsValue */\nexport function bad(p:{x?:number}):number{return p.x??0;}');assert.throws(()=>compileIR(p));
  console.log('scalar-record ABI: 8 exact facade checks, proxy/getter/type rejection and mutation/identity/optional-field rejection');
+ const arrayCode='interface P{x:number;y:number} const distance=(x:number,y:number,p:P):number=>0; const hit=(x:number,points:P[],radius:number):boolean=>{for(let i=0;i<points.length;i++){const q=points[i]!;if((q.x-x)**2+q.y**2<=radius**2)return true;}return false;}; export function unrelated():number{return Math.random();}';
+ fs.writeFileSync(p,arrayCode);assert.throws(()=>compileIR(p));
+ const options={entries:['hit'],valueEntries:['hit'],batch:true};
+ const ac=compileIR(p,options),awc=compileIR(p,{...options,target:'wasm'});
+ assert.deepEqual(ac.exports,[{name:'hit',params:['num','buffer','num'],ret:'bool'}]);
+ assert.equal(ac.batch_exports[0].buffers,1);assert.equal(ac.batch_exports[0].arity,2);
+ const bin=linkAddon(ac,path.join(dir,'record-array.node')),raw=createRequire(import.meta.url)(bin),logical=await import(pathToFileURL(bin+'.mjs').href);
+ const pts=[{x:1,y:0},{x:3,y:2}],packed=new Float64Array([1,0,3,2]),input=new Float64Array([1,0,0,0.5,2,1,3,2]),output=new Float64Array(4);
+ const expect=[1,0,1,1];raw.hit_batch(input,output,packed);assert.deepEqual([...output],expect);
+ for(let i=0;i<4;i++)assert.equal(logical.hit(input[i*2],pts,input[i*2+1]),!!expect[i]);
+ assert.throws(()=>logical.hit(1,[,pts[1]],1),TypeError);assert.throws(()=>raw.hit(1,new Float64Array([1,2,3]),1),TypeError);
+ assert.throws(()=>raw.hit_batch(input,output,input.subarray(0,4)),TypeError);
+ const aw2=(await WebAssembly.instantiate(fs.readFileSync(linkIR(awc,path.join(dir,'record-array.wasm'),{target:'wasm'})))).instance.exports;
+ const base=Number(aw2.__heap_base.value),bo=base+input.byteLength,bs=bo+output.byteLength,end=bs+packed.byteLength;
+ if(end>aw2.memory.buffer.byteLength)aw2.memory.grow(Math.ceil((end-aw2.memory.buffer.byteLength)/65536));
+ new Float64Array(aw2.memory.buffer,base,input.length).set(input);new Float64Array(aw2.memory.buffer,bs,packed.length).set(packed);
+ assert.equal(aw2.hit_batch(base,bo,4,bs,4),0);assert.deepEqual([...new Float64Array(aw2.memory.buffer,bo,4)],expect);
+ const forged=structuredClone(ac.cir);function find(xs){for(const x of xs){if(x.op==='record_load')return x;for(const k of ['yes','no','header','body'])if(Array.isArray(x[k])){const r=find(x[k]);if(r)return r;}}}
+ const access=find(forged.functions[0].body);assert(access);access.field=access.stride;assert.throws(()=>invoke(['--verify-cir'],JSON.stringify(forged)));
+ fs.writeFileSync(p,'interface P{x:number} /** @axsValue */\nexport function bad(a:P[]):number{a[0]!.x=2;return a[0]!.x;}');assert.throws(()=>compileIR(p));
+ console.log('selected record-array module, native/WASM shared batch, boolean output, bounds/alias and forged IR checks passed');
+
 
  console.log('three-module resolution, aliases, dependency hashes, native type declarations and checked WASM handles passed');
 }finally{fs.rmSync(dir,{recursive:true,force:true});}
