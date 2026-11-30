@@ -79,8 +79,9 @@ export function wrapper(exports,batches=[],checked=false,valueABI=[],persistentA
   out.push('  return exports;}','NAPI_MODULE(axs,init)');
   return out.join('\n')+'\n';
 }
-export function linkAddon(result,out,{opt='2',include=process.env.AXS_NODE_INCLUDE}={}){
+export function linkAddon(result,out,{opt='2',include=process.env.AXS_NODE_INCLUDE,lto=false,specializedFacade=false}={}){
   if(!['linux','darwin'].includes(process.platform)||!['x64','arm64'].includes(process.arch))throw Error('addon backend currently supports 64-bit Linux/macOS');
+  if(lto&&process.platform!=='linux')throw Error('addon LTO experiment currently requires Linux lld');
   if(!/^[0-3]$/.test(String(opt)))throw Error('invalid optimization level');
   const candidates=include?[include]:[path.resolve(path.dirname(process.execPath),'../include/node'),'/usr/include/node','/usr/local/include/node'];
   const headers=candidates.find(d=>fs.existsSync(path.join(d,'node_api.h')));if(!headers)throw Error('Node-API headers missing; set AXS_NODE_INCLUDE');
@@ -89,9 +90,10 @@ export function linkAddon(result,out,{opt='2',include=process.env.AXS_NODE_INCLU
   fs.writeFileSync(out+'.ll',result.llvm);fs.writeFileSync(out+'.wrapper.c',wrapper(result.exports,result.batch_exports,result.checked_native,result.hir?.value_abi??[],result.hir?.persistent_abi??null));
   fs.writeFileSync(out+'.plan.json',JSON.stringify(result.memory_plan,null,2));fs.writeFileSync(out+'.cir.json',JSON.stringify(result.cir,null,2));
   const flags=['-O'+opt,'-fno-fast-math','-ffp-contract=off','-shared','-fPIC','-DNAPI_VERSION=8','-I',headers,out+'.ll',out+'.wrapper.c','-o',out];
+  if(lto)flags.push('-flto','-fuse-ld=lld','-Wl,-Bsymbolic-functions');
   if(process.platform==='darwin')flags.push('-undefined','dynamic_lookup');
   const r=spawnSync(process.env.CLANG||'clang',flags,{encoding:'utf8',timeout:120000});
   if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'addon link failed');
-  writeMetadata(result,out,'addon');
+  writeMetadata(result,out,'addon',{lto,specializedFacade});
   return out;
 }

@@ -1,0 +1,62 @@
+// Source generation for a checked, static logical ABI. No user-supplied
+// code executes during packing; own descriptors are read exactly once.
+// All field names go through JSON string quoting.
+export function emitSnapshot(p,v,prefix){
+ const lines=[],args=[],field=(name,kind,exact)=>{
+  const t=prefix+'_'+args.length,key=JSON.stringify(name);
+  lines.push('const '+t+'=Object.getOwnPropertyDescriptor('+v+','+key+');',
+   'if(!'+t+'||!Object.hasOwn('+t+',"value")||'+(exact?'!'+t+'.enumerable||':'')+'typeof '+t+'.value!=='+JSON.stringify(kind==='num'?'number':'boolean')+')throw new TypeError("AXS snapshot field");');
+  args.push(t+'.value');
+ };
+ if(p.kind==='num'||p.kind==='bool'||p.kind==='buffer')return {lines,args:[v]};
+ if(!['record','nullable_record','tuple'].includes(p.kind))return null;
+ if(p.kind==='nullable_record'){
+  const present=prefix+'_present';lines.push('const '+present+'='+v+'!==null;');
+  const record=emitSnapshot({...p,kind:'record'},v,prefix+'_rec');
+  const slots=p.fields.map((f,i)=>prefix+'_slot'+i);
+  lines.push(...slots.map((s,i)=>'let '+s+'='+(p.fields[i].kind==='num'?'0':'false')+';'),
+   'if('+present+'){',...record.lines,...slots.map((s,i)=>s+'='+record.args[i]+';'),'}');
+  return {lines,args:[present,...slots]};
+ }
+ if(p.kind==='tuple')lines.push('if(!'+v+'||types.isProxy('+v+')||!Array.isArray('+v+')||Object.getPrototypeOf('+v+')!==Array.prototype||'+v+'.length!=='+p.fields.length+'||Object.hasOwn('+v+',Symbol.iterator))throw new TypeError("AXS tuple requires fixed dense plain array");');
+ else{
+  lines.push('if(!'+v+'||typeof '+v+'!=="object"||types.isProxy('+v+'))throw new TypeError("AXS plain record required");',
+   'const '+prefix+'_proto=Object.getPrototypeOf('+v+');if('+prefix+'_proto!==Object.prototype&&'+prefix+'_proto!==null)throw new TypeError("AXS plain record prototype");');
+  if(p.exactOwn){
+   const ks=prefix+'_keys';lines.push('const '+ks+'=Reflect.ownKeys('+v+');if('+ks+'.length!=='+p.fields.length+p.fields.map((f,i)=>'||'+ks+'['+i+']!=='+JSON.stringify(f.name)).join('')+')throw new TypeError("AXS exact ordered record fields");');
+  }
+ }
+ for(const f of p.fields)field(f.name,f.kind,p.kind==='record'&&p.exactOwn);
+ return {lines,args};
+}
+export function emitValueFunction(f,i){
+ if(f.output?.kind==='numeric_array')return null;
+ const params=f.params.map((_,j)=>'a'+j),lines=[],args=[];
+ for(const [j,p] of f.params.entries()){const s=emitSnapshot(p,params[j],'p'+j);if(!s)return null;lines.push(...s.lines);args.push(...s.args);}
+ const o=f.output,name='fn'+i,call='raw['+JSON.stringify(f.name)+']';
+ if(!o)lines.push('return '+call+'('+args.join(',')+');');
+ else{
+  lines.push('const b=new Float64Array('+o.fields.length+');const ok='+call+'('+[...args,'b'].join(',')+');');
+  if(o.aliases?.length){for(const j of o.aliases)lines.push('if(ok==='+String(j+2)+')return '+params[j]+';');lines.push('if(ok!==0&&ok!==1)throw new Error("AXS aggregate alias status");');}
+  lines.push('if(!ok){'+(o.nullable?'return null;':'throw new Error("AXS aggregate output failed");')+'}');
+  const values=o.fields.map((f,j)=>'b['+j+']'+(f.kind==='bool'?'!==0':''));
+  lines.push('return '+(o.kind==='tuple'?'['+values.join(',')+']':'{'+o.fields.map((f,j)=>JSON.stringify(f.name)+':'+values[j]).join(',')+'}')+';');
+ }
+ return ['function '+name+'('+params.join(',')+'){if(arguments.length!=='+params.length+')throw new TypeError("AXS argument count mismatch");',...lines,'}','export {'+name+' as '+f.name+'};'].join('\n');
+}
+export function emitPersistentMethod(m,i){
+ const params=m.params.map((_,j)=>'a'+j),lines=[],args=[];
+ for(const [j,p] of m.params.entries()){
+  const v=params[j];
+  if(Object.hasOwn(p,'default'))lines.push('if('+v+'===undefined)'+v+'='+JSON.stringify(p.default)+';');
+  if(p.kind==='num'||p.kind==='bool')lines.push('if(typeof '+v+'!=='+JSON.stringify(p.kind==='num'?'number':'boolean')+')throw new TypeError("AXS persistent scalar argument");');
+  const s=emitSnapshot(p,v,'p'+j);if(!s)throw Error('unsupported persistent facade parameter');lines.push(...s.lines);args.push(...s.args);
+ }
+ const call='raw['+JSON.stringify(m.exportName)+']',a=['this.#header','this.#data',...args];
+ lines.push('const len=this.#reserve('+m.appendBound+');');
+ if(m.kind==='records'){lines.push('const out=new Float64Array(len*spec.vector.width);');a.push('out');}
+ lines.push('let status;try{status='+call+'('+a.join(',')+');if('+ (m.kind==='void'?'status!==1':m.kind==='bool'?'status!==0&&status!==1':'status!==len')+')throw new Error("AXS persistent state contract violation");}catch(e){this.dispose();throw e;}');
+ if(m.kind==='bool')lines.push('return status===1;');
+ if(m.kind==='records')lines.push('const rows=new Array(len);for(let j=0;j<len;j++){const k=j*spec.vector.width;rows[j]={'+m.recordFields.map((f,k)=>JSON.stringify(f.name)+':out[k+'+k+']').join(',')+'};}return rows;');
+ return [m.name+'('+params.join(',')+'){if(!this.#header)throw new Error("AXS persistent instance disposed");if(arguments.length>'+params.length+')throw new TypeError("AXS persistent method arity");',...lines,'}'].join('\n');
+}

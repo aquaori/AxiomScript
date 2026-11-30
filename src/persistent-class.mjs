@@ -2,11 +2,12 @@
 // class AST. All engine state transitions execute in native CIR.
 import path from 'node:path';
 import {compileIR} from './axs.mjs';
+import {emitPersistentMethod} from './static-facade.mjs';
 export function compilePersistentClass(file,{className,methods,projectRoot=path.dirname(path.resolve(file)),projectConfig,...opts}={}){
  if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(className??'')||!Array.isArray(methods)||!methods.length||new Set(methods).size!==methods.length||methods.some(m=>!/^[A-Za-z_][A-Za-z0-9_]*$/.test(m)))throw Error('invalid persistent class selection');
  return compileIR(file,{...opts,entries:methods.map(m=>'__axs_persist_'+className+'_'+m),persistentClass:className,projectRoot,projectConfig,batch:false,semanticAudit:true});
 }
-export function persistentFacade(result,out){
+export function persistentFacade(result,out,{specializedFacade=false}={}){
  const p=result.hir?.persistent_abi;if(!p)return null;
  const src=[
  "import {createRequire} from 'node:module';import {types} from 'node:util';",
@@ -19,6 +20,9 @@ export function persistentFacade(result,out){
  " dispose(){this.#header=null;this.#data=null;}",
  " #invoke(m,args){if(!this.#header)throw new Error('AXS persistent instance disposed');const values=pack(m,args),w=spec.vector.width,len=this.#header[spec.countOffset],need=len+m.appendBound;if(need>spec.vector.maxElements)throw new RangeError('AXS persistent vector capacity');if(need*w>this.#data.length){const next=new Float64Array(Math.min(spec.vector.maxElements,Math.max(need,this.#data.length/w*2))*w);next.set(this.#data);this.#data=next;}const a=[this.#header,this.#data,...values];let out;if(m.kind==='records'){out=new Float64Array(len*w);a.push(out);}let status;try{status=raw[m.exportName](...a);if(!Number.isInteger(status)||status<0||m.kind==='void'&&status!==1||m.kind==='bool'&&status!==0&&status!==1||m.kind==='records'&&status!==len)throw new Error('AXS persistent state contract violation');}catch(e){this.dispose();throw e;}if(m.kind==='void'){if(status!==1)throw new Error('AXS persistent status');return;}if(m.kind==='bool'){if(status!==0&&status!==1)throw new Error('AXS persistent status');return status===1;}if(status!==len)throw new Error('AXS persistent copy count');return Array.from({length:len},(_,i)=>Object.fromEntries(spec.vector.fields.map((f,j)=>[f.name,out[i*w+j]])));}"
  ];
- for(const [i,m] of p.methods.entries())src.push(" "+m.name+"(...args){return this.#invoke(spec.methods["+i+"],args);}");
+ if(specializedFacade){
+  src.push(" #reserve(bound){const w=spec.vector.width,len=this.#header[spec.countOffset],need=len+bound;if(need>spec.vector.maxElements)throw new RangeError('AXS persistent vector capacity');if(need*w>this.#data.length){const next=new Float64Array(Math.min(spec.vector.maxElements,Math.max(need,this.#data.length/w*2))*w);next.set(this.#data);this.#data=next;}return len;}");
+  for(const [i,m] of p.methods.entries())src.push(emitPersistentMethod({...m,recordFields:p.vector.fields},i));
+ }else for(const [i,m] of p.methods.entries())src.push(" "+m.name+"(...args){return this.#invoke(spec.methods["+i+"],args);}");
  src.push("}");return src.join('\n')+'\n';
 }
