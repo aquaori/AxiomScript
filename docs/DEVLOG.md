@@ -152,3 +152,45 @@ CIR 检查证明的是所表示路径的类型/时间/存储条件，不证明 J
 ## 9. 当前里程碑判断
 
 已从单文件、静态引用和少量数值核，推进到有界动态引用图、共享可变状态、跨函数效果、自有/借用缓冲区、多模块与常规循环控制流。基础架构与有限 PRF、JRRS、PAC 均有真实实现；不过 P0/P1 仍未全部完成，形式化/TS 语义/真实 AI 和完整 Aevia 编译仍有明显缺口。成熟度不是通过简单计数得到；上一轮百分比图只作为主观路线参照。后续优先实现验收缺口，不追求人为提高百分比。
+
+## 10. DEVLOG-002：模块边界、失败传播、证明重放与真实遍历（2026-11-30）
+
+### 10.1 任务与分支
+
+本轮继续处理 P0/P1 的未达标项，以及细粒度 Native FFI 导致 Aevia 性能退化的问题。PR #2 在本轮开始后已由仓库侧合并；本轮继续使用 feat/verified-ir，新建草稿 PR #3：https://github.com/aquaori/AxiomScript/pull/3 。不由本轮代理合并 main 或发布 release。上一轮日志头部是历史验收信息，以本节最新检查点为准。
+
+### 10.2 已通过验收的实现
+
+- Harness/PAC：src/explore.mjs 和 src/axs.mjs 增加内容绑定的候选锁及离线重放，锁记录源码 HIR/CIR、编译器与 Harness 内容哈希、配置预算、候选及所选 LLVM 哈希。重放重新验证不可信候选，不请求模型；拒绝源码变化和篡改输出。共享不可变 HIR 快照，加入 joint 确定性基线。tests/explore.mjs 通过 loopback HTTP fixture、无效候选反馈后修复、断网重放和篡改拒绝。真实外部模型未运行，无真实模型接受率、成本或收益结论。
+- Formal：formal/Frontier.lean 增加 ExecutableCut.all/check/checkWorlds 与 checked_sound/checked_world_sound，证明实际 Lean 布尔检查器接受时不可释放可达节点；每个有效世界必须被枚举。PackedRecord.element_bound/byte_bound 证明合法记录索引和字段偏移处于声明范围。Lean 全部通过。仍未证明 Rust verifier、TS lowering 和 LLVM 与 Lean 模型的端到端精化。
+- 前端：模块级箭头函数、字面量常量（含负零）、标量返回类型推导；选定入口及静态可达调用图（--select），完整文件仍进行 TS 类型检查，非选定函数体不进入 AXS。type-only import 不引入运行时代码。通过 12 个箭头/常量差分断言。
+- 参数敏感副作用：effects.rs 的参数索引/未知接收者域，流不敏感别名闭包、跨调用映射；lower.rs 按实际可能接收对象扩大边域，并包含循环条件副作用。未知嵌套字段和调用返回仍保守。tests/effects.mjs 验证一个而非两个接收者被扩大，4 个差分用例通过。
+- 值记录 ABI：显式 @axsValue 或 --value-entries，必需数值/布尔字段展开为标量输入，Node facade（.node.mjs、.d.mts）使用自有数据属性描述符检查并复制。拒绝 Proxy、getter、缺字段、类型错误、可选字段、修改与身份比较；不是通用引用对象 ABI。首轮记录测试因 TS boolean union 表示失败，7eb31d9 修复，8 个 facade 差分通过。
+- 原生失败传播：LLVM 生成 axs_checked_* 隐藏状态参数，跨 AXS 调用传播错误；每栈帧对实际活跃 heap/owned 分配点执行显式清理，正常释放清空指针槽，错误路径仅 free 仍活跃的指针。Node 非法长度 RangeError、分配失败 Error，CLI 返回退出码 3，batch 保留已产生的部分输出。测试 20 次重复失败后成功调用、嵌套清理、批量部分输出和 ASan/LSan。legacy axs_fn_* 与 WASM 仍 trap；不支持 TS try/catch/finally，不宣称完整异常语义。
+- Packed numeric record array：显式值 ABI 下固定布局只读数值记录数组降为借用 Float64Array，const 元素视图捕获索引；HIR/CIR RecordLoad，独立 verifier 校验 stride 1..32、field < stride 和类型；LLVM/解释器执行合法形状、整数索引、边界检查；Node facade 拒绝稀疏数组、getter、Proxy。raw packed ABI 需遵守形状和生命周期。新 shared-buffer batch 支持每行数值参数、共享借用数组与 0/1 布尔结果，检查行输入/输出与共享缓冲区重叠，保留共享参数之间的合法别名和执行顺序。专项测试 Native/WASM、4 个布尔结果、边界/重叠/伪造 IR 拒绝均通过。尚不支持动态对象身份、引用字段或记录数组写入。
+
+重要验收：7eb31d9 / run 46328571436（Harness、值记录、参数效果、Lean）；15ecc7a / run 46328928069（原生失败）；8c05576 / run 46329630470（记录数组及 shared batch）；71bf757805aad9c364aebb37e561c0c96657d667 / run 46329806261（完整 Native/WASM、Windows、Lean 和 Aevia 基准）。Rust 22 项单元测试通过，旧回归保留。仓库 README/STATUS 同步更新。
+
+### 10.3 Aevia 实际源码编译与实测
+
+基准 benchmarks/aevia/hit.mjs。上游 aquaori/aevia commit 8e2f00bab647c07805552da520f13e227a0a7707，apps/frontend/src/scene/eraseGeometry.ts，blob faf751d662f9fd5960c532b8137fcac31237552d。复制完整文件并核验 Git blob；使用最小纯类型 fixture，无可执行替换、无 Aevia 专用编译规则。选择 touchesEraser，自动编译其可达 distanceToSegmentSquared。原始函数体未改写。输入显式快照 ABI：x/y 数值字段、共享擦除路径。Native/WASM 与 V8 布尔结果完全相同；外层 cutIntervalsForStrokeAtom 仍由 V8 执行。
+
+71bf757 的完整 CI，AMD EPYC 9V74，Node v22.23.5，O3，4 次预热，9 个轮转 wall-clock 样本取中位数（ms）。记录遍历编译 685.170 ms。
+
+| 采样点 | V8 | AXS Native 单次批量 | Native 含打包 | WASM 驻留 | WASM 含复制 | 命中数 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 4096 | 0.227448 | 0.434037 | 0.437691 | 0.458488 | 0.456664 | 615 |
+| 65536 | 4.766212 | 7.085211 | 7.111294 | 8.081407 | 8.188386 | 9213 |
+| 524288 | 36.919171 | 56.612138 | 56.564808 | 64.617808 | 66.078716 | 75027 |
+
+65536 点 Native 逐次调用 15.039136 ms，单次批量 7.085211 ms，约 2.12 倍吞吐改善，但批量仍慢于 V8。524288 点 Native 批量耗时约为 V8 的 1.53 倍。旧距离内核同流水线 V8 3.522385 ms、AXS Native 2.160895 ms、C 2.172272 ms、Rust 2.580494 ms、WASM 驻留 2.404445 ms。不能以数值核性能推断真实遍历性能。
+
+外层 240 atom、312 intervals：V8 1.200770 ms，替换整个 touchesEraser 为 native 3.631869 ms，约 3.02 倍耗时，所有区间一致；快照预打包，不计打包时间。旧逐距离 FFI 独立场景 240 atom、322 intervals：V8 1.150588 ms，Native 12.365520 ms（10.75 倍耗时），WASM 1.552816 ms。两个场景的随机数据不同，不可将绝对时间直接视为同输入改进。没有浏览器端、渲染、真实用户笔迹或 RSS 数据。
+
+### 10.4 后续代码及待验收
+
+412521e：LLVM 同一结构块内按不可变 SSA buffer/index/stride 复用支配性 RecordLoad 检查与基址；字段 load 仍执行。依据已验证 CIR 与物理计划对直接分配失败、记录访问失败和跨函数调用图取传递闭包，移除确定无 AXS 状态错误的 callee 后的状态读取/分支，不改变其可能不终止或其他宿主故障的语义。59267c5 新增检查数量、纯调用状态省略、合法输出与六种非法输入拒绝回归。990d7f6 在 hit 基准同一场景增加逐距离 Native FFI 对照，避免不同场景间比较。以 run 46330204830 为整组验收入口；完成前不得宣称这些优化已全绿或获得加速。
+
+### 10.5 下一轮优先级与边界
+
+P0/P1 未全部完成：动态实例增长和逃逸身份、精确路径谓词边/根关联、任意引用对象 ABI、嵌套字段敏感效果、动态对象集合、完整异常语义仍缺。形式化下一步将可执行 TS/CIR 语义和实际 Rust checker 对应，而非仅增加抽象定理。Harness 下一步真实 provider 需明确授权及凭据；对同预算确定性搜索比较候选接受率、成本、收益，扩展可验证的语义保持变换。性能优先通用循环归纳变量整数化、range/shape 证明与检查消除、内联、数据布局和闭包/动态输出集合，使完整几何模块进入同一编译单元。用户要求的成熟度目标是验收方向；不得把主观百分比当实测覆盖率。继续遵守 no GC/no RC、失败不静默回退、无应用特判和每轮追加日志。
