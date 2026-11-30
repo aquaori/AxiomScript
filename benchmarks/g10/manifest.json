@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "checkpoint": "fbe30bd807155e9905f96f893f37122f56d7363d",
+  "seed": 34071677,
+  "families": [
+    "range",
+    "bitwise",
+    "closure",
+    "control",
+    "layout",
+    "allocation"
+  ],
+  "perFamily": 2,
+  "training": [
+    [
+      12001,
+      3
+    ],
+    [
+      14003,
+      5
+    ],
+    [
+      16001,
+      7
+    ],
+    [
+      18013,
+      11
+    ]
+  ],
+  "inDistribution": [
+    [
+      15001,
+      4
+    ],
+    [
+      17011,
+      8
+    ],
+    [
+      19001,
+      13
+    ]
+  ],
+  "shift": [
+    [
+      12007,
+      -3
+    ],
+    [
+      14009,
+      0.5
+    ],
+    [
+      16007,
+      2147483648
+    ],
+    [
+      18001,
+      "-0"
+    ],
+    [
+      15013,
+      "NaN"
+    ],
+    [
+      17021,
+      "Infinity"
+    ]
+  ],
+  "edge": [
+    [
+      0,
+      0
+    ],
+    [
+      1,
+      -1
+    ],
+    [
+      7,
+      2
+    ],
+    [
+      19,
+      0.25
+    ]
+  ],
+  "warmups": 8,
+  "samples": 12,
+  "processes": 3,
+  "groups": [
+    "static",
+    "llvm-pgo",
+    "semantic",
+    "combined"
+  ],
+  "rules": "same source, fixed CIR-first primary except explicitly profiled selection using training only; exact Object.is outputs, all failures retained; separate ID and shift results, no tuning on held-out results; dynamic host partition separately reported"
+}
