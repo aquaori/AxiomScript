@@ -58,9 +58,9 @@ export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false}
 }
 async function main(){
   const [command,file,...args]=process.argv.slice(2);
-  if(!file||!['build','dev','check','emit','analyze','hir','verify','explore','repair'].includes(command))throw Error('usage: axs build|dev|check|emit|analyze|hir|verify|explore|repair FILE [--target native|wasm|addon] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3] [--cache PATH] [--memory auto|stack|scalar|heap] [--frame-budget N] [--plan PATH] [--agent on|off] [--batch on|off] [--joint on|off]');
+  if(!file||!['build','dev','check','emit','analyze','hir','verify','explore','repair'].includes(command))throw Error('usage: axs build|dev|check|emit|analyze|hir|verify|explore|repair FILE [--target native|wasm|addon] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3] [--cache PATH] [--memory auto|stack|scalar|heap] [--frame-budget N] [--plan PATH] [--agent on|off] [--batch on|off] [--joint on|off] [--agent-lock PATH] [--replay on|off]');
   const opts={};
-  for(let i=0;i<args.length;i+=2){if(!['--target','--out','--entry','--budget','--opt','--cache','--memory','--frame-budget','--plan','--agent','--batch','--joint'].includes(args[i])||!args[i+1])throw Error('invalid option '+args[i]);opts[args[i].slice(2)]=args[i+1];}
+  for(let i=0;i<args.length;i+=2){if(!['--target','--out','--entry','--budget','--opt','--cache','--memory','--frame-budget','--plan','--agent','--batch','--joint','--agent-lock','--replay'].includes(args[i])||!args[i+1])throw Error('invalid option '+args[i]);opts[args[i].slice(2)]=args[i+1];}
   if(command==='verify'){process.stdout.write(invoke(['--verify-cir'],fs.readFileSync(file,'utf8')));return;}
   if(command==='hir'){console.log(JSON.stringify(extractHIR(file),null,2));return;}
   const addon=opts.target==='addon';
@@ -76,9 +76,11 @@ async function main(){
     if(opts.agent!=='on')throw Error('repair requires explicit --agent on; source and diagnostics are sent to configured endpoint');
     const {repair}=await import('./repair.mjs');console.log(JSON.stringify(await repair(file,{out:opts.out,target}),null,2));return;
   }
+  if(opts.replay&&!['on','off'].includes(opts.replay))throw Error('invalid replay option');
+  if((opts.replay||opts['agent-lock'])&&command!=='explore')throw Error('agent lock and replay require explore');
   if(command==='explore'){
     const {explore}=await import('./explore.mjs');
-    const {result,report}=await explore(file,{target,budget:Number(opts.budget||256),frameBudget:Number(opts['frame-budget']||65536),cache:opts.cache,agent:opts.agent==='on'});
+    const {result,report}=await explore(file,{target,budget:Number(opts.budget||256),frameBudget:Number(opts['frame-budget']||65536),cache:opts.cache,agent:opts.agent==='on',lock:opts['agent-lock'],replay:opts.replay==='on'});
     const out=await buildTarget(result);
     fs.writeFileSync(out+'.explore.json',JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));return;
   }
