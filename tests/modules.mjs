@@ -17,5 +17,12 @@ try{
  const edited=compileIR(p,{target:'wasm'});assert.notDeepEqual(edited.hir.dependencies.sources,r.hir.dependencies.sources);
  assert.notEqual(edited.llvm,r.llvm);
  fs.writeFileSync(path.join(dir,'other.ts'),'console.log("side effect");export function twice(x:number):number{return x;}');assert.throws(()=>compileIR(p));
+ fs.writeFileSync(path.join(dir,'other.ts'),'export const SCALE=3; export const twice=(x:number)=>x*SCALE;');
+ fs.writeFileSync(p,'import {twice} from "./other"; const BASE=-0; const add=(x:number,y:number)=>x+y; export const run=(a:number)=>add(twice(a),BASE); export const flag=(a:number)=>a>2;');
+ const ar=compileIR(p,{target:'wasm'}),aw=(await WebAssembly.instantiate(fs.readFileSync(linkIR(ar,path.join(dir,'arrow.wasm'),{target:'wasm'})))).instance;
+ for(const a of [-0,0,1,3,NaN,Infinity]){assert(Object.is(aw.exports.run(a),a*3+-0));assert.equal(aw.exports.flag(a),Number(a>2));}
+ fs.writeFileSync(p,'const value=Math.random();export const run=(a:number)=>a+value;');assert.throws(()=>compileIR(p),/top-level constants/);
+ fs.writeFileSync(p,'let value=1;export const run=(a:number)=>a+value;');assert.throws(()=>compileIR(p));
+ console.log('arrow functions, imported literal constants, inferred scalar returns: 12 exact differential checks');
  console.log('three-module resolution, aliases, dependency hashes, native type declarations and checked WASM handles passed');
 }finally{fs.rmSync(dir,{recursive:true,force:true});}
