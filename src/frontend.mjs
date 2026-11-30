@@ -3,7 +3,7 @@
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {ts} from './compiler.mjs';
-export function extractHIR(file,{entries,valueEntries=[]}={}) {
+export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={}) {
   if(!Array.isArray(valueEntries)||new Set(valueEntries).size!==valueEntries.length||valueEntries.some(x=>typeof x!=='string'))throw Error('invalid value entries');
   if(entries!==undefined&&(!Array.isArray(entries)||!entries.length||new Set(entries).size!==entries.length||entries.some(x=>typeof x!=='string'||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(x))))throw Error('invalid selected entries');
   file=path.resolve(file);
@@ -167,8 +167,8 @@ export function extractHIR(file,{entries,valueEntries=[]}={}) {
       }
       return {op:'get',object:expr(n.expression),field:name(n.name)};
     }
-    if(ts.isPrefixUnaryExpression(n)&&[ts.SyntaxKind.MinusToken,ts.SyntaxKind.ExclamationToken].includes(n.operator))
-      return {op:'unary',operator:n.operator===ts.SyntaxKind.MinusToken?'-':'!',value:expr(n.operand)};
+    if(ts.isPrefixUnaryExpression(n)&&([ts.SyntaxKind.MinusToken,ts.SyntaxKind.ExclamationToken].includes(n.operator)||graphNumeric&&n.operator===ts.SyntaxKind.TildeToken))
+      return {op:'unary',operator:n.operator===ts.SyntaxKind.MinusToken?'-':n.operator===ts.SyntaxKind.TildeToken?'~':'!',value:expr(n.operand)};
     if(ts.isConditionalExpression(n))return {op:'conditional',cond:expr(n.condition),yes:expr(n.whenTrue),no:expr(n.whenFalse)};
     if(ts.isBinaryExpression(n)){
       const op=n.operatorToken.getText(sf);
@@ -178,7 +178,7 @@ export function extractHIR(file,{entries,valueEntries=[]}={}) {
         return {op:'index_or',object:expr(left.expression),index:expr(left.argumentExpression),fallback:expr(n.right)};
       }
       if(op==='**'&&(!ts.isNumericLiteral(n.right)||Number(n.right.text)!==2))fail(n,'only exponent 2 supported');
-      if(!['+','-','*','/','<','>','<=','>=','===','!==','&&','||','**'].includes(op))fail(n,'unsupported expression operator '+op);
+      if(!['+','-','*','/','<','>','<=','>=','===','!==','&&','||','**'].includes(op)&&!(graphNumeric&&['%','&','|','^','<<','>>','>>>'].includes(op)))fail(n,'unsupported expression operator '+op);
       return {op:'binary',operator:op,left:expr(n.left),right:expr(n.right)};
     }
     if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)&&n.expression.expression.text==='Math'&&['min','max'].includes(n.expression.name.text)&&n.arguments.length===2&&!n.questionDotToken&&!n.expression.questionDotToken&&!n.typeArguments){
@@ -225,8 +225,8 @@ export function extractHIR(file,{entries,valueEntries=[]}={}) {
       if(['+=','-=','*=','/='].includes(op)&&ts.isPropertyAccessExpression(n.left)&&!n.left.questionDotToken){
         return node(n,{op:'update_field',object:expr(n.left.expression),field:name(n.left.name),operator:op[0],value:expr(n.right)});
       }
-      if(['+=','-=','*=','/='].includes(op)&&ts.isIdentifier(n.left)){
-        return node(n,{op:'assign',id:id(n.left),value:{op:'binary',operator:op[0],left:expr(n.left),right:expr(n.right)}});
+      if((['+=','-=','*=','/='].includes(op)||graphNumeric&&['%=','&=','|=','^=','<<=','>>=','>>>='].includes(op))&&ts.isIdentifier(n.left)){
+        return node(n,{op:'assign',id:id(n.left),value:{op:'binary',operator:op.slice(0,-1),left:expr(n.left),right:expr(n.right)}});
       }
     }
     if((ts.isPrefixUnaryExpression(n)||ts.isPostfixUnaryExpression(n))&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(n.operator)&&ts.isIdentifier(n.operand)){
