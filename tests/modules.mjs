@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';
-import {createRequire} from 'node:module';import {compileIR,linkIR} from '../src/axs.mjs';import {linkAddon} from '../src/addon.mjs';import {createWasmHost} from '../src/wasm-host.mjs';
+import {createRequire} from 'node:module';import {pathToFileURL} from 'node:url';import {compileIR,linkIR} from '../src/axs.mjs';import {linkAddon} from '../src/addon.mjs';import {createWasmHost} from '../src/wasm-host.mjs';
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'axs-modules-'));
 try{
  const p=path.join(dir,'main.ts');
@@ -24,5 +24,26 @@ try{
  fs.writeFileSync(p,'const value=Math.random();export const run=(a:number)=>a+value;');assert.throws(()=>compileIR(p),/top-level constants/);
  fs.writeFileSync(p,'let value=1;export const run=(a:number)=>a+value;');assert.throws(()=>compileIR(p));
  console.log('arrow functions, imported literal constants, inferred scalar returns: 12 exact differential checks');
+ const record='interface P{x:number;y:number;enabled:boolean}\n/** @axsValue */\nexport function project(p:P,gain:number):number{if(p.enabled)return (p.x+p.y)*gain;return -p.x;}';
+ fs.writeFileSync(p,record);
+ const rc=compileIR(p);assert.deepEqual(rc.exports[0].params,['num','num','bool','num']);
+ assert.equal(rc.hir.value_abi[0].params[0].kind,'record');
+ const rb=linkAddon(rc,path.join(dir,'record.node'));
+ const facade=await import(pathToFileURL(rb+'.mjs').href);
+ for(const enabled of [false,true])for(const x of [-0,1,NaN,Infinity]){
+   const obj={x,y:3,enabled};const expected=enabled?(x+3)*2:-x;
+   assert(Object.is(facade.project(obj,2),expected));
+ }
+ let getterCalled=false;
+ assert.throws(()=>facade.project({get x(){getterCalled=true;return 1;},y:2,enabled:true},2),TypeError);
+ assert.equal(getterCalled,false);
+ assert.throws(()=>facade.project(new Proxy({x:1,y:2,enabled:true},{}),2),TypeError);
+ assert.throws(()=>facade.project({x:1,y:'2',enabled:true},2),TypeError);
+ assert.match(fs.readFileSync(rb+'.d.mts','utf8'),/readonly "x": number/);
+ fs.writeFileSync(p,'/** @axsValue */\nexport function bad(p:{x:number}):number{p.x=2;return p.x;}');assert.throws(()=>compileIR(p));
+ fs.writeFileSync(p,'/** @axsValue */\nexport function bad(p:{x:number},q:{x:number}):boolean{return p===q;}');assert.throws(()=>compileIR(p));
+ fs.writeFileSync(p,'/** @axsValue */\nexport function bad(p:{x?:number}):number{return p.x??0;}');assert.throws(()=>compileIR(p));
+ console.log('scalar-record ABI: 8 exact facade checks, proxy/getter/type rejection and mutation/identity/optional-field rejection');
+
  console.log('three-module resolution, aliases, dependency hashes, native type declarations and checked WASM handles passed');
 }finally{fs.rmSync(dir,{recursive:true,force:true});}
