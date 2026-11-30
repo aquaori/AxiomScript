@@ -51,6 +51,20 @@ try{
  const truth='export function run(n:number):boolean{return !!n;}';fs.writeFileSync(file,truth);
  const tr=linkRegionGraph(compileRegionGraph(file),path.join(dir,'truth'));
  for(const n of [0,-0,1,-1,NaN,Infinity,-Infinity]){assert.equal(number(exec(tr,[n])),Number(!!n));checks++;}
+ // Reference helpers share the caller's handles, including alias mutations.
+ const refs=[
+ 'interface R{x:number;y:number} function make(x:number):R{return {x:x,y:2};} function mutate(a:R):number{a.x+=1;return a.x;} export function run(n:number):number{let s=0;for(let i=0;i<n;i++){const p=make(i);const q=p;s+=mutate(q)+p.x;}return s;}',
+ 'interface R{x:number;next:R|null} function make(x:number):R{return {x:x,next:null};} function join(a:R,b:R):R{a.next=b;return a;} function alias(a:R):R{return a;} export function run(n:number):number{let s=0;for(let i=0;i<n;i++){const a=make(i);const b=make(i+1);const c=alias(join(a,b));if(c===a&&c.next===b){s+=b.x;}}return s;}',
+ 'interface R{x:number} function make(x:number):R{return {x:x};} function choose(a:R,b:R,flag:boolean):R{let c;if(flag){c=a;}else{c=b;}return c;} export function run(n:number):number{let s=0;for(let i=0;i<n;i++){const a=make(i);const b=make(i+3);const c=choose(a,b,i>3);c.x+=2;s+=a.x+b.x;}return s;}'
+ ];
+ for(const [i,s] of refs.entries()){
+  fs.writeFileSync(file,s);const f=await js(s),r=compileRegionGraph(file,{entries:['run']});assert(r.hir.inline_functions.length>=2);
+  for(const layout of ['aos','soa']){
+   const rr=compileRegionGraph(file,{entries:['run'],layout}),bin=linkRegionGraph(rr,path.join(dir,'refs-'+i+'-'+layout));
+   for(const n of [0,1,3,17,33,10000]){assert.equal(number(exec(bin,[n])),f(n));checks++;}
+  }
+  if(i===0){const forged=structuredClone(r.hir);forged.functions[0].body.push({op:'return',value:{op:'inline',params:[],args:[],body:[],result:{op:'num',bits:'0000000000000000'}}});assert.throws(()=>compileGraphHIR(forged),/internal inline/);}
+ }
  const hot='export function run(n:number):number{const a={x:n,y:2,z:3,w:4};let s=0;for(let i=0;i<n;i++){for(let j=0;j<n;j++){s+=a.x;}}return s+a.y+a.z+a.w;}';
  fs.writeFileSync(file,hot);const hr=compileRegionGraph(file);assert.equal(hr.functions[0].schemas[0].layout,'soa');assert.equal(hr.functions[0].schemas[0].storedFields,4);
  console.log('G3_TEST '+JSON.stringify({checks,ring:true,definiteAssignment:true,numeric:true,scalarCalls:true,hotLayout:true}));
