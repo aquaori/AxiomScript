@@ -4,7 +4,7 @@ import {spawnSync} from 'node:child_process';import {ts} from '../src/compiler.m
 import {compileRegionGraph,compileGraphHIR,linkRegionGraph} from '../src/region-graph.mjs';
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'axs-g3-')),file=path.join(dir,'source.ts');
 const js=async s=>(await import('data:text/javascript;base64,'+Buffer.from(ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText).toString('base64'))).run;
-const exec=(bin,args)=>{const r=spawnSync(bin,args.map(String),{encoding:'utf8',timeout:30000,env:{...process.env,ASAN_OPTIONS:'detect_leaks=1:halt_on_error=1',UBSAN_OPTIONS:'halt_on_error=1'}});assert.equal(r.status,0,r.stderr||String(r.error));return r.stdout.trim();};
+const exec=(bin,args)=>{const r=spawnSync(bin,args.map(v=>Object.is(v,-0)?'-0':String(v)),{encoding:'utf8',timeout:30000,env:{...process.env,ASAN_OPTIONS:'detect_leaks=1:halt_on_error=1',UBSAN_OPTIONS:'halt_on_error=1'}});assert.equal(r.status,0,r.stderr||String(r.error));return r.stdout.trim();};
 const number=s=>s==='inf'?Infinity:s==='-inf'?-Infinity:Number(s);
 const cases=[
  ['two','interface R{x:number;y:number} export function run(n:number):number{let a:R|null=null;let b:R|null=null;let s=0;for(let i=0;i<n;i++){b=a;a={x:i,y:2};if(b!==null){s+=b.x;}s+=a.x;}return s;}',2],
