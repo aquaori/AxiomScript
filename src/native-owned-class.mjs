@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 import ts from 'typescript';
 import {lowerOwnedModuleGraph} from './owned-module-graph.mjs';
 import {emitGraphChild} from './owned-graph-child.mjs';
+import {emitOwnedCallChild} from './owned-call-child.mjs';
 
 const ident=s=>typeof s==='string'&&/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(s);
 const q=s=>JSON.stringify(s);
@@ -213,6 +214,95 @@ static V axs_graph_prop(V v,const char*k){if(v.k!=K::Obj||as_obj(v)->ownerTag)re
 static V axs_graph_index(V v,double d){if(v.k!=K::Arr||!isfinite(d)||d<0||floor(d)!=d||d>4294967294.0)return V{};auto&a=as_arr(v)->a;return d<(double)a.size()?a[(size_t)d]:V{};}
 static double axs_graph_bits(uint64_t u){double d;memcpy(&d,&u,8);return d;}
 static int axs_graph_bool(V v){if(v.k!=K::Bool)throw std::runtime_error("boolean expected");return v.b;}
+
+static void axs_check_transfer(V,std::vector<void*>&);
+// Internal owned-call-graph snapshot bridge. The byte format is the same
+// bounded region ABI used by standalone verified call graphs, but encoding,
+// imported identity mapping, result materialization and inout writeback all
+// happen inside the parent owner runtime.
+static void axs_put32(std::vector<uint8_t>&b,uint32_t x){b.push_back((uint8_t)x);b.push_back((uint8_t)(x>>8));b.push_back((uint8_t)(x>>16));b.push_back((uint8_t)(x>>24));}
+static void axs_put64(std::vector<uint8_t>&b,uint64_t x){axs_put32(b,(uint32_t)x);axs_put32(b,(uint32_t)(x>>32));}
+static void axs_patch32(std::vector<uint8_t>&b,size_t p,uint32_t x){if(p+4>b.size())throw std::runtime_error("call snapshot patch");for(int i=0;i<4;i++)b[p+i]=(uint8_t)(x>>(8*i));}
+static std::u16string axs_utf8_u16(const Key&k){
+ std::u16string out;const unsigned char*p=(const unsigned char*)k.c_str();size_t n=k.size();
+ for(size_t i=0;i<n;){uint32_t cp;unsigned char c=p[i++];if(c<0x80)cp=c;else if((c&0xe0)==0xc0&&i<n){cp=((uint32_t)(c&31)<<6)|(p[i++]&63);if(cp<0x80)throw std::runtime_error("call key utf8");}else if((c&0xf0)==0xe0&&i+1<n){cp=((uint32_t)(c&15)<<12)|((uint32_t)(p[i]&63)<<6)|(p[i+1]&63);i+=2;if(cp<0x800||cp>=0xd800&&cp<=0xdfff)throw std::runtime_error("call key utf8");}else if((c&0xf8)==0xf0&&i+2<n){cp=((uint32_t)(c&7)<<18)|((uint32_t)(p[i]&63)<<12)|((uint32_t)(p[i+1]&63)<<6)|(p[i+2]&63);i+=3;if(cp<0x10000||cp>0x10ffff)throw std::runtime_error("call key utf8");}else throw std::runtime_error("call key utf8");
+  if(cp<=0xffff)out.push_back((char16_t)cp);else{cp-=0x10000;out.push_back((char16_t)(0xd800+(cp>>10)));out.push_back((char16_t)(0xdc00+(cp&1023)));}}
+ return out;
+}
+static Key axs_u16_key(const std::u16string&s){
+ Key out;for(size_t i=0;i<s.size();){uint32_t cp=s[i++];if(cp>=0xd800&&cp<=0xdbff){if(i<s.size()&&s[i]>=0xdc00&&s[i]<=0xdfff)cp=0x10000+((cp-0xd800)<<10)+(s[i++]-0xdc00);else throw std::runtime_error("call key surrogate");}else if(cp>=0xdc00&&cp<=0xdfff)throw std::runtime_error("call key surrogate");
+  if(cp<0x80)out.b.push_back((char)cp);else if(cp<0x800){out.b.push_back((char)(0xc0|(cp>>6)));out.b.push_back((char)(0x80|(cp&63)));}else if(cp<0x10000){out.b.push_back((char)(0xe0|(cp>>12)));out.b.push_back((char)(0x80|((cp>>6)&63)));out.b.push_back((char)(0x80|(cp&63)));}else{out.b.push_back((char)(0xf0|(cp>>18)));out.b.push_back((char)(0x80|((cp>>12)&63)));out.b.push_back((char)(0x80|((cp>>6)&63)));out.b.push_back((char)(0x80|(cp&63)));}}
+ out.b.push_back(0);return out;
+}
+struct AXSCallNode{V source;uint32_t tag=0;std::u16string text;std::vector<uint32_t> items;std::vector<std::pair<std::u16string,uint32_t>> fields;};
+struct AXSCallSnapshot{std::vector<uint8_t> bytes;std::vector<V> refs;};
+static uint32_t axs_call_intern(std::vector<AXSCallNode>&nodes,V v){
+ if(v.k==K::Arr||v.k==K::Obj){for(uint32_t i=0;i<nodes.size();i++)if(nodes[i].source.k==v.k&&nodes[i].source.p==v.p)return i;}
+ if(nodes.size()>=262144u)throw std::runtime_error("call snapshot node capacity");
+ AXSCallNode n;n.source=v;
+ switch(v.k){case K::Undef:n.tag=0;break;case K::Null:n.tag=1;break;case K::Num:n.tag=2;break;case K::Bool:n.tag=3;break;case K::Str:n.tag=4;n.text=strv(v);break;case K::Arr:n.tag=5;break;case K::Obj:if(as_obj(v)->ownerTag)throw std::runtime_error("call child owner escape");n.tag=6;break;default:throw std::runtime_error("call snapshot value type");}
+ nodes.push_back(std::move(n));return (uint32_t)nodes.size()-1;
+}
+static AXSCallSnapshot axs_call_snapshot(const std::vector<V>&args){
+ if(args.size()>64)throw std::runtime_error("call snapshot roots");
+ std::vector<AXSCallNode> nodes;std::vector<uint32_t> roots;roots.reserve(args.size());for(V v:args)roots.push_back(axs_call_intern(nodes,v));
+ for(size_t i=0;i<nodes.size();i++){
+  V v=nodes[i].source;
+  if(v.k==K::Arr){std::vector<uint32_t> items;for(V x:as_arr(v)->a)items.push_back(axs_call_intern(nodes,x));nodes[i].items=std::move(items);}
+  else if(v.k==K::Obj){std::vector<std::pair<std::u16string,uint32_t>> fields;for(const auto&kv:as_obj(v)->f)fields.push_back({axs_utf8_u16(kv.first),axs_call_intern(nodes,kv.second)});nodes[i].fields=std::move(fields);}
+ }
+ uint64_t base=16ull+4ull*roots.size()+24ull*nodes.size();if(base>16u*1024u*1024u)throw std::runtime_error("call snapshot capacity");
+ std::vector<uint8_t>b((size_t)base,0);axs_patch32(b,0,0x31584752u);axs_patch32(b,4,(uint32_t)nodes.size());axs_patch32(b,8,(uint32_t)roots.size());
+ for(size_t i=0;i<roots.size();i++)axs_patch32(b,16+4*i,roots[i]);
+ auto append16=[&](const std::u16string&z){uint32_t off=(uint32_t)b.size();if((uint64_t)b.size()+2ull*z.size()>16u*1024u*1024u)throw std::runtime_error("call snapshot capacity");for(char16_t c:z){b.push_back((uint8_t)c);b.push_back((uint8_t)(c>>8));}return off;};
+ auto append32=[&](const std::vector<uint32_t>&xs){uint32_t off=(uint32_t)b.size();if((uint64_t)b.size()+4ull*xs.size()>16u*1024u*1024u)throw std::runtime_error("call snapshot capacity");for(uint32_t x:xs)axs_put32(b,x);return off;};
+ for(size_t i=0;i<nodes.size();i++){auto&n=nodes[i];size_t at=16+4*roots.size()+24*i;axs_patch32(b,at,n.tag);
+  if(n.tag==2){uint64_t bits;memcpy(&bits,&n.source.n,8);for(int j=0;j<8;j++)b[at+16+j]=(uint8_t)(bits>>(8*j));}
+  else if(n.tag==3)b[at+16]=n.source.b?1:0;
+  else if(n.tag==4){uint32_t off=append16(n.text);axs_patch32(b,at+4,(uint32_t)n.text.size());axs_patch32(b,at+8,off);}
+  else if(n.tag==5){uint32_t off=append32(n.items);axs_patch32(b,at+4,(uint32_t)n.items.size());axs_patch32(b,at+8,off);}
+  else if(n.tag==6){std::vector<uint32_t> keyoff;for(auto&f:n.fields)keyoff.push_back(append16(f.first));uint32_t off=(uint32_t)b.size();if((uint64_t)b.size()+12ull*n.fields.size()>16u*1024u*1024u)throw std::runtime_error("call snapshot capacity");for(size_t j=0;j<n.fields.size();j++){axs_put32(b,keyoff[j]);axs_put32(b,(uint32_t)n.fields[j].first.size());axs_put32(b,n.fields[j].second);}axs_patch32(b,at+4,(uint32_t)n.fields.size());axs_patch32(b,at+8,off);}
+ }
+ axs_patch32(b,12,(uint32_t)b.size());AXSCallSnapshot out;out.bytes=std::move(b);out.refs.resize(nodes.size());for(size_t i=0;i<nodes.size();i++)if(nodes[i].tag==5||nodes[i].tag==6)out.refs[i]=nodes[i].source;return out;
+}
+struct AXSCallResultReader{
+ const uint8_t*p,*e;Owned*self;const std::vector<V>&refs;std::vector<std::pair<uint32_t,V>>owned;
+ uint8_t rd8(){if(p>=e)throw std::runtime_error("call result eof");return *p++;}
+ uint32_t rd32(){if((size_t)(e-p)<4)throw std::runtime_error("call result eof");uint32_t x=(uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);p+=4;return x;}
+ double rd64(){if((size_t)(e-p)<8)throw std::runtime_error("call result eof");double x;memcpy(&x,p,8);p+=8;return x;}
+ std::u16string text(){uint32_t n=rd32();if((uint64_t)n*2>(uint64_t)(e-p))throw std::runtime_error("call result string");std::u16string z;z.resize(n);for(uint32_t i=0;i<n;i++){z[i]=(char16_t)((uint16_t)p[0]|((uint16_t)p[1]<<8));p+=2;}return z;}
+ V find(uint32_t id){for(auto&x:owned)if(x.first==id)return x.second;throw std::runtime_error("call result backref");}
+ V read(unsigned depth=0){
+  if(depth>128)throw std::runtime_error("call result depth");uint8_t t=rd8();if(t==0)return V{};if(t==1)return V::null();if(t==2)return V::num(rd64());if(t==3){uint8_t b=rd8();if(b>1)throw std::runtime_error("call result bool");return V::boolean(b!=0);}if(t==4)return self->current->str(text());
+  if(t==7){uint32_t id=rd32();if(id>=refs.size()||!(refs[id].k==K::Arr||refs[id].k==K::Obj))throw std::runtime_error("call imported identity");return refs[id];}
+  if(t==8)return find(rd32());
+  if(t!=5&&t!=6)throw std::runtime_error("call result tag");uint32_t id=rd32(),n=rd32();if(id>=262144u||n>262144u)throw std::runtime_error("call result capacity");for(auto&x:owned)if(x.first==id)throw std::runtime_error("call duplicate result id");
+  V out=t==5?self->current->arr():self->current->obj();owned.push_back({id,out});
+  if(t==5){for(uint32_t i=0;i<n;i++)as_arr(out)->a.push_back(read(depth+1));}
+  else for(uint32_t i=0;i<n;i++){Key k=axs_u16_key(text());if(std::any_of(as_obj(out)->f.begin(),as_obj(out)->f.end(),[&](const auto&x){return x.first==k;}))throw std::runtime_error("call duplicate result key");as_obj(out)->ref(k)=read(depth+1);}
+  return out;
+ }
+};
+using AXSCallEval=int(*)(const unsigned char*,size_t,uint32_t,unsigned char*,unsigned char*,uint32_t*);
+static V axs_call_region_child(Owned*self,AXSCallEval eval,size_t regionBytes,size_t resultBytes,uint32_t which,const std::vector<V>&args){
+ if(!eval||!regionBytes||regionBytes>64u*1024u*1024u||!resultBytes||resultBytes>32u*1024u*1024u)throw std::runtime_error("call child capacities");
+ AXSCallSnapshot snap=axs_call_snapshot(args);std::vector<unsigned char> arena(regionBytes),result(resultBytes);uint32_t n=0;
+ int status=eval(snap.bytes.data(),snap.bytes.size(),which,arena.data(),result.data(),&n);if(status||!n||n>result.size())throw std::runtime_error(std::string("call child evaluation ")+std::to_string(status));
+ AXSCallResultReader r{result.data(),result.data()+n,self,snap.refs,{}};V value=r.read();
+ struct Patch{V target;V value;};std::vector<Patch>patches;
+ if(r.p<r.e){if(r.rd8()!=9)throw std::runtime_error("call mutation packet");uint32_t count=r.rd32();if(count>1024)throw std::runtime_error("call mutation count");for(uint32_t i=0;i<count;i++){uint32_t id=r.rd32();if(id>=snap.refs.size()||snap.refs[id].k!=K::Obj||as_obj(snap.refs[id])->ownerTag||std::any_of(patches.begin(),patches.end(),[&](const Patch&p){return p.target.p==snap.refs[id].p;}))throw std::runtime_error("call mutation target");if(r.p>=r.e||*r.p!=6)throw std::runtime_error("call mutation requires fresh record");V patch=r.read();if(patch.k!=K::Obj||as_obj(patch)->ownerTag)throw std::runtime_error("call mutation record");patches.push_back({snap.refs[id],patch});}}
+ if(r.p!=r.e)throw std::runtime_error("call result trailing");
+ // Preflight persistence before any writeback so a cyclic fresh graph cannot
+ // partially mutate parent state.
+ for(auto&patch:patches)if(axs_permanent(patch.target))for(auto&kv:as_obj(patch.value)->f){std::vector<void*>seen;axs_check_transfer(kv.second,seen);}
+ // Reserve target field capacity and transfer all values before changing any
+ // target field. Copy Key objects into the plan so writeback cannot truncate NUL keys.
+ struct Write{Obj*target;Key key;V value;};std::vector<Write>writes;
+ for(auto&patch:patches){auto*target=as_obj(patch.target);target->f.reserve(target->f.size()+as_obj(patch.value)->f.size());for(auto&kv:as_obj(patch.value)->f)writes.push_back({target,kv.first,kv.second});}
+ for(auto&w:writes)if(w.target->permanent)w.value=axs_persist(self,w.value);
+ for(auto&w:writes){auto i=std::find_if(w.target->f.begin(),w.target->f.end(),[&](const auto&x){return x.first==w.key;});if(i==w.target->f.end())w.target->f.push_back({std::move(w.key),w.value});else i->second=w.value;}
+ return value;
+}
 static uintptr_t axs_graph_read(uintptr_t raw,double ref){
  auto*g=(GraphLink*)raw;if(!g||!g->parent||!g->read)return 0;
  V key=g->read(g->parent,ref);if(key.k!=K::Obj||as_obj(key)->ownerTag)return 0;
@@ -336,17 +426,20 @@ static V axs_bin(const char*op,V a,V b){
 }
 // Scoped collection cursors contain only a sequence ID, never an iterator into
 // relocatable storage. Delete and clear preserve the monotonic sequence.
+static void axs_collection_assert(V v,K expected){if(v.k!=expected)throw std::runtime_error("typed collection receiver");}
 static bool axs_next(Owned*s,V v,int mode,uint64_t&cursor,V&out){
  if(v.k==K::Arr&&mode==0){auto&a=as_arr(v)->a;if(cursor>=a.size())return false;out=a[cursor++];return true;}
  MapV*m=nullptr;
  if(v.k==K::Set&&(mode==0||mode==1||mode==2))m=&as_set(v)->keys;
- else if(v.k==K::Map&&(mode==1||mode==2))m=as_map(v);
+ else if(v.k==K::Map&&(mode==0||mode==1||mode==2))m=as_map(v);
  else throw std::runtime_error("collection iteration unsupported");
  auto i=std::upper_bound(m->entries.begin(),m->entries.end(),cursor,[](uint64_t id,const MapEntry&e){return id<e.id;});
  if(i==m->entries.end())return false;cursor=i->id;
+ if(v.k==K::Map&&mode==0){out=s->current->arr();as_arr(out)->a.push_back(axs_key_value(s,i->key));as_arr(out)->a.push_back(i->value);return true;}
  out=(v.k==K::Map&&mode==2)?i->value:axs_key_value(s,i->key);return true;
 }
 static std::vector<V> axs_iter(Owned*s,V v){std::vector<V> out;uint64_t cursor=0;V x;while(axs_next(s,v,0,cursor,x))out.push_back(x);return out;}
+static void axs_array_spread(Owned*s,V dest,V src,int mode){uint64_t cursor=0;V x;while(axs_next(s,src,mode,cursor,x))as_arr(dest)->a.push_back(axs_permanent(dest)?axs_persist(s,x):x);}
 static V axs_new_arr(Owned*s,bool perm,std::initializer_list<V> xs={}){V v=(perm?s->persistent:*s->current).arr();for(V x:xs)as_arr(v)->a.push_back(axs_permanent(v)?axs_persist(s,x):x);return v;}
 static V axs_object_spread(Owned*s,V dest,V src){
  Obj*d=as_obj(dest);if(d->ownerTag)throw std::runtime_error("child owner spread");
@@ -432,6 +525,22 @@ static napi_value to_js(napi_env env,V v,int depth=0){
   default: throw std::runtime_error("non-public output");
  }
 }
+static V axs_host_epoch(napi_env env,Owned*s){
+ napi_value global,crypto,fn,out;
+ auto check=[](napi_status status){if(status!=napi_ok)throw std::runtime_error("host epoch access");};
+ auto type=[&](napi_value x){napi_valuetype t;check(napi_typeof(env,x,&t));return t;};
+ auto nullish=[&](napi_value x){auto t=type(x);return t==napi_null||t==napi_undefined;};
+ auto checkedString=[&](napi_value x){if(type(x)!=napi_string)throw std::runtime_error("host epoch result");size_t n;check(napi_get_value_string_utf16(env,x,nullptr,0,&n));if(n>2048)throw std::runtime_error("host epoch result");return from_js(env,s,x);};
+ check(napi_get_global(env,&global));check(napi_get_named_property(env,global,"crypto",&crypto));
+ if(!nullish(crypto)){
+  napi_value obj;check(napi_coerce_to_object(env,crypto,&obj));check(napi_get_named_property(env,obj,"randomUUID",&fn));
+  if(!nullish(fn)){if(type(fn)!=napi_function)throw std::runtime_error("randomUUID not callable");check(napi_call_function(env,crypto,fn,0,nullptr,&out));if(!nullish(out))return checkedString(out);}
+ }
+ napi_value dateObj,dateFn,nowv,mathObj,randFn,randv,nowStr,randStr;
+ check(napi_get_named_property(env,global,"Date",&dateObj));check(napi_get_named_property(env,dateObj,"now",&dateFn));check(napi_call_function(env,dateObj,dateFn,0,nullptr,&nowv));check(napi_coerce_to_string(env,nowv,&nowStr));
+ check(napi_get_named_property(env,global,"Math",&mathObj));check(napi_get_named_property(env,mathObj,"random",&randFn));check(napi_call_function(env,mathObj,randFn,0,nullptr,&randv));check(napi_coerce_to_string(env,randv,&randStr));
+ V a=checkedString(nowStr),b=checkedString(randStr);if(strv(a).size()+strv(b).size()+1>2048)throw std::runtime_error("host epoch result");return s->current->str(strv(a)+std::u16string(1,u'-')+strv(b));
+}
 static V axs_call_cb(napi_env env,Owned*s,V cb,V arg){
  if(cb.k!=K::Callback)throw std::runtime_error("callback expected");napi_value global,argv[1],out;if(napi_get_global(env,&global)!=napi_ok)throw std::runtime_error("global");argv[0]=to_js(env,arg);if(napi_call_function(env,global,cb.cb,1,argv,&out)!=napi_ok)throw std::runtime_error("callback threw");return from_js(env,s,out);
 }
@@ -467,7 +576,10 @@ static void axs_encode(AXSWrite&w,V v,int depth=0){
  }
 }
 extern "C" __attribute__((import_module("env"),import_name("axs_callback"))) uint32_t axs_host_callback(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
+extern "C" __attribute__((import_module("env"),import_name("axs_host_epoch"))) uint32_t axs_host_epoch_fill(uint32_t,uint32_t);
 static uint8_t axs_cb_in[65536],axs_cb_out[65536];
+static char16_t axs_epoch_buf[2048];
+static V axs_host_epoch(napi_env,Owned*s){uint32_t n=axs_host_epoch_fill((uint32_t)(uintptr_t)axs_epoch_buf,2048);if(!n||n>2049)throw std::runtime_error("host epoch");return s->current->str(std::u16string(axs_epoch_buf,axs_epoch_buf+n-1));}
 static V axs_call_cb(napi_env,Owned*s,V cb,V arg){
  if(cb.k!=K::Callback)throw std::runtime_error("callback expected");
  AXSWrite w{axs_cb_in,axs_cb_in+sizeof(axs_cb_in)};axs_encode(w,arg);uint32_t inlen=(uint32_t)(w.p-axs_cb_in);
@@ -480,7 +592,7 @@ static V axs_call_cb(napi_env,Owned*s,V cb,V arg){
 }
 
 class Generator{
- constructor(sf,className,methods,persistentSites=new Set(),loops=new Map(),children=new Map(),childUses=new Map()){this.children=children;this.childUses=childUses;this.loops=loops;this.sf=sf;this.className=className;this.selected=new Set(methods);this.persistentSites=persistentSites;this.constants=new Map();this.helpers=new Map();this.methodDecls=new Map();this.fields=[];this.tmp=0;}
+ constructor(sf,className,methods,persistentSites=new Set(),loops=new Map(),children=new Map(),childUses=new Map(),callChildren=new Map(),callUses=new Map(),hostSites=new Map(),spreads=new Map()){this.spreads=spreads;this.hostSites=hostSites;this.ctor=null;this.children=children;this.childUses=childUses;this.callChildren=callChildren;this.callUses=callUses;this.loops=loops;this.sf=sf;this.className=className;this.selected=new Set(methods);this.persistentSites=persistentSites;this.constants=new Map();this.helpers=new Map();this.methodDecls=new Map();this.fields=[];this.tmp=0;}
  loc(n,m){fail(this.sf,n,m);}
  collect(){
   let cls=null;
@@ -492,14 +604,39 @@ class Generator{
     }
    }else if(ts.isClassDeclaration(st)&&st.name?.text===this.className)cls=st;
   }
-  if(!cls||cls.typeParameters||cls.heritageClauses?.length)this.loc(cls??this.sf,'closed owned class required');
+  if(!cls||cls.typeParameters||cls.heritageClauses?.some(h=>h.token!==ts.SyntaxKind.ImplementsKeyword))this.loc(cls??this.sf,'closed owned class required');
   for(const m of cls.members){
-   if(ts.isPropertyDeclaration(m)&&ts.isIdentifier(m.name)&&m.initializer)this.fields.push(m);
+   if(ts.isPropertyDeclaration(m)&&ts.isIdentifier(m.name))this.fields.push(m);
    else if(ts.isMethodDeclaration(m)&&ts.isIdentifier(m.name)&&m.body)this.methodDecls.set(m.name.text,m);
-   else if(ts.isConstructorDeclaration(m)){if(m.parameters.length||m.body?.statements.length)this.loc(m,'owned constructor must be empty');}
+   else if(ts.isConstructorDeclaration(m)){
+    if(this.ctor)this.loc(m,'duplicate owned constructor');
+    if(m.parameters.some(p=>!ts.isIdentifier(p.name)||p.dotDotDotToken||p.initializer))this.loc(m,'owned constructor parameter shape');
+    const names=new Set(m.parameters.map(p=>p.name.text));
+    for(const st of m.body?.statements??[]){
+     const e=ts.isExpressionStatement(st)?st.expression:null;
+     if(!e||!ts.isBinaryExpression(e)||e.operatorToken.kind!==ts.SyntaxKind.EqualsToken||!ts.isPropertyAccessExpression(e.left)||e.left.expression.kind!==ts.SyntaxKind.ThisKeyword||!ts.isIdentifier(e.right)||!names.has(e.right.text))this.loc(st,'owned constructor must assign parameters directly to fields');
+    }
+    this.ctor=m;
+   }
+   else if(ts.isGetAccessorDeclaration(m)||ts.isSetAccessorDeclaration(m))continue;
    else this.loc(m,'unsupported class member');
   }
   for(const name of this.selected)if(!this.methodDecls.has(name))throw Error('AXS-OWNED missing selected method '+name);
+  const reachableMethods=new Set(this.selected),reachableHelpers=new Set(),queue=[...this.selected].map(name=>['method',name]);
+  while(queue.length){
+   const [kind,name]=queue.shift(),fn=kind==='method'?this.methodDecls.get(name):this.helpers.get(name);
+   if(!fn)continue;
+   const refs=n=>{
+    if(ts.isCallExpression(n)){
+     if(ts.isPropertyAccessExpression(n.expression)&&n.expression.expression.kind===ts.SyntaxKind.ThisKeyword&&this.methodDecls.has(n.expression.name.text)&&!reachableMethods.has(n.expression.name.text)){reachableMethods.add(n.expression.name.text);queue.push(['method',n.expression.name.text]);}
+     if(ts.isIdentifier(n.expression)&&this.helpers.has(n.expression.text)&&!reachableHelpers.has(n.expression.text)){reachableHelpers.add(n.expression.text);queue.push(['helper',n.expression.text]);}
+    }
+    ts.forEachChild(n,refs);
+   };
+   refs(fn.body);
+  }
+  this.helpers=new Map([...this.helpers].filter(([name])=>reachableHelpers.has(name)));
+  this.methodDecls=new Map([...this.methodDecls].filter(([name])=>reachableMethods.has(name)));
   return cls;
  }
  name(n){return sanitize(n.text);}
@@ -512,6 +649,7 @@ class Generator{
  }
  expr(n,env=new Set()){
   const site=n.getStart(this.sf),perm=this.persistentSites.has(site)?'true':'false';
+  if(this.hostSites.get(site)==='uuid-or-time-random')return 'axs_host_epoch(env,self)';
   while(ts.isParenthesizedExpression(n)||ts.isAsExpression(n)||ts.isTypeAssertionExpression(n)||ts.isSatisfiesExpression(n)||ts.isNonNullExpression(n))n=n.expression;
   if(ts.isNumericLiteral(n))return 'V::num('+Number(n.text)+')';
   if(ts.isStringLiteral(n)||ts.isNoSubstitutionTemplateLiteral(n))return 'self->current->str('+u16lit(n.text)+')';
@@ -525,7 +663,20 @@ class Generator{
    this.loc(n,'unbound identifier '+n.text);
   }
   if(n.kind===ts.SyntaxKind.ThisKeyword)this.loc(n,'bare receiver identity unsupported');
-  if(ts.isArrayLiteralExpression(n))return 'axs_new_arr(self,'+perm+',{'+n.elements.map(x=>this.expr(x,env)).join(',')+'})';
+  if(ts.isArrayLiteralExpression(n)){
+   if(!n.elements.some(ts.isSpreadElement))return 'axs_new_arr(self,'+perm+',{'+n.elements.map(x=>this.expr(x,env)).join(',')+'})';
+   const t='axs_array_spread_'+this.tmp++,out=['([&]()->V{V '+t+'=axs_new_arr(self,'+perm+');'];
+   for(const e of n.elements){
+    if(!ts.isSpreadElement(e)){out.push('as_arr('+t+')->a.push_back('+ (perm==='true'?'axs_persist(self,'+this.expr(e,env)+')':this.expr(e,env)) +');');continue;}
+    let recv=e.expression,mode=0;
+    if(ts.isCallExpression(recv)&&ts.isPropertyAccessExpression(recv.expression)&&recv.arguments.length===0&&['keys','values'].includes(recv.expression.name.text)){mode=recv.expression.name.text==='keys'?1:2;recv=recv.expression.expression;}
+    const proof=this.spreads.get(e.getStart(this.sf)),kind={array:'Arr',map:'Map',set:'Set'}[proof?.kind];
+    if(!kind||proof.receiver!==recv.getStart(this.sf)||proof.mode!==['direct','keys','values'][mode])this.loc(e,'missing independently verified array spread');
+    const item=t+'_src_'+this.tmp++;
+    out.push('V '+item+'='+this.expr(recv,env)+';axs_collection_assert('+item+',K::'+kind+');axs_array_spread(self,'+t+','+item+','+mode+');');
+   }
+   return out.join('')+'return '+t+';}())';
+  }
   if(ts.isObjectLiteralExpression(n)){
    if(n.properties.some(ts.isSpreadAssignment)){
     const t='axs_spread_'+this.tmp++,out=['([&]()->V{V '+t+'=('+perm+'?self->persistent:*self->current).obj();'];
@@ -608,6 +759,13 @@ class Generator{
    const name=n.expression.text;
    if(this.helpers.has(name))return 'h_'+sanitize(name)+'(self,env'+n.arguments.map(a=>','+this.expr(a,env)).join('')+')';
    if(env.has(name))return 'axs_call_cb(env,self,'+this.expr(n.expression,env)+','+(n.arguments.length?this.expr(n.arguments[0],env):'V{}')+')';
+   const use=this.callUses.get(n.getStart(this.sf));
+   if(use){
+    const child=this.callChildren.get(use.unit),signature=child?.exports.find(e=>e.name===use.name);
+    if(!child||!signature||n.arguments.length<signature.min||n.arguments.length>signature.arity)this.loc(n,'missing call child proof');
+    const t='axs_call_'+this.tmp++,args=Array.from({length:signature.arity},(_,i)=>({name:t+'_'+i,code:n.arguments[i]?this.expr(n.arguments[i],env):'V{}'}));
+    return '([&]()->V{'+args.map(a=>'V '+a.name+'='+a.code+';').join('')+'return axs_unit_'+use.unit+'::m_'+sanitize(use.name)+'(self,env'+args.map(a=>','+a.name).join('')+');}())';
+   }
   }
   if(ts.isPropertyAccessExpression(n.expression)){
    const p=n.expression,method=p.name.text;
@@ -702,9 +860,14 @@ class Generator{
    return out;
   }
   if(ts.isForOfStatement(n)){
-   if(!ts.isVariableDeclarationList(n.initializer)||n.initializer.declarations.length!==1||!ts.isIdentifier(n.initializer.declarations[0].name))this.loc(n,'for-of binder');
+   if(!ts.isVariableDeclarationList(n.initializer)||n.initializer.declarations.length!==1)this.loc(n,'for-of binder');
    if(n.awaitModifier)this.loc(n,'async iteration unsupported');
-   const id=n.initializer.declarations[0].name,e=new Set(env);e.add(id.text);
+   const binding=n.initializer.declarations[0].name,e=new Set(env),bound=[];
+   if(ts.isIdentifier(binding)){bound.push({name:binding.text,index:null});e.add(binding.text);}
+   else if(ts.isArrayBindingPattern(binding)){
+    for(let i=0;i<binding.elements.length;i++){const b=binding.elements[i];if(ts.isOmittedExpression(b))continue;if(!ts.isBindingElement(b)||b.dotDotDotToken||b.initializer||!ts.isIdentifier(b.name))this.loc(b,'for-of array binder');bound.push({name:b.name.text,index:i});e.add(b.name.text);}
+   }else this.loc(binding,'for-of binder');
+   const bind=item=>bound.map(b=>'V '+sanitize(b.name)+'='+(b.index===null?item:'axs_index('+item+',V::num('+b.index+'))')+';');
    let recv=n.expression,mode=0;
    if(ts.isCallExpression(recv)&&ts.isPropertyAccessExpression(recv.expression)&&['keys','values'].includes(recv.expression.name.text)&&recv.arguments.length===0){mode=recv.expression.name.text==='keys'?1:2;recv=recv.expression.expression;}
    const proof=this.loops.get(n.getStart(this.sf));
@@ -713,11 +876,12 @@ class Generator{
     const use=this.childUses.get(recv.getStart(this.sf)),child=this.children.get(use?.field);
     if(!child?.graph||use.consume!=='for_of'||proof.cursor!=='stable_child')this.loc(n,'missing graph cursor proof');
     const t='axs_graph_cursor_'+this.tmp++,item=t+'_item';
-    const out=[indent+'{auto '+t+'=axs_unit_'+child.unit+'::cursor_'+sanitize(use.method)+'(axs_owner(axs_field(self,'+q(use.field)+'),'+child.unit+'));V '+item+';',indent+'while('+t+'.next('+item+')){',indent+'  V '+this.name(id)+'='+item+';'];
+    const out=[indent+'{auto '+t+'=axs_unit_'+child.unit+'::cursor_'+sanitize(use.method)+'(axs_owner(axs_field(self,'+q(use.field)+'),'+child.unit+'));V '+item+';',indent+'while('+t+'.next('+item+')){',...bind(item).map(x=>indent+'  '+x)];
     out.push(...this.stmtAsBody(n.statement,e,indent+'  '));out.push(indent+'}}');return out;
    }
+   const kind={array:'Arr',map:'Map',set:'Set'}[proof.kind];if(!kind)this.loc(n,'invalid collection cursor kind');
    const i=this.tmp++,collection='axs_collection_'+i,cursor='axs_cursor_'+i,item='axs_item_'+i;
-   const out=[indent+'{V '+collection+'='+this.expr(recv,env)+';uint64_t '+cursor+'=0;V '+item+';',indent+'while(axs_next(self,'+collection+','+mode+','+cursor+','+item+')){',indent+'  V '+this.name(id)+'='+item+';'];
+   const out=[indent+'{V '+collection+'='+this.expr(recv,env)+';axs_collection_assert('+collection+',K::'+kind+');uint64_t '+cursor+'=0;V '+item+';',indent+'while(axs_next(self,'+collection+','+mode+','+cursor+','+item+')){',...bind(item).map(x=>indent+'  '+x)];
    out.push(...this.stmtAsBody(n.statement,e,indent+'  '));out.push(indent+'}}');return out;
   }
   if(ts.isForStatement(n)){
@@ -742,7 +906,7 @@ class Generator{
   for(const p of node.parameters){
    if(p.dotDotDotToken)this.loc(p,'rest parameter unsupported in owned class');
    if(p.initializer){
-    const x=p.initializer;if(!ts.isNumericLiteral(x)&&!ts.isStringLiteral(x)&&![ts.SyntaxKind.TrueKeyword,ts.SyntaxKind.FalseKeyword,ts.SyntaxKind.NullKeyword].includes(x.kind))this.loc(p,'default parameter must be scalar literal');
+    const x=p.initializer;if(!ts.isNumericLiteral(x)&&!ts.isStringLiteral(x)&&![ts.SyntaxKind.TrueKeyword,ts.SyntaxKind.FalseKeyword,ts.SyntaxKind.NullKeyword].includes(x.kind)&&!(ts.isPropertyAccessExpression(x)&&x.expression.kind===ts.SyntaxKind.ThisKeyword))this.loc(p,'default parameter must be scalar literal or receiver field');
     const id=this.name(p.name);out.push('  if('+id+'.k==K::Undef)'+id+'='+this.expr(x,env)+';');
    }
   }
@@ -753,30 +917,45 @@ class Generator{
   const helperDefs=[],helperDecls=[],methodDefs=[],methodDecls=[];
   for(const [name,a] of this.helpers){const ps=a.parameters.map(p=>{if(!ts.isIdentifier(p.name))this.loc(p,'helper parameter');return p.name.text;});helperDecls.push('static V h_'+sanitize(name)+'(Owned*,napi_env'+ps.map(()=>',V').join('')+');');const fake={parameters:a.parameters,body:ts.isBlock(a.body)?a.body:ts.factory.createBlock([ts.factory.createReturnStatement(a.body)],true)};methodDefs.push(this.functionCode('h_',name,fake,false));}
   for(const [name,m] of this.methodDecls){const ps=m.parameters.map(p=>{if(!ts.isIdentifier(p.name))this.loc(p,'method parameter');return p.name.text;});methodDecls.push('static V m_'+sanitize(name)+'(Owned*,napi_env'+ps.map(()=>',V').join('')+');');methodDefs.push(this.functionCode('m_',name,m,true));}
-  const init=['static void axs_init(Owned*self,napi_env env){self->current=&self->persistent;'];
+  const ctorParams=this.ctor?.parameters.map(p=>p.name.text)??[],ctorEnv=new Set(ctorParams);
+  const init=['static void axs_init(Owned*self,napi_env env'+ctorParams.map(x=>',V '+sanitize(x)).join('')+'){self->current=&self->persistent;'];
+  for(const p of this.ctor?.parameters??[]){
+   const kinds=new Map([[ts.SyntaxKind.NumberKeyword,'Num'],[ts.SyntaxKind.StringKeyword,'Str'],[ts.SyntaxKind.BooleanKeyword,'Bool'],[ts.SyntaxKind.FunctionType,'Callback']]);
+   const kind=kinds.get(p.type?.kind);if(!kind)this.loc(p,'unsupported constructor parameter type');
+   const id=this.name(p.name);
+   init.push('  if('+id+'.k!=K::'+kind+(p.questionToken?'&&'+id+'.k!=K::Undef':'')+')throw std::runtime_error("constructor parameter type");');
+  }
   for(const f of this.fields){
    const child=this.children.get(f.name.text);
    if(child){
-    if(child.site!==f.initializer.getStart(this.sf))this.loc(f,'child initializer proof');
+    if(!f.initializer||child.site!==f.initializer.getStart(this.sf))this.loc(f,'child initializer proof');
     const t='axs_child_init_'+this.tmp++;
     if(child.graph)init.push('  {V '+t+'=self->persistent.obj();as_obj('+t+')->ownerTag='+child.unit+';axs_set_field(self,'+q(f.name.text)+','+t+');axs_unit_'+child.unit+'::init(self,as_obj('+t+'));}');
     else init.push('  {V '+t+'=self->persistent.obj();as_obj('+t+')->ownerTag='+child.unit+';axs_set_field(self,'+q(f.name.text)+','+t+');Owned view(self,as_obj('+t+'));axs_unit_'+child.unit+'::axs_init(&view,env);self->current=&self->persistent;}');
-   }else init.push('  axs_set_field(self,'+q(f.name.text)+','+this.expr(f.initializer,new Set())+');');
+   }else if(f.initializer)init.push('  axs_set_field(self,'+q(f.name.text)+','+this.expr(f.initializer,new Set())+');');
+   else init.push('  axs_set_field(self,'+q(f.name.text)+',V{});');
+  }
+  if(this.ctor)for(const st of this.ctor.body?.statements??[]){
+   const e=ts.isExpressionStatement(st)?st.expression:null,param=e&&ts.isBinaryExpression(e)&&ts.isIdentifier(e.right)?this.ctor.parameters.find(p=>ts.isIdentifier(p.name)&&p.name.text===e.right.text):null;
+   if(param&&ts.isFunctionTypeNode(param.type))continue;
+   init.push(...this.stmt(st,ctorEnv,'  '));
   }
   init.push('  self->current=&self->scratch;','}');
-  return {cpp:(includeRuntime?runtime()+'\n':'')+helperDecls.concat(methodDecls).join('\n')+'\n'+init.join('\n')+'\n'+methodDefs.join('\n\n')+'\n',methods:[...this.selected].map(name=>this.methodDecls.get(name))};
+  return {cpp:(includeRuntime?runtime()+'\n':'')+helperDecls.concat(methodDecls).join('\n')+'\n'+init.join('\n')+'\n'+methodDefs.join('\n\n')+'\n',methods:[...this.selected].map(name=>this.methodDecls.get(name)),ctor:this.ctor};
  }
 }
 
-function wrapper(className,methods,resetMethods=new Set(),tagSeed=''){
+function wrapper(className,methods,resetMethods=new Set(),tagSeed='',ctor=null){
+ const ctorParams=ctor?.parameters??[],ctorArgc=ctorParams.length,ctorMin=minArity(ctorParams);
  const selected=methods.map(m=>({name:m.name.text,argc:m.parameters.length,min:minArity(m.parameters),reset:resetMethods.has(m.name.text)}));
+ const ctorChecks=ctorParams.map((p,i)=>{const types=new Map([[ts.SyntaxKind.NumberKeyword,'napi_number'],[ts.SyntaxKind.StringKeyword,'napi_string'],[ts.SyntaxKind.BooleanKeyword,'napi_boolean'],[ts.SyntaxKind.FunctionType,'napi_function']]);const type=types.get(p.type?.kind);if(!type)throw Error('unsupported constructor parameter type');return 'if(argc>'+i+'){napi_valuetype t;if(napi_typeof(env,a['+i+'],&t)!=napi_ok||(t!='+type+(p.questionToken?'&&t!=napi_undefined':'')+'))throw std::runtime_error("constructor parameter type");}';}).join('');
  const digest=createHash('sha256').update(tagSeed).digest('hex'),tag='0x'+digest.slice(0,16)+'ULL,0x'+digest.slice(16,32)+'ULL';
  const out=[String.raw`
 static const napi_type_tag axs_owned_tag={${tag}};
 struct Handle{Owned*s;};
 static void fin(napi_env,void*d,void*){Handle*h=(Handle*)d;if(h){delete h->s;delete h;}}
 static Handle* geth(napi_env env,napi_value x){bool ok=false;void*p=nullptr;if(napi_check_object_type_tag(env,x,&axs_owned_tag,&ok)!=napi_ok||!ok||napi_unwrap(env,x,&p)!=napi_ok||!p){napi_throw_type_error(env,nullptr,"AXS foreign owned handle");return nullptr;}Handle*h=(Handle*)p;if(!h->s){napi_throw_error(env,nullptr,"AXS owned disposed");return nullptr;}return h;}
-static napi_value w_create(napi_env env,napi_callback_info info){size_t argc=1;napi_value a[1],o;if(napi_get_cb_info(env,info,&argc,a,nullptr,nullptr)!=napi_ok||argc){napi_throw_type_error(env,nullptr,"AXS owned constructor arity");return nullptr;}try{auto state=std::make_unique<Owned>();axs_init(state.get(),env);auto handle=std::make_unique<Handle>(Handle{state.get()});Handle*h=handle.get();if(napi_create_object(env,&o)!=napi_ok||napi_type_tag_object(env,o,&axs_owned_tag)!=napi_ok||napi_wrap(env,o,h,fin,nullptr,nullptr)!=napi_ok){throw std::runtime_error("handle");}state.release();handle.release();return o;}catch(const std::exception&e){napi_throw_error(env,nullptr,e.what());return nullptr;}}
+static napi_value w_create(napi_env env,napi_callback_info info){size_t argc=${ctorArgc+1};napi_value a[${ctorArgc+1}],o;if(napi_get_cb_info(env,info,&argc,a,nullptr,nullptr)!=napi_ok||argc<${ctorMin}||argc>${ctorArgc}){napi_throw_type_error(env,nullptr,"AXS owned constructor arity");return nullptr;}try{auto state=std::make_unique<Owned>();state->current=&state->scratch;${ctorChecks}std::vector<V>x;for(size_t i=0;i<argc;i++)x.push_back(from_js(env,state.get(),a[i]));x.resize(${ctorArgc});axs_init(state.get(),env${ctorArgc?','+Array.from({length:ctorArgc},(_,i)=>'x['+i+']').join(','):''});state->scratch=Arena(false);state->current=&state->scratch;auto handle=std::make_unique<Handle>(Handle{state.get()});Handle*h=handle.get();if(napi_create_object(env,&o)!=napi_ok||napi_type_tag_object(env,o,&axs_owned_tag)!=napi_ok||napi_wrap(env,o,h,fin,nullptr,nullptr)!=napi_ok){throw std::runtime_error("handle");}state.release();handle.release();return o;}catch(const std::exception&e){bool pending=false;napi_is_exception_pending(env,&pending);if(!pending)napi_throw_error(env,nullptr,e.what());return nullptr;}}
 static napi_value w_dispose(napi_env env,napi_callback_info info){size_t argc=2;napi_value a[2],r;if(napi_get_cb_info(env,info,&argc,a,nullptr,nullptr)!=napi_ok||argc!=1){napi_throw_type_error(env,nullptr,"AXS owned dispose arity");return nullptr;}bool ok=false;void*p=nullptr;if(napi_check_object_type_tag(env,a[0],&axs_owned_tag,&ok)!=napi_ok||!ok||napi_unwrap(env,a[0],&p)!=napi_ok||!p){napi_throw_type_error(env,nullptr,"AXS foreign owned handle");return nullptr;}Handle*h=(Handle*)p;if(h->s&&h->s->busy){napi_throw_error(env,nullptr,"AXS owned reentrant dispose");return nullptr;}delete h->s;h->s=nullptr;napi_get_undefined(env,&r);return r;}
 static napi_value w_graph_debug(napi_env env,napi_callback_info info){size_t argc=2;napi_value a[2],r,x;if(napi_get_cb_info(env,info,&argc,a,nullptr,nullptr)!=napi_ok||argc!=1){napi_throw_type_error(env,nullptr,"AXS graph debug arity");return nullptr;}Handle*h=geth(env,a[0]);if(!h)return nullptr;if(napi_create_array_with_length(env,2,&r)!=napi_ok)return nullptr;napi_create_double(env,(double)axs_graph_live(h->s),&x);napi_set_element(env,r,0,x);napi_create_double(env,(double)axs_graph_cursors(h->s),&x);napi_set_element(env,r,1,x);return r;}
 static napi_value w_debug(napi_env env,napi_callback_info info){size_t argc=2;napi_value a[2],r,x;if(napi_get_cb_info(env,info,&argc,a,nullptr,nullptr)!=napi_ok||argc!=1){napi_throw_type_error(env,nullptr,"AXS owned debug arity");return nullptr;}Handle*h=geth(env,a[0]);if(!h)return nullptr;if(napi_create_array_with_length(env,3,&r)!=napi_ok)return nullptr;napi_create_double(env,(double)h->s->persistent.blocks(),&x);napi_set_element(env,r,0,x);napi_create_double(env,(double)h->s->scratch.blocks(),&x);napi_set_element(env,r,1,x);napi_get_boolean(env,h->s->busy,&x);napi_set_element(env,r,2,x);return r;}
@@ -792,21 +971,23 @@ static napi_value w_debug(napi_env env,napi_callback_info info){size_t argc=2;na
  return out.join('\n')+'\n';
 }
 
-function facade(className,methods,binary){
- return `import {createRequire} from 'node:module';const raw=createRequire(import.meta.url)(${q('./'+path.basename(binary))});export class ${className}{#h=raw.__axs_owned_create();constructor(){if(arguments.length)throw new TypeError('AXS owned constructor arity');}dispose(){if(this.#h){raw.__axs_owned_dispose(this.#h);this.#h=null;}}${methods.map(m=>`${m.name.text}(...a){if(!this.#h)throw new Error('AXS owned disposed');if(a.length<${minArity(m.parameters)}||a.length>${m.parameters.length})throw new TypeError('AXS owned method arity');return raw[${q('__axs_owned_call_'+m.name.text)}](this.#h,...a);}`).join('')}}\n`;
+function facade(className,methods,binary,ctor=null){
+ const ctorParams=ctor?.parameters??[],ctorArgc=ctorParams.length,ctorMin=minArity(ctorParams),hostCtor=ctorParams.map((p,i)=>ts.isFunctionTypeNode(p.type)?i:-1).filter(i=>i>=0);
+ return `import {createRequire} from 'node:module';const raw=createRequire(import.meta.url)(${q('./'+path.basename(binary))});export class ${className}{#h=null;#hostCtor=[];constructor(...a){if(a.length<${ctorMin}||a.length>${ctorArgc})throw new TypeError('AXS owned constructor arity');this.#hostCtor=${JSON.stringify(hostCtor)}.map(i=>a[i]);this.#h=raw.__axs_owned_create(...a);}dispose(){if(this.#h){raw.__axs_owned_dispose(this.#h);this.#h=null;this.#hostCtor=[];}}${methods.map(m=>`${m.name.text}(...a){if(!this.#h)throw new Error('AXS owned disposed');if(a.length<${minArity(m.parameters)}||a.length>${m.parameters.length})throw new TypeError('AXS owned method arity');return raw[${q('__axs_owned_call_'+m.name.text)}](this.#h,...a);}`).join('')}}\n`;
 }
 
 function generateOwnedGraph(file,className,methods){
  const graph=lowerOwnedModuleGraph(file,{className,methods});const fragments=[runtime()],cUnits=[];let gen;
  for(const unit of graph.units){
   if(unit.graph){const part=emitGraphChild(unit);cUnits.push(part.c);fragments.push(part.cpp);continue;}
+  if(unit.callGraph){const part=emitOwnedCallChild(unit);cUnits.push(part.c);fragments.push(part.cpp);continue;}
   const {lowered,proof}=unit;
-  const g=new Generator(lowered.sf,lowered.hir.className,lowered.hir.publicMethods,proof.persistentSites,proof.loops,proof.children,proof.childUses);
+  const g=new Generator(lowered.sf,lowered.hir.className,lowered.hir.publicMethods,proof.persistentSites,proof.loops,proof.children,proof.childUses,proof.callChildren,proof.callUses,new Map(lowered.hir.fields.filter(f=>f.hostBoundary).map(f=>[f.site,f.hostBoundary])),proof.spreads);
   const part=g.generate(false);
   if(unit===graph.root){gen=part;fragments.push(part.cpp);}
   else fragments.push('namespace axs_unit_'+unit.id+' {\n'+part.cpp+'\n}');
  }
- return {lowered:graph.root.lowered,proof:graph.root.proof,gen:{...gen,cpp:fragments.join('\n')},cUnits,units:graph.units.map(u=>u.graph?{id:u.id,source:u.source,sourceSha256:u.sourceSha256,hirDigest:createHash('sha256').update(JSON.stringify(u.result.hir)).digest('hex'),className:u.className,backend:'graph-c'}:({id:u.id,source:u.lowered.hir.source,sourceSha256:u.lowered.hir.sourceSha256,hirDigest:u.proof.digest,className:u.lowered.hir.className}))};
+ return {lowered:graph.root.lowered,proof:graph.root.proof,gen:{...gen,cpp:fragments.join('\n')},cUnits,units:graph.units.map(u=>u.graph?{id:u.id,source:u.source,sourceSha256:u.sourceSha256,hirDigest:createHash('sha256').update(JSON.stringify(u.result.hir)).digest('hex'),className:u.className,backend:'graph-c'}:u.callGraph?{id:u.id,source:u.source,sourceSha256:u.sourceSha256,hirDigest:u.hirDigest,exports:u.exports,backend:'owned-call-region-c'}:({id:u.id,source:u.lowered.hir.source,sourceSha256:u.lowered.hir.sourceSha256,hirDigest:u.proof.digest,className:u.lowered.hir.className}))};
 }
 function compileChildObjects(cUnits,out,opt,flags=[]){
  const clang=process.env.CLANG??(process.env.CXX?.includes('clang++-')?process.env.CXX.replace('clang++-','clang-'):'clang');
@@ -817,19 +998,22 @@ export function compileOwnedClass(file,{className,methods,out,opt='2',sanitize=f
  if(!/^[0-3]$/.test(String(opt))||![false,true,'address,undefined'].includes(sanitize))throw Error('invalid opt');
  const {lowered,proof,gen,units,cUnits}=generateOwnedGraph(file,className,methods);
  out=path.resolve(out);if(!out.endsWith('.node'))throw Error('owned output must be .node');fs.mkdirSync(path.dirname(out),{recursive:true});
- const cpp=out+'.cpp';fs.writeFileSync(cpp,gen.cpp+'\n'+wrapper(className,gen.methods,proof.resetMethods,out+proof.digest));
+ const cpp=out+'.cpp';fs.writeFileSync(cpp,gen.cpp+'\n'+wrapper(className,gen.methods,proof.resetMethods,out+proof.digest,gen.ctor));
  const include=[process.env.AXS_NODE_INCLUDE,path.resolve(path.dirname(process.execPath),'../include/node'),'/usr/include/node','/usr/local/include/node'].filter(Boolean).find(x=>fs.existsSync(path.join(x,'node_api.h')));if(!include)throw Error('Node-API headers missing');const args=['-std=c++20','-O'+opt,'-fno-fast-math','-ffp-contract=off','-shared','-fPIC','-DNAPI_VERSION=8','-I',include];if(sanitize)args.push('-fsanitize=address,undefined','-fno-sanitize=vptr','-fno-omit-frame-pointer');args.push(cpp,...compileChildObjects(cUnits,out,opt,['-fPIC',...(sanitize?['-fsanitize=address,undefined']:[])]),'-o',out);
  const r=spawnSync(process.env.CXX||'clang++',args,{encoding:'utf8',timeout:120000});if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'owned clang failed');
- fs.writeFileSync(out+'.mjs',facade(className,gen.methods,out));
+ fs.writeFileSync(out+'.mjs',facade(className,gen.methods,out,gen.ctor));
  fs.writeFileSync(out+'.owned.json',JSON.stringify({className,methods,source:path.resolve(file),sourceSha256:lowered.hir.sourceSha256,hirDigest:proof.digest,units,backend:'aot-native-owned-arena',gc:false,rc:false,resetMethods:[...proof.resetMethods],sanitize:Boolean(sanitize)},null,2)+'\n');
  return out;
 }
 
-function wasmWrapper(methods,resetMethods=new Set()){
+function wasmWrapper(methods,resetMethods=new Set(),ctor=null){
+ const ctorParams=ctor?.parameters??[],ctorArgc=ctorParams.length,ctorMin=minArity(ctorParams);
+ const ctorArgs=Array.from({length:ctorArgc},(_,i)=>'a->a['+i+']').join(',');
  const selected=methods.map(m=>({name:m.name.text,argc:m.parameters.length,min:minArity(m.parameters),reset:resetMethods.has(m.name.text)}));
  const out=[String.raw`
 #ifdef AXS_WASM
 static Owned* axs_wasm_state=nullptr;
+static bool axs_wasm_creating=false;
 static void axs_fail_cleanup(){if(axs_wasm_state){for(auto&o:axs_wasm_state->persistent.objects)if(o->graph)o->graph->close_all();axs_wasm_state->scratch=Arena(false);axs_wasm_state->current=&axs_wasm_state->scratch;axs_wasm_state->busy=false;}}
 static uint8_t axs_wasm_in[1048576];
 static uint8_t axs_wasm_out[4194304];
@@ -838,12 +1022,16 @@ extern "C" __attribute__((export_name("__axs_owned_input_capacity"))) uint32_t a
 extern "C" __attribute__((export_name("__axs_owned_output"))) uint32_t axs_owned_output_ptr(){return (uint32_t)(uintptr_t)axs_wasm_out;}
 extern "C" __attribute__((export_name("__axs_owned_output_capacity"))) uint32_t axs_owned_output_capacity(){return (uint32_t)sizeof(axs_wasm_out);}
 extern "C" __attribute__((export_name("__axs_owned_status"))) int axs_owned_status(){return axs_wasm_status;}
-extern "C" __attribute__((export_name("__axs_owned_busy"))) int axs_owned_busy(){return axs_wasm_state&&axs_wasm_state->busy?1:0;}
-extern "C" __attribute__((export_name("__axs_owned_create"),noinline,optnone)) int axs_owned_create(){
- if(axs_wasm_state&&axs_wasm_state->busy){axs_wasm_status=2;return 0;}
- try{auto state=std::make_unique<Owned>();axs_init(state.get(),0);delete axs_wasm_state;axs_wasm_state=state.release();axs_wasm_status=0;return 1;}catch(...){axs_wasm_status=1;return 0;}
+extern "C" __attribute__((export_name("__axs_owned_busy"))) int axs_owned_busy(){return axs_wasm_creating||(axs_wasm_state&&axs_wasm_state->busy)?1:0;}
+extern "C" __attribute__((export_name("__axs_owned_create"),noinline,optnone)) int axs_owned_create(uint32_t len){
+ if(axs_wasm_creating||(axs_wasm_state&&axs_wasm_state->busy)||len>sizeof(axs_wasm_in)){axs_wasm_status=2;return 0;}
+ axs_wasm_creating=true;try{auto state=std::make_unique<Owned>();state->current=&state->scratch;
+ if(len==0&&${ctorArgc}u==0){axs_init(state.get(),0${ctorArgc?','+Array.from({length:ctorArgc},()=> 'V{}').join(','):''});}
+ else{AXSRead rd{axs_wasm_in,axs_wasm_in+len};V av=axs_decode(state.get(),rd);if(rd.p!=rd.e||av.k!=K::Arr)axs_fail();Arr*a=as_arr(av);if(a->a.size()<${ctorMin}u||a->a.size()>${ctorArgc}u)axs_fail();a->a.resize(${ctorArgc}u);axs_init(state.get(),0${ctorArgs?','+ctorArgs:''});}
+ state->scratch=Arena(false);state->current=&state->scratch;delete axs_wasm_state;axs_wasm_state=state.release();axs_wasm_creating=false;axs_wasm_status=0;return 1;}catch(...){axs_wasm_creating=false;axs_wasm_status=1;return 0;}
 }
 extern "C" __attribute__((export_name("__axs_owned_dispose"))) int axs_owned_dispose(){
+ if(axs_wasm_creating){axs_wasm_status=2;return 0;}
  if(!axs_wasm_state){axs_wasm_status=0;return 1;}
  if(axs_wasm_state->busy){axs_wasm_status=2;return 0;}
  delete axs_wasm_state;axs_wasm_state=nullptr;axs_wasm_status=0;return 1;
@@ -856,7 +1044,7 @@ extern "C" __attribute__((export_name("__axs_owned_debug_graph_cursors"))) uint3
  for(const m of selected){
   const args=Array.from({length:m.argc},(_,i)=>'a->a['+i+']').join(',');
   out.push('extern "C" __attribute__((noinline,optnone)) uint32_t axs_owned_call_inner_'+sanitize(m.name)+'(uint32_t len){'+
-   'if(!axs_wasm_state||axs_wasm_state->busy||len>sizeof(axs_wasm_in)){axs_wasm_status=2;return 0;}axs_wasm_status=0;axs_wasm_state->busy=true;try{axs_wasm_state->scratch=Arena(false);axs_wasm_state->current=&axs_wasm_state->scratch;'+
+   'if(axs_wasm_creating||!axs_wasm_state||axs_wasm_state->busy||len>sizeof(axs_wasm_in)){axs_wasm_status=2;return 0;}axs_wasm_status=0;axs_wasm_state->busy=true;try{axs_wasm_state->scratch=Arena(false);axs_wasm_state->current=&axs_wasm_state->scratch;'+
    'AXSRead rd{axs_wasm_in,axs_wasm_in+len};V av=axs_decode(axs_wasm_state,rd);if(rd.p!=rd.e||av.k!=K::Arr)axs_fail();Arr*a=as_arr(av);if(a->a.size()<'+m.min+'u||a->a.size()>'+m.argc+'u)axs_fail();a->a.resize('+m.argc+'u);'+
    'V r=m_'+sanitize(m.name)+'(axs_wasm_state,0'+(args?','+args:'')+');'+(m.reset?'axs_owner_reset(axs_wasm_state,0);':'')+
    'AXSWrite wr{axs_wasm_out,axs_wasm_out+sizeof(axs_wasm_out)};axs_encode(wr,r);uint32_t n=(uint32_t)(wr.p-axs_wasm_out);axs_wasm_state->scratch=Arena(false);axs_wasm_state->current=&axs_wasm_state->scratch;axs_wasm_state->busy=false;axs_wasm_status=0;return n;}catch(...){axs_fail_cleanup();return 0;}}');
@@ -876,7 +1064,9 @@ function wasmTrapEntries(methods){
  return out.join('\n')+'\n';
 }
 
-function wasmFacade(className,methods,binary){
+function wasmFacade(className,methods,binary,ctor=null){
+ const ctorParams=ctor?.parameters??[],ctorArgc=ctorParams.length,ctorMin=minArity(ctorParams),hostCtor=ctorParams.map((p,i)=>ts.isFunctionTypeNode(p.type)?i:-1).filter(i=>i>=0);
+ const ctorChecks=ctorParams.map((p,i)=>{const types=new Map([[ts.SyntaxKind.NumberKeyword,'number'],[ts.SyntaxKind.StringKeyword,'string'],[ts.SyntaxKind.BooleanKeyword,'boolean'],[ts.SyntaxKind.FunctionType,'function']]);const type=types.get(p.type?.kind);if(!type)throw Error('unsupported constructor parameter type');return 'if(typeof a['+i+']!=='+JSON.stringify(type)+(p.questionToken?'&&a['+i+']!==undefined':'')+')throw new TypeError("AXS constructor parameter type");';}).join('');
  const specs=methods.map(m=>({name:m.name.text,argc:m.parameters.length,min:minArity(m.parameters)}));
  return `import fs from "node:fs";
 const module=new WebAssembly.Module(fs.readFileSync(new URL("./${path.basename(binary)}",import.meta.url)));
@@ -896,18 +1086,18 @@ class Reader{
  f64(){if(this.p+8>this.e)throw new Error("AXS WASM ABI eof");const x=new DataView(this.u.buffer).getFloat64(this.p,true);this.p+=8;return x;}
  value(d=0){if(d>12)throw new Error("AXS WASM ABI depth");const t=this.b();if(t===0)return undefined;if(t===7)return null;if(t===1)return this.f64();if(t===2){const b=this.b();if(b>1)throw new Error("AXS WASM ABI bool");return !!b;}if(t===3){const n=this.u32();let s="";for(let i=0;i<n;i++){const lo=this.b(),hi=this.b();s+=String.fromCharCode(lo|(hi<<8));}return s;}if(t===4){const n=this.u32(),a=new Array(n);for(let i=0;i<n;i++)a[i]=this.value(d+1);return a;}if(t===5){const n=this.u32(),o={};for(let i=0;i<n;i++){const klen=this.u32();if(this.p+klen>this.e)throw new Error("AXS WASM ABI key");const k=td.decode(this.u.subarray(this.p,this.p+klen));this.p+=klen;o[k]=this.value(d+1);}return o;}throw new Error("AXS WASM ABI tag");}
 }
-function makeRuntime(){
+function makeRuntime(ctorArgs){
  let instance=null,busy=false,callbacks=[],callbackError=null;
- const env={axs_callback(id,inPtr,inLen,outPtr,outCap){try{const mem=new Uint8Array(instance.exports.memory.buffer),r=new Reader(mem,inPtr,inLen),arg=r.value();if(r.p!==r.e)throw new Error("AXS WASM callback trailing");const fn=callbacks[id];if(typeof fn!=="function")throw new TypeError("AXS WASM callback id");const value=fn(arg),w=new Writer(mem,outPtr,outCap,callbacks);w.value(value);return w.p-outPtr;}catch(e){callbackError=e;try{const mem=new Uint8Array(instance.exports.memory.buffer),w=new Writer(mem,outPtr,outCap,callbacks);w.value(undefined);return w.p-outPtr;}catch{return 0;}}}};
+ const env={axs_host_epoch(ptr,cap){try{const value=globalThis.crypto?.randomUUID?.() ?? \`\${Date.now()}-\${Math.random()}\`;if(typeof value!=="string"||value.length>cap)throw new RangeError("AXS host epoch result");const mem=new Uint16Array(instance.exports.memory.buffer);const start=ptr>>>1;for(let i=0;i<value.length;i++)mem[start+i]=value.charCodeAt(i);return value.length+1;}catch(e){callbackError=e;return 0;}},axs_callback(id,inPtr,inLen,outPtr,outCap){try{const mem=new Uint8Array(instance.exports.memory.buffer),r=new Reader(mem,inPtr,inLen),arg=r.value();if(r.p!==r.e)throw new Error("AXS WASM callback trailing");const fn=callbacks[id];if(typeof fn!=="function")throw new TypeError("AXS WASM callback id");const value=fn(arg),w=new Writer(mem,outPtr,outCap,callbacks);w.value(value);return w.p-outPtr;}catch(e){callbackError=e;try{const mem=new Uint8Array(instance.exports.memory.buffer),w=new Writer(mem,outPtr,outCap,callbacks);w.value(undefined);return w.p-outPtr;}catch{return 0;}}}};
  const imports={env};instance=new WebAssembly.Instance(module,imports);
  instance.exports.__wasm_call_ctors?.();
- if(instance.exports.__axs_owned_create()!==1||instance.exports.__axs_owned_status())throw new Error("AXS WASM owner create");
+ {const mem=new Uint8Array(instance.exports.memory.buffer),ptr=instance.exports.__axs_owned_input(),cap=instance.exports.__axs_owned_input_capacity(),w=new Writer(mem,ptr,cap,callbacks);w.value(ctorArgs);const created=instance.exports.__axs_owned_create(w.p-ptr);if(callbackError)throw callbackError;if(created!==1||instance.exports.__axs_owned_status())throw new Error("AXS WASM owner create");callbacks=[];}
  const call=(spec,args)=>{if(!instance)throw new Error("AXS WASM owner unavailable");if(busy)throw new Error("AXS owned reentrant call");if(args.length<spec.min||args.length>spec.argc)throw new TypeError("AXS owned method arity");busy=true;callbacks=[];callbackError=null;try{let mem=new Uint8Array(instance.exports.memory.buffer),ptr=instance.exports.__axs_owned_input(),cap=instance.exports.__axs_owned_input_capacity(),w=new Writer(mem,ptr,cap,callbacks);w.value(args);let n;try{n=instance.exports["__axs_owned_call_"+spec.name](w.p-ptr);}catch(e){const status=instance.exports.__axs_owned_status();if(status!==1||instance.exports.__axs_owned_busy())instance=null;if(callbackError)throw callbackError;throw new Error("AXS WASM owned trap "+status,{cause:e});}if(callbackError)throw callbackError;const status=instance.exports.__axs_owned_status();if(status||!n)throw new Error("AXS WASM owned state error "+status);mem=new Uint8Array(instance.exports.memory.buffer);const r=new Reader(mem,instance.exports.__axs_owned_output(),n),value=r.value();if(r.p!==r.e)throw new Error("AXS WASM ABI trailing");return value;}finally{busy=false;callbacks=[];}};
  return {get instance(){return instance;},call,get busy(){return busy;},dispose(){if(busy)throw new Error("AXS owned reentrant dispose");if(instance){const ok=instance.exports.__axs_owned_dispose();if(!ok||instance.exports.__axs_owned_status())throw new Error("AXS WASM owned dispose");instance=null;}}};
 }
 export class ${className}{
- #rt;constructor(){if(arguments.length)throw new TypeError("AXS owned constructor arity");this.#rt=makeRuntime();}
- dispose(){if(this.#rt){this.#rt.dispose();this.#rt=null;}}
+ #rt;#hostCtor=[];constructor(...a){if(a.length<${ctorMin}||a.length>${ctorArgc})throw new TypeError("AXS owned constructor arity");${ctorChecks}this.#hostCtor=${JSON.stringify(hostCtor)}.map(i=>a[i]);this.#rt=makeRuntime(a);}
+ dispose(){if(this.#rt){this.#rt.dispose();this.#rt=null;this.#hostCtor=[];}}
  ${specs.map((s,i)=>`${s.name}(...a){if(!this.#rt)throw new Error("AXS owned disposed");return this.#rt.call(specs[${i}],a);}`).join("\n ")}
 }
 `;
@@ -918,14 +1108,14 @@ export function compileOwnedClassWasm(file,{className,methods,out,opt='2',sysroo
  if(!/^[0-3]$/.test(String(opt)))throw Error('invalid opt');
  const {lowered,proof,gen,units,cUnits}=generateOwnedGraph(file,className,methods);
  out=path.resolve(out);if(!out.endsWith('.wasm'))throw Error('owned WASM output must be .wasm');if(!sysroot)throw Error('AXS WASI sysroot required');sysroot=path.resolve(sysroot);
- const cpp=out+'.cpp',entryAsm=out+'.entry.s';fs.mkdirSync(path.dirname(out),{recursive:true});fs.writeFileSync(entryAsm,wasmTrapEntries(gen.methods));let wasmCore=gen.cpp.replace(/throw std::runtime_error\([^;]*\);/g,'axs_fail();');fs.writeFileSync(cpp,wasmCore+'\n'+wasmWrapper(gen.methods,proof.resetMethods));
+ const cpp=out+'.cpp',entryAsm=out+'.entry.s';fs.mkdirSync(path.dirname(out),{recursive:true});fs.writeFileSync(entryAsm,wasmTrapEntries(gen.methods));let wasmCore=gen.cpp.replace(/throw std::runtime_error\([^;]*\);/g,'axs_fail();');fs.writeFileSync(cpp,wasmCore+'\n'+wasmWrapper(gen.methods,proof.resetMethods,gen.ctor));
  const cxxInclude=path.join(sysroot,'lib/llvm-18/include/wasm32-wasi/c++/v1'),libCxx=path.join(sysroot,'lib/llvm-18/lib/wasm32-wasi'),libC=path.join(sysroot,'lib/wasm32-wasi');
  const childObjects=compileChildObjects(cUnits,out,opt,['--target=wasm32-wasi','--sysroot='+sysroot,'-isystem',path.join(sysroot,'include/wasm32-wasi')]);
  const args=['--target=wasm32-wasi','--sysroot='+sysroot,'-std=c++20','-stdlib=libc++','-DAXS_WASM','-O'+opt,'-fno-fast-math','-ffp-contract=off','-fwasm-exceptions','-fexceptions','-D_LIBCPP_HAS_NO_EXCEPTIONS','-nostdinc','-isystem',cxxInclude,'-isystem','/usr/lib/llvm-18/lib/clang/18/include','-isystem',path.join(sysroot,'include/wasm32-wasi'),cpp,entryAsm,...childObjects,'-nostdlib','-Wl,--no-entry','-Wl,--export-memory','-Wl,--export=__wasm_call_ctors','-Wl,--allow-undefined-file='+out+'.allowed','-L',libCxx,'-L',libC,'-lc++','-lc++abi','-lc','-lm',path.join(sysroot,'lib/llvm-18/lib/clang/18/lib/wasi/libclang_rt.builtins-wasm32.a'),'-o',out];
- fs.writeFileSync(out+'.allowed','axs_callback\n');const r=spawnSync(process.env.CXX||'clang++',args,{encoding:'utf8',timeout:120000});if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'owned wasm clang failed');
- const mod=new WebAssembly.Module(fs.readFileSync(out)),imports=WebAssembly.Module.imports(mod),exports=new Set(WebAssembly.Module.exports(mod).map(x=>x.name));if(imports.some(x=>x.module!=='env'||x.name!=='axs_callback'||x.kind!=='function'))throw Error('owned WASM unexpected import '+JSON.stringify(imports));
+ fs.writeFileSync(out+'.allowed','axs_callback\n'+(lowered.hir.fields.some(f=>f.hostBoundary)?'axs_host_epoch\n':''));const r=spawnSync(process.env.CXX||'clang++',args,{encoding:'utf8',timeout:120000});if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'owned wasm clang failed');
+ const mod=new WebAssembly.Module(fs.readFileSync(out)),imports=WebAssembly.Module.imports(mod),exports=new Set(WebAssembly.Module.exports(mod).map(x=>x.name));if(imports.some(x=>x.module!=='env'||!(x.name==='axs_callback'||x.name==='axs_host_epoch'&&lowered.hir.fields.some(f=>f.hostBoundary))||x.kind!=='function'))throw Error('owned WASM unexpected import '+JSON.stringify(imports));
  for(const name of ['memory','__axs_owned_create','__axs_owned_dispose','__axs_owned_status','__axs_owned_busy','__axs_owned_input','__axs_owned_output',...methods.map(x=>'__axs_owned_call_'+x)])if(!exports.has(name))throw Error('owned WASM missing export '+name);
- fs.writeFileSync(out+'.mjs',wasmFacade(className,gen.methods,out));
+ fs.writeFileSync(out+'.mjs',wasmFacade(className,gen.methods,out,gen.ctor));
  fs.writeFileSync(out+'.owned.json',JSON.stringify({className,methods,source:path.resolve(file),sourceSha256:lowered.hir.sourceSha256,hirDigest:proof.digest,units,backend:'aot-wasm-owned-arena',gc:false,rc:false,resetMethods:[...proof.resetMethods],imports},null,2)+'\n');
  return out;
 }

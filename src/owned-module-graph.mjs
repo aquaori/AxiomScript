@@ -5,6 +5,8 @@ import {lowerOwnedHIR,verifyOwnedHIR} from './owned-hir.mjs';
 import {compileGraphState} from './graph-state.mjs';
 import {validateGraphState,graphResetSlots} from './graph-state-schema.mjs';
 import {createHash} from 'node:crypto';
+import {compileReadOnlyGraph} from './readonly-graph.mjs';
+import {verifyReadOnlyHIR} from './readonly-graph-hir.mjs';
 
 // Closed, statically constructed child owners. Every child has exactly one
 // readonly field owner, and may only be reached through a direct method call.
@@ -13,6 +15,39 @@ const fail=m=>{throw Error('AXS-OWNED-MODULE '+m);};
 const flag=(n,k)=>n.modifiers?.some(m=>m.kind===k);
 const parse=file=>ts.createSourceFile(file,fs.readFileSync(file,'utf8'),ts.ScriptTarget.ESNext,true,ts.ScriptKind.TS);
 const builtins=new Set(['Array','Map','Set','Uint32Array']);
+function resolveModule(sf,spec){
+ const rel=spec;if(!rel.startsWith('.'))fail('nonlocal imported call module '+rel);
+ const base=path.resolve(path.dirname(sf.fileName),rel);
+ const candidates=[base,base+'.ts',base.replace(/\.js$/,'.ts'),path.join(base,'index.ts')];
+ const target=candidates.find(f=>f.endsWith('.ts')&&fs.existsSync(f)&&fs.statSync(f).isFile());
+ if(!target)fail('unresolved imported call module '+rel);
+ return fs.realpathSync(target);
+}
+function importedFunctions(sf){
+ const out=new Map();
+ for(const i of sf.statements){
+  if(!ts.isImportDeclaration(i)||!ts.isStringLiteral(i.moduleSpecifier)||i.importClause?.isTypeOnly)continue;
+  const b=i.importClause?.namedBindings;if(!b||!ts.isNamedImports(b))continue;
+  for(const spec of b.elements)if(!spec.isTypeOnly)out.set(spec.name.text,{module:i.moduleSpecifier.text,name:spec.propertyName?.text??spec.name.text,decl:spec});
+ }
+ return out;
+}
+function projectFor(file){
+ let dir=path.dirname(file),projectConfig;
+ while(true){const t=path.join(dir,'tsconfig.json');if(fs.existsSync(t)){projectConfig=t;break;}const next=path.dirname(dir);if(next===dir)break;dir=next;}
+ let projectRoot=projectConfig?path.dirname(projectConfig):path.dirname(file);
+ for(let d=projectRoot;;d=path.dirname(d)){if(fs.existsSync(path.join(d,'.git'))){projectRoot=d;break;}if(path.dirname(d)===d)break;}
+ return {projectRoot,projectConfig};
+}
+function callGraphUnit(file,entries,id){
+ const {projectRoot,projectConfig}=projectFor(file),result=compileReadOnlyGraph(file,{entries,owned:true,inoutRecords:true,projectRoot,projectConfig});
+ const proof=verifyReadOnlyHIR(result.hir);
+ if(result.hir.kind!=='owned-call-graph-inout')fail('imported call child must use inout owned graph');
+ const source=fs.readFileSync(file,'utf8'),sourceSha256=createHash('sha256').update(source).digest('hex'),hirDigest=createHash('sha256').update(JSON.stringify(result.hir)).digest('hex');
+ const exports=result.exports.filter(e=>entries.includes(e.name)).map(e=>({name:e.name,arity:e.arity,min:e.minArity,inout:!!e.inout}));
+ if(exports.length!==entries.length||entries.some(name=>!exports.some(e=>e.name===name)))fail('imported call export mismatch');
+ return {id,callGraph:true,result,proof,source:file,sourceSha256,hirDigest,exports};
+}
 function resolveClass(sf,name){
  const local=sf.statements.filter(s=>ts.isClassDeclaration(s)&&s.name?.text===name);
  if(local.length===1)return {file:sf.fileName,name};
@@ -52,10 +87,7 @@ export function readRecipe(arrow,sf){
 }
 function graphUnit(target,methods,id,args,sf,parentClass,root){
  if(!root)fail('constructor callback child requires stable root receiver');
- let dir=path.dirname(target.file),projectConfig;
- while(true){const t=path.join(dir,'tsconfig.json');if(fs.existsSync(t)){projectConfig=t;break;}const next=path.dirname(dir);if(next===dir)break;dir=next;}
- let projectRoot=projectConfig?path.dirname(projectConfig):path.dirname(target.file);
- for(let d=projectRoot;;d=path.dirname(d)){if(fs.existsSync(path.join(d,'.git'))){projectRoot=d;break;}if(path.dirname(d)===d)break;}
+ const {projectRoot,projectConfig}=projectFor(target.file);
  const targetClass=parse(target.file).statements.find(s=>ts.isClassDeclaration(s)&&s.name?.text===target.name);
  if(!targetClass||target.imported&&!flag(targetClass,ts.SyntaxKind.ExportKeyword))fail('graph child declaration not exported');
  const publicMethods=targetClass.members.filter(m=>(ts.isMethodDeclaration(m)||ts.isGetAccessorDeclaration(m))&&ts.isIdentifier(m.name)&&!flag(m,ts.SyntaxKind.PrivateKeyword)&&!flag(m,ts.SyntaxKind.ProtectedKeyword)&&!flag(m,ts.SyntaxKind.StaticKeyword)).map(m=>m.name.text);
@@ -91,9 +123,10 @@ export function lowerOwnedModuleGraph(file,{className,methods}){
   file=fs.realpathSync(file);const key=file+'#'+name;
   if(stack.has(key))fail('recursive child ownership');
   stack.add(key);
-  const sf=parse(file),cls=sf.statements.find(s=>ts.isClassDeclaration(s)&&s.name?.text===name);
+  const program=ts.createProgram([file],{target:ts.ScriptTarget.ESNext,module:ts.ModuleKind.ESNext,noResolve:true,noEmit:true,skipLibCheck:true});
+  const sf=program.getSourceFile(file),checker=program.getTypeChecker(),cls=sf.statements.find(s=>ts.isClassDeclaration(s)&&s.name?.text===name);
   if(!cls||imported&&!flag(cls,ts.SyntaxKind.ExportKeyword))fail('class definition not exported '+name);
-  const links=new Map(),uses=[];
+  const links=new Map(),uses=[],imports=importedFunctions(sf),callSites=[];
   for(const member of cls.members){
    if(!ts.isPropertyDeclaration(member)||!ts.isIdentifier(member.name)||!member.initializer||!ts.isNewExpression(member.initializer)||!ts.isIdentifier(member.initializer.expression))continue;
    const init=member.initializer,ctor=init.expression.text;
@@ -102,7 +135,15 @@ export function lowerOwnedModuleGraph(file,{className,methods}){
    const target=resolveClass(sf,ctor);
    links.set(member.name.text,{field:member.name.text,target,site:init.getStart(sf),args:init.arguments??[],methods:new Set()});
   }
-  function scan(n){
+  const methodsByName=new Map(cls.members.filter(m=>ts.isMethodDeclaration(m)&&ts.isIdentifier(m.name)&&m.body).map(m=>[m.name.text,m]));
+  const helpersByName=new Map(sf.statements.filter(ts.isVariableStatement).flatMap(st=>st.declarationList.declarations.filter(d=>ts.isIdentifier(d.name)&&d.initializer&&ts.isArrowFunction(d.initializer)).map(d=>[d.name.text,d.initializer])));
+  const reachable=new Set(),queue=[...selected.map(n=>methodsByName.get(n)),...cls.members.filter(m=>ts.isPropertyDeclaration(m)||ts.isConstructorDeclaration(m))].filter(Boolean);
+  while(queue.length){const fn=queue.shift();if(reachable.has(fn))continue;reachable.add(fn);const walk=n=>{if(ts.isCallExpression(n)){const x=n.expression;if(ts.isPropertyAccessExpression(x)&&x.expression.kind===ts.SyntaxKind.ThisKeyword&&methodsByName.has(x.name.text))queue.push(methodsByName.get(x.name.text));else if(ts.isIdentifier(x)&&helpersByName.has(x.text))queue.push(helpersByName.get(x.text));}ts.forEachChild(n,walk);};walk(fn);}
+  function scan(n,selectedScope=false){
+   if(selectedScope&&ts.isCallExpression(n)&&ts.isIdentifier(n.expression)&&imports.has(n.expression.text)&&!n.questionDotToken&&!n.typeArguments&&!n.arguments.some(ts.isSpreadElement)){
+    const binding=imports.get(n.expression.text);if(!checker.getSymbolAtLocation(n.expression)?.declarations?.includes(binding.decl))fail('shadowed imported call binding '+n.expression.text);
+    const target={file:resolveModule(sf,binding.module),name:binding.name};callSites.push({site:n.getStart(sf),local:n.expression.text,target,argc:n.arguments.length});return ts.forEachChild(n,x=>scan(x,selectedScope));
+   }
    if(ts.isPropertyAccessExpression(n)&&n.expression.kind===ts.SyntaxKind.ThisKeyword&&links.has(n.name.text)){
     const p=n.parent,c=p?.parent,link=links.get(n.name.text);
     if(!p||!ts.isPropertyAccessExpression(p)||p.expression!==n||ts.isPropertyAccessChain(p))fail('child owner may not escape its field: '+n.name.text);
@@ -110,9 +151,20 @@ export function lowerOwnedModuleGraph(file,{className,methods}){
     if(!call&&!link.args.length)fail('child owner may not escape its field: '+n.name.text);
     link.methods.add(p.name.text);uses.push({site:(call?c:p).getStart(sf),field:link.field,method:p.name.text,argc:call?c.arguments.length:0,accessor:!call});
    }
-   ts.forEachChild(n,scan);
+   ts.forEachChild(n,x=>scan(x,selectedScope));
   }
-  for(const member of cls.members)scan(member);
+  for(const member of cls.members)scan(member,reachable.has(member));
+  for(const fn of reachable)if(!cls.members.includes(fn))scan(fn,true);
+  const callLocals=new Set(callSites.map(s=>s.local));
+  function verifyImportedCallUses(n){
+   if(ts.isIdentifier(n)&&callLocals.has(n.text)){
+    const direct=ts.isCallExpression(n.parent)&&n.parent.expression===n&&!n.parent.questionDotToken&&!n.parent.typeArguments&&!n.parent.arguments.some(ts.isSpreadElement);
+    const declaration=ts.isImportSpecifier(n.parent);
+    if(!direct&&!declaration)fail('imported call target may not escape '+n.text);
+   }
+   ts.forEachChild(n,verifyImportedCallUses);
+  }
+  for(const fn of reachable)verifyImportedCallUses(fn);
   for(const link of links.values()){
    if(!link.methods.size)fail('unused child owner unsupported');
    if(link.args.length){link.unit=graphUnit(link.target,[...link.methods],units.length+1,link.args,sf,cls,root);units.push(link.unit);continue;}
@@ -121,6 +173,12 @@ export function lowerOwnedModuleGraph(file,{className,methods}){
     if(ts.isMethodDeclaration(m)&&ts.isIdentifier(m.name)&&link.methods.has(m.name.text)&&flag(m,ts.SyntaxKind.PrivateKeyword))fail('private child method');
    }
   }
+  const grouped=new Map();
+  for(const u of callSites){const key=u.target.file;let g=grouped.get(key);if(!g){g={file:key,entries:new Set(),sites:[]};grouped.set(key,g);}g.entries.add(u.target.name);g.sites.push(u);}
+  const callUnits=[];
+  for(const g of grouped.values()){const unit=callGraphUnit(g.file,[...g.entries],units.length+1);units.push(unit);callUnits.push({unit,g});}
+  const callChildren=callUnits.map(({unit})=>({unit:unit.id,kind:'owned-call-graph-inout',sourceSha256:unit.sourceSha256,hirDigest:unit.hirDigest,exports:unit.exports}));
+  const callUses=callUnits.flatMap(({unit,g})=>g.sites.map(s=>({site:s.site,unit:unit.id,name:s.target.name,argc:s.argc})));
   const children=[...links.values()].map(l=>l.unit.graph?{field:l.field,site:l.site,unit:l.unit.id,className:l.unit.className,sourceSha256:l.unit.sourceSha256,methods:l.unit.methods,graph:true,ctor:l.unit.ctor}:({field:l.field,site:l.site,unit:l.unit.id,className:l.unit.lowered.hir.className,sourceSha256:l.unit.lowered.hir.sourceSha256,methods:l.unit.lowered.hir.functions.filter(f=>l.methods.has(f.name)).map(f=>({name:f.name,arity:f.params.length,min:f.params.reduce((n,p,i)=>p.optional?n:i+1,0),reset:l.unit.proof.resetMethods.has(f.name)}))}));
   // A projection is only admitted at a synchronous lexical consumption site.
   const byField=new Map(children.map(c=>[c.field,c]));
@@ -141,7 +199,7 @@ export function lowerOwnedModuleGraph(file,{className,methods}){
    ts.forEachChild(n,verifyConsumption);
   }
   verifyConsumption(cls);
-  const lowered=lowerOwnedHIR(file,{className:name,methods:selected,children,childUses:uses});
+  const lowered=lowerOwnedHIR(file,{className:name,methods:selected,children,childUses:uses,callChildren,callUses});
   const proof=verifyOwnedHIR(lowered.hir);
   const unit={id:units.length+1,lowered,proof,links};
   units.push(unit);stack.delete(key);return unit;
@@ -150,7 +208,7 @@ export function lowerOwnedModuleGraph(file,{className,methods}){
  // Verify module binding, selected callable signature, and reset proof against
  // independently verified child HIR rather than trusting the parent's labels.
  const graph=new Map(units.map(u=>[u.id,u]));
- for(const u of units.filter(u=>!u.graph))for(const c of u.lowered.hir.children){
+ for(const u of units.filter(u=>!u.graph&&!u.callGraph))for(const c of u.lowered.hir.children){
   const child=graph.get(c.unit);
   if(c.graph){if(!child?.graph||child.id>=u.id||child.className!==c.className||child.sourceSha256!==c.sourceSha256||JSON.stringify(child.methods)!==JSON.stringify(c.methods)||JSON.stringify(child.ctor)!==JSON.stringify(c.ctor))fail('invalid graph child binding');continue;}
   if(!child||child.id>=u.id||child.lowered.hir.className!==c.className||child.lowered.hir.sourceSha256!==c.sourceSha256)fail('invalid linked owner identity');
@@ -158,6 +216,11 @@ export function lowerOwnedModuleGraph(file,{className,methods}){
    const f=child.lowered.hir.functions.find(f=>f.name===m.name);
    if(!f||!child.lowered.hir.publicMethods.includes(m.name)||f.params.length!==m.arity||f.params.reduce((n,p,i)=>p.optional?n:i+1,0)!==m.min||child.proof.resetMethods.has(m.name)!==m.reset)fail('invalid child method proof');
   }
+ }
+ for(const u of units.filter(u=>!u.graph&&!u.callGraph))for(const c of u.lowered.hir.callChildren){
+  const child=graph.get(c.unit);
+  if(!child?.callGraph||child.id>=u.id||child.sourceSha256!==c.sourceSha256||child.hirDigest!==c.hirDigest||JSON.stringify(child.exports)!==JSON.stringify(c.exports))fail('invalid call child binding');
+  verifyReadOnlyHIR(child.result.hir);
  }
  return {root,units};
 }

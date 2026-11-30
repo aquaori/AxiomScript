@@ -11,6 +11,8 @@ const source=`export class CollectionProbe{
  collect(){const a:string[]=[];for(const k of this.ids)a.push(k);const b:string[]=[];for(const k of this.map.keys())b.push(k);const c:number[]=[];for(const v of this.map.values())c.push(v);return {a,b,c};}
  live(){const out:string[]=[];for(const k of this.ids){out.push(k);if(k==="a"){this.ids.delete("b");this.ids.add("d");}if(k==="c"){this.ids.clear();this.ids.add("e");}}return out;}
  liveMap(){const out:number[]=[];for(const v of this.map.values()){out.push(v);if(v===1){this.map.delete("b");this.map.set("c",33);this.map.set("d",4);}if(v===33){this.map.clear();this.map.set("e",5);}}return out;}
+ pairs(){const out:Array<[string,number]>=[];for(const [k,v] of this.map)out.push([k,v]);return {out,spread:[...this.map],keys:[...this.map.keys()],values:[...this.map.values()],ids:[...this.ids]};}
+ livePairs(){const out:Array<[string,number]>=[];for(const [k,v] of this.map){out.push([k,v]);if(k==="a"){this.map.delete("b");this.map.set("c",33);this.map.set("d",4);}if(k==="c"){this.map.clear();this.map.set("e",5);}}return out;}
  numeric(v:number){this.mixed.add(v);return Array.from(this.mixed);}
  tick(){this.count+=1;return this.count;}
  logic(v:string){return [v&&this.tick(),v||this.tick(),this.map.get("none")??this.tick(),this.tick()-this.tick(),this.count];}
@@ -24,9 +26,11 @@ try{
  const js=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
  const oracleFile=path.join(dir,'oracle.mjs');fs.writeFileSync(oracleFile,js);
  const {CollectionProbe:Oracle}=await import(pathToFileURL(oracleFile).href);
- const className='CollectionProbe',methods=['add','erase','has','collect','live','liveMap','numeric','tick','logic','nullish','splice','clear'];
+ const className='CollectionProbe',methods=['add','erase','has','collect','live','liveMap','pairs','livePairs','numeric','tick','logic','nullish','splice','clear'];
  const {hir}=lowerOwnedHIR(file,{className,methods});assert(verifyOwnedHIR(hir).resetMethods.has('clear'));
  const bad=structuredClone(hir);bad.loops[0].kind='map';bad.loops[0].mode='direct';assert.throws(()=>verifyOwnedHIR(bad),/typed collection cursor/);
+ const badBoth=structuredClone(hir);badBoth.loops[0].kind='map';badBoth.loops[0].receiverKind='map';assert.throws(()=>verifyOwnedHIR(badBoth),/typed collection cursor/);
+ const badSpread=structuredClone(hir);badSpread.spreads[0].kind='array';assert.throws(()=>verifyOwnedHIR(badSpread),/typed collection cursor source proof/);
  const shadow=path.join(dir,'shadow.ts');fs.writeFileSync(shadow,'class Set<T>{}; export class Bad {private s=new Set<string>();run(){for(const x of this.s){} }}');assert.throws(()=>lowerOwnedHIR(shadow,{className:'Bad',methods:['run']}),/unsupported typed collection iteration/);
  let checks=0;
  for(const target of ['native','wasm'])for(const opt of ['0','3']){
@@ -38,10 +42,10 @@ try{
   const check=(name,...args)=>{assert.deepEqual(a[name](...args),b[name](...args),target+opt+' '+name);checks++;};
   for(let round=0;round<32;round++){
    for(const [k,v] of [['a',1],['b',2],['c',3],['x\ud800',6],['x\ufffd',7]])check('add',k,v);
-   check('add','a',1);check('has','b');check('has','missing');check('collect');check('live');check('liveMap');check('collect');
+   check('add','a',1);check('has','b');check('has','missing');check('collect');check('pairs');check('live');check('livePairs');check('collect');check('pairs');for(const [k,v] of [['a',1],['b',2],['c',3]])check('add',k,v);check('liveMap');check('collect');check('pairs');
    for(const n of [NaN,-0,+0,Infinity,-Infinity,NaN,1])check('numeric',n);
    check('logic','');check('logic','ok');for(const v of [null,undefined,{x:0},{x:9}])check('nullish',v);
-   for(const [start,count] of [[NaN,Infinity],[-Infinity,1],[Infinity,2],[-1,2],[1.9,0],[-1.8,NaN]])check('splice',start,count);check('erase','missing');check('erase','e');check('collect');check('clear');check('collect');
+   for(const [start,count] of [[NaN,Infinity],[-Infinity,1],[Infinity,2],[-1,2],[1.9,0],[-1.8,NaN]])check('splice',start,count);check('erase','missing');check('erase','e');check('collect');check('clear');check('collect');check('pairs');
   }
   a.dispose();
  }

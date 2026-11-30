@@ -8,6 +8,7 @@ import {compileOwnedClass,compileOwnedClassWasm} from '../src/native-owned-class
 import {lowerOwnedModuleGraph} from '../src/owned-module-graph.mjs';
 import {verifyOwnedHIR} from '../src/owned-hir.mjs';
 import {verifyFrozenProvenance,verifyFrozenWorkload,loadV8Factories} from '../benchmarks/aevia/scene-sequence/run.mjs';
+import {runOrderTrace} from '../benchmarks/aevia/scene-sequence/workload.mjs';
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'axs-graph-child-'));
 const original=path.resolve('build/aevia-project/apps/frontend/src/scene/renderOrderIndex.ts');
 assert.deepEqual(fs.readFileSync(original),fs.readFileSync('benchmarks/aevia/scene-sequence/upstream/renderOrderIndex.ts'));
@@ -41,6 +42,7 @@ try{
  const poison=structuredClone(graph.root.lowered.hir);poison.children[0].ctor[0].steps.push({kind:'call'});assert.throws(()=>verifyOwnedHIR(poison),/read recipe/);
  const bad=path.join(dir,'bad.ts');fs.writeFileSync(bad,source.replace('ref=>this.keys[ref]!','ref=>({ ...this.keys[ref]! })'));assert.throws(()=>lowerOwnedModuleGraph(bad,{className,methods}),/may only read/);
  const manifest=verifyFrozenProvenance(),{orderKeys,orderTrace}=verifyFrozenWorkload(manifest),v8=await loadV8Factories();
+ const oracleTrace=runOrderTrace(v8.createRenderOrderIndex,orderKeys,orderTrace,true,manifest.workload.orderBlockSize);
  let checks=0;
  for(const target of ['native','wasm'].filter(t=>!process.env.AXS_TEST_TARGET||t===process.env.AXS_TEST_TARGET))for(const opt of ['0','3'].filter(o=>!process.env.AXS_TEST_OPT||o===process.env.AXS_TEST_OPT)){
   const out=path.join(dir,target+opt+(target==='native'?'.node':'.wasm'));
@@ -64,6 +66,18 @@ try{
    assert.deepEqual(got.interleave(0),values);assert.deepEqual(got.refs(),[...expected.refs()]);checks+=5;
   }
   got.dispose();
+  // Replay the exact frozen driver. Its observation-only visitor callback
+  // receives the values collected by the compiled lexical visitor; the
+  // production traversal and all mutations remain inside the child.
+  const driverOwner=new Composite();driverOwner.setKeys(orderKeys);
+  const trace=runOrderTrace(()=>({
+   insert:ref=>driverOwner.insert(ref),clear:()=>driverOwner.clear(),
+   lastRef:()=>driverOwner.lastRef(),get blockCount(){return driverOwner.count();},
+   toArray:()=>driverOwner.array(),refs:()=>driverOwner.refs(),
+   forEach:visit=>driverOwner.visit().forEach(visit)
+  }),orderKeys,orderTrace,true,manifest.workload.orderBlockSize);
+  assert.deepEqual(trace.snapshots,oracleTrace.snapshots);assert.equal(trace.checksum,oracleTrace.checksum);
+  driverOwner.dispose();checks+=trace.snapshots.length+1;
   // The child graph has its own C heap. Check both arenas and cursor census
   // after normal early return, visitor failure, and repeated complete resets.
   if(target==='native'){
