@@ -3,7 +3,7 @@
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {ts} from './compiler.mjs';
-export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false}={}) {
+export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false,dynamicMaps=false}={}) {
   if(!Array.isArray(valueEntries)||new Set(valueEntries).size!==valueEntries.length||valueEntries.some(x=>typeof x!=='string'))throw Error('invalid value entries');
   if(entries!==undefined&&(!Array.isArray(entries)||!entries.length||new Set(entries).size!==entries.length||entries.some(x=>typeof x!=='string'||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(x))))throw Error('invalid selected entries');
   file=path.resolve(file);
@@ -186,14 +186,14 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   // is accepted. Preserve order of key/value evaluation and occupancy.
   function prepareMaps(owner){
     const result=new Map();
-    if(!boundedMaps)return result;
+    if(!boundedMaps&&!dynamicMaps)return result;
     function find(n){
       if(n!==owner&&ts.isFunctionLike(n))return;
       if(ts.isVariableDeclaration(n)&&n.initializer&&ts.isNewExpression(n.initializer)){
         const e=n.initializer;
         if(ts.isIdentifier(e.expression)&&e.expression.text==='Map'&&builtin(e.expression)){
           if(!ts.isIdentifier(n.name)||!(n.parent.flags&ts.NodeFlags.Const)||e.arguments?.length||e.typeArguments?.length!==2||e.typeArguments.some(t=>t.kind!==ts.SyntaxKind.NumberKeyword))fail(n,'bounded Map requires const new Map<number,number>()');
-          result.set(resolve(n.name),{decl:n,values:next++,present:next++,size:next++,capacity:1});
+          result.set(resolve(n.name),{decl:n,values:next++,present:next++,size:next++,head:next++,capacity:1,dynamic:dynamicMaps});
         }
       }
       ts.forEachChild(n,find);
@@ -238,7 +238,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
             if(p.name.text==='get'){
               if(!ts.isBinaryExpression(c.parent)||c.parent.left!==c||c.parent.operatorToken.kind!==ts.SyntaxKind.QuestionQuestionToken)fail(c,'bounded Map get requires explicit nullish fallback');
             }else if(!ts.isExpressionStatement(c.parent))fail(c,'bounded Map mutation must be a standalone statement');
-            m.capacity=Math.max(m.capacity,keyBound(c.arguments[0]));
+            if(!m.dynamic)m.capacity=Math.max(m.capacity,keyBound(c.arguments[0]));
           }else if(ts.isBinaryExpression(p.parent)&&p.parent.left===p&&p.parent.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&p.parent.operatorToken.kind<=ts.SyntaxKind.LastAssignment)fail(p,'Map size is readonly');
         }
       }
@@ -250,6 +250,45 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   const variable=id=>({op:'var',id});
   const loadMap=(id,key)=>({op:'index_or',object:variable(id),index:key,fallback:num(0)});
   const occupied=(m,key)=>({op:'binary',operator:'!==',left:loadMap(m.present,key),right:num(0)});
+  // Unbounded numeric key domain, no escaping Map identity. List nodes
+  // use stable typed handles; tombstones preserve update/delete semantics.
+  // All nodes belong to the function region and are freed at exit.
+  const bin=(operator,left,right)=>({op:'binary',operator,left,right});
+  const get=(id,field)=>({op:'get',object:variable(id),field});
+  const nullValue=()=>({op:'null'});
+  const truth=value=>({op:'bool',value});
+  const sameKey=(a,b)=>bin('||',bin('===',a,b),bin('&&',bin('!==',structuredClone(a),structuredClone(a)),bin('!==',structuredClone(b),structuredClone(b))));
+  function mapSearch(n,head,key,cursor){
+    return [node(n,{op:'let',id:cursor,mutable:true,value:variable(head)}),
+      node(n,{op:'while',cond:bin('!==',variable(cursor),nullValue()),body:[
+        node(n,{op:'if',cond:sameKey(get(cursor,'key'),variable(key)),yes:[node(n,{op:'break'})],no:[]}),
+        node(n,{op:'assign',id:cursor,value:get(cursor,'next')})
+      ]})];
+  }
+  const mapHelpers=[];
+  function dynamicGet(n,m,key,fallback){
+    // The fallback is evaluated eagerly as an argument only if it is a
+    // side-effect-free scalar literal or local scalar read.
+    if(!['num','var'].includes(fallback.op))fail(n,'dynamic Map get fallback must be literal or scalar local');
+    const h=next++,k=next++,f=next++,c=next++,name='__axs_map_get_'+h;
+    mapHelpers.push({name,params:[h,k,f],body:[...mapSearch(n,h,k,c),
+      node(n,{op:'return',value:{op:'conditional',cond:bin('&&',bin('!==',variable(c),nullValue()),get(c,'live')),yes:get(c,'value'),no:variable(f)}})]});
+    return {op:'call',function:name,args:[variable(m.head),key,fallback]};
+  }
+  function dynamicEffect(n,m,method){
+    const k=next++,v=next++,c=next++,xs=[node(n,{op:'let',id:k,mutable:false,value:expr(n.arguments[0])})];
+    if(method==='set')xs.push(node(n,{op:'let',id:v,mutable:false,value:expr(n.arguments[1])}));
+    xs.push(...mapSearch(n,m.head,k,c));
+    const adjust=operator=>node(n,{op:'assign',id:m.size,value:bin(operator,variable(m.size),num(1))});
+    const set=(field,value)=>node(n,{op:'set',object:variable(c),field,value});
+    if(method==='set'){
+      xs.push(node(n,{op:'if',cond:bin('===',variable(c),nullValue()),yes:[
+        node(n,{op:'assign',id:m.head,value:{op:'object',fields:[{name:'key',value:variable(k)},{name:'value',value:variable(v)},{name:'live',value:truth(true)},{name:'next',value:variable(m.head)}]}}),adjust('+')
+      ],no:[node(n,{op:'if',cond:get(c,'live'),yes:[],no:[set('live',truth(true)),adjust('+')]}),set('value',variable(v))]}));
+    }else if(method==='delete')xs.push(node(n,{op:'if',cond:bin('&&',bin('!==',variable(c),nullValue()),get(c,'live')),yes:[set('live',truth(false)),adjust('-')],no:[]}));
+    else fail(n,'unsupported dynamic Map mutation');
+    return node(n,{op:'block',body:xs});
+  }
   function unassert(n){while(ts.isParenthesizedExpression(n)||ts.isNonNullExpression(n))n=n.expression;return n;}
   function recordView(n){
     n=unassert(n);
@@ -311,7 +350,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       if(op==='??'){
         let left=n.left;while(ts.isParenthesizedExpression(left))left=left.expression;
         const m=mapCall(left);
-        if(m&&left.expression.name.text==='get'){const key=expr(left.arguments[0]);return {op:'conditional',cond:occupied(m,key),yes:loadMap(m.values,structuredClone(key)),no:expr(n.right)};}
+        if(m&&left.expression.name.text==='get'){const key=expr(left.arguments[0]);if(m.dynamic)return dynamicGet(n,m,key,expr(n.right));return {op:'conditional',cond:occupied(m,key),yes:loadMap(m.values,structuredClone(key)),no:expr(n.right)};}
         if(!ts.isElementAccessExpression(left)||left.questionDotToken)fail(n,'nullish fallback currently requires a local indexed numeric array');
         return {op:'index_or',object:expr(left.expression),index:expr(left.argumentExpression),fallback:expr(n.right)};
       }
@@ -347,6 +386,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         return node(d,{op:'declare',id:id(d.name)});
       }
       const m=maps.get(resolve(d.name));
+      if(m?.dynamic)return [node(d,{op:'let',id:m.head,mutable:true,value:nullValue()}),node(d,{op:'let',id:m.size,mutable:true,value:num(0)})];
       if(m)return [node(d,{op:'let',id:m.values,mutable:false,value:{op:'owned_array',length:num(m.capacity)}}),node(d,{op:'let',id:m.present,mutable:false,value:{op:'owned_array',length:num(m.capacity)}}),node(d,{op:'let',id:m.size,mutable:true,value:num(0)})];
       if(closures.has(resolve(d.name)))return [];
       const view=recordView(d.initializer);
@@ -362,7 +402,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   function effect(n){
     const m=mapCall(n);
     if(m){
-      const method=n.expression.name.text,key=next++,val=next++;
+      const method=n.expression.name.text;if(m.dynamic)return dynamicEffect(n,m,method);const key=next++,val=next++;
       const set=(id,value)=>node(n,{op:'set_dynamic_index',object:variable(id),index:variable(key),value});
       const adjust=op=>node(n,{op:'assign',id:m.size,value:{op:'binary',operator:op,left:variable(m.size),right:num(1)}});
       const xs=[node(n,{op:'let',id:key,mutable:false,value:expr(n.arguments[0])})];
@@ -485,5 +525,5 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     }else functions.push({name:functionName,exported,params,ret,body:body(n)});
   }
   const sources=modules.map(src=>({path:path.relative(process.cwd(),src.fileName),sha256:createHash('sha256').update(src.text).digest('hex')}));
-  return {version:1,functions,inline_functions,dependencies:{sources,imports,selected:entries||null,valueEntries},value_abi:valueAbi};
+  return {version:1,functions,inline_functions:[...inline_functions,...mapHelpers],dependencies:{sources,imports,selected:entries||null,valueEntries},value_abi:valueAbi};
 }

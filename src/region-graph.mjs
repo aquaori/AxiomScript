@@ -15,7 +15,7 @@ const primitive=t=>t==='num'||t==='bool';
 const bitOps={'&':'and','|':'or','^':'xor','<<':'shl','>>':'shr','>>>':'ushr'};
 // Region-preserving specialization of internal reference helpers. This is
 // bounded HIR inlining, not a reference ABI across separately compiled code.
-function expandReferenceHelpers(hir,inlineScalar,hotCalls=null){
+function expandReferenceHelpers(hir,inlineScalar,hotCalls=null,referenceLoops=false){
  const helpers=new Map(),ordinary=new Set(hir.functions.map(f=>f.name));
  let next=0,fuel=100000;
  const walk=(x,fn)=>{if(!x||typeof x!=='object')return;fn(x);for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(z=>walk(z,fn)):walk(v,fn);};
@@ -47,7 +47,7 @@ function expandReferenceHelpers(hir,inlineScalar,hotCalls=null){
    h.params.forEach(fresh);
    const body=h.body.slice(0,-1);
    for(const node of body)walk(node,z=>{
-    if(['return','while','break','continue','inline'].includes(z.op))fail('reference helper requires single terminal return and no loops');
+    if(['return','inline'].includes(z.op)||!referenceLoops&&['while','break','continue'].includes(z.op))fail('reference helper requires single terminal return; loops require referenceLoops');
     if(z.op==='let'||z.op==='declare')fresh(z.id);
    });
    const scope=[...stack,h.name],expanded=clone(body,locals,scope),result=clone(h.body.at(-1).value,locals,scope);
@@ -757,7 +757,7 @@ function declarations(p,ring,group,initialCapacity=new Map(),gc=false){
  }
  return l.join('\n');
 }
-export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=true,ringReuse=true,extentChecks=false,integerFacts=true,inlineScalar=true,ringStack=true,bitwiseBits=true,readOnlyMarks=true,generationRing=true,provenanceMarks=true,integerStorage=false,guardedIntegers=false,feedback=false,semanticProfile=null,localGC=false}={}){
+export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=true,ringReuse=true,extentChecks=false,integerFacts=true,inlineScalar=true,ringStack=true,bitwiseBits=true,readOnlyMarks=true,generationRing=true,provenanceMarks=true,integerStorage=false,guardedIntegers=false,feedback=false,semanticProfile=null,localGC=false,referenceLoops=false}={}){
  if(hir.version!==1||!Array.isArray(hir.functions)||!hir.functions.length)fail('unsupported HIR module or reference-valued call');
  if(hir.value_abi?.length)fail('value ABI is not supported by graph backend');
  const functions=[],chunks=[],signatures=new Map(),edges=new Map(),trace=[];
@@ -767,7 +767,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  const callEvents=semanticProfile?.events.filter(e=>['call','inlineCall'].includes(e.kind))??[];
  const callCounts=new Map();for(const e of callEvents)if(typeof e.field==='string'&&Number.isSafeInteger(e.count)&&e.count>=0)callCounts.set(e.field,(callCounts.get(e.field)||0)+e.count);
  const hotCalls=callEvents.length?new Set([...callCounts].filter(([,n])=>n>=64).map(([name])=>name)):null;
- const expanded=expandReferenceHelpers(hir,inlineScalar,hotCalls);
+ const expanded=expandReferenceHelpers(hir,inlineScalar,hotCalls,referenceLoops);
  if(guardedIntegers&&(!integerStorage||!integerFacts||instrument))fail('guarded integers require integerStorage, integerFacts and no instrumentation');
  if(expanded.some(f=>f.name.startsWith('__axs_guard_fast_')||f.name.startsWith('__axs_guard_generic_')))fail('reserved guard symbol');
  for(const f of expanded){
@@ -779,7 +779,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  function visit(n){if(done.has(n))return;if(visiting.has(n)||!edges.has(n))fail('recursive or unresolved graph scalar call');visiting.add(n);for(const v of edges.get(n))visit(v);visiting.delete(n);done.add(n);}
  for(const n of edges.keys())visit(n);
  for(const f of expanded){
-  const a=infer(f,signatures,readOnlyMarks,provenanceMarks);audit(f,a,signatures);auditDefinite(f);const p=plan?structuredClone(plan.find(x=>x.name===f.name)?.schemas):planFor(a,layout,prune);
+  const a=infer(f,signatures,readOnlyMarks,provenanceMarks);let extended=false;function inspect(x,inInline=false){if(!x||typeof x!=='object')return;const inside=inInline||x.op==='inline';if(inside&&x.op==='while')extended=true;for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(z=>inspect(z,inside)):inspect(v,inside);}inspect(f.body);if(extended){if(localGC)fail('reference helper loops require whole-call region lifetime, not local GC');a.marks.clear();a.provenance.clear();}audit(f,a,signatures);auditDefinite(f);const p=plan?structuredClone(plan.find(x=>x.name===f.name)?.schemas):planFor(a,layout,prune);
   const prof=semanticProfile?.functions.find(x=>x.name===f.name),initialCapacity=new Map();
   if(semanticProfile&&!plan&&layout==='auto')for(const schema of p){
    const events=semanticProfile.events.filter(e=>e.function===f.name&&e.shape===schema.id),counts=schema.fields.map((_,j)=>events.filter(e=>e.kind==='read'&&e.field===j).reduce((sum,e)=>sum+(Number.isSafeInteger(e.count)&&e.count>=0?e.count:0),0));
@@ -790,7 +790,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
   }
   verifyPlan(a,p);
   const gc=localGC&&p.length>0;
-  const ring=!gc&&ringReuse?boundedRing(f,a):null,group=!gc&&ringReuse&&generationRing&&!ring?closedGenerationRing(f,a):null,integers=integerFacts?deriveIntegerFacts(f):null;
+  const ring=!extended&&!gc&&ringReuse?boundedRing(f,a):null,group=!extended&&!gc&&ringReuse&&generationRing&&!ring?closedGenerationRing(f,a):null,integers=integerFacts&&!extended?deriveIntegerFacts(f):null;
   // Conservative upper bound: at most eight bytes per stored scalar field,
   // including row padding. Keep this local frame contribution <= 4096 B.
   // Larger rings retain the original checked heap-backed implementation.
@@ -802,9 +802,9 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
    if(semanticProfile){if(b&&Number.isSafeInteger(b.samples)&&b.samples>=4&&b.i32===b.samples&&Number.isInteger(b.lo)&&Number.isInteger(b.hi)&&b.lo>=-2147483648&&b.hi<=2147483647&&b.lo<=b.hi)ranges.set(param.id,{lo:b.lo,hi:b.hi,positiveZero:true});}
    else if(guardedIntegers)ranges.set(param.id,{lo:-2147483648,hi:2147483647,positiveZero:true});
   }
-  const guarded=guardedIntegers&&ranges.size>0;
+  const guarded=!extended&&guardedIntegers&&ranges.size>0;
   if(guarded&&feedback)fail('feedback and guards cannot combine');
-  functions.push({profileHotCalls:hotCalls?[...hotCalls]:null,localGC:!!gc,feedbackRanges:[...ranges],profileCapacity:[...initialCapacity],guardedIntegers:!!guarded,generationRing:group?{capacities:group.regions.map(r=>({shape:r.id,capacity:r.capacity})),roots:group.roots}:null,ringStorage:rings.length?(stackRing?'stack':'heap'):null,integerCounters:integers?.counters??0,boundedIntegerCounters:integers?.boundedCounters??0,certifiedIntegerLoops:integers?.certifiedLoops??0,integerStorage:!!(integerStorage&&integers),ringCapacity:ring?.capacity??null,pinnedSlots:ring?.pinnedSlots??0,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size,provenanceMarks:a.provenance.size});
+  functions.push({referenceLoops:extended,profileHotCalls:hotCalls?[...hotCalls]:null,localGC:!!gc,feedbackRanges:[...ranges],profileCapacity:[...initialCapacity],guardedIntegers:!!guarded,generationRing:group?{capacities:group.regions.map(r=>({shape:r.id,capacity:r.capacity})),roots:group.roots}:null,ringStorage:rings.length?(stackRing?'stack':'heap'):null,integerCounters:integers?.counters??0,boundedIntegerCounters:integers?.boundedCounters??0,certifiedIntegerLoops:integers?.certifiedLoops??0,integerStorage:!!(integerStorage&&integers),ringCapacity:ring?.capacity??null,pinnedSlots:ring?.pinnedSlots??0,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size,provenanceMarks:a.provenance.size});
   // Different functions may use different schemas; scope generated helpers
   // via deterministic function prefix, not user-controlled identifiers.
   const prefix='g'+functions.length+'_';
@@ -834,7 +834,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  const feedbackCode=feedback?'static uint64_t axs_feedback_counts['+Math.max(1,trace.length)+'];\nstatic void axs_feedback_hit(size_t i){if(axs_feedback_counts[i]<UINT64_MAX)axs_feedback_counts[i]++;}\nstatic void axs_feedback_max(size_t i,size_t n){if(n>axs_feedback_counts[i])axs_feedback_counts[i]=n;}\nuint64_t axs_feedback_value(size_t i){return i<'+trace.length+'?axs_feedback_counts[i]:0;}\n':'';
  return {version:1,backend:'region-graph-c',instrument,feedback,feedbackEvents:trace,hir,functions,c:pre+numeric+feedbackCode+(instrument?'typedef struct {size_t objects,resets,peakLive,peakBytes;} AXSGraphStats;\nstatic void axs_graph_peak(AXSGraphStats *s,size_t live,size_t bytes){if(live>s->peakLive)s->peakLive=live;if(bytes>s->peakBytes)s->peakBytes=bytes;}\n':'')+prototypes+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; acyclic scalar calls and bounded internal reference helper specialization; no external references; checked handles; function/iteration region lifetime and bounded-age ring; not end-to-end formally verified'};
 }
-export function compileRegionGraph(file,{entries,...opts}={}){return compileGraphHIR(extractHIR(file,{entries,graphNumeric:true}),opts);}
+export function compileRegionGraph(file,{entries,dynamicMaps=false,...opts}={}){return compileGraphHIR(extractHIR(file,{entries,graphNumeric:true,dynamicMaps}),{...opts,referenceLoops:opts.referenceLoops||dynamicMaps});}
 export function linkRegionGraph(result,out,{entry,opt='3',pgoTrain}={}){
  if(result.instrument||result.feedback)fail('instrumented graph requires explicit stats driver');
  if(!/^[0-3]$/.test(String(opt)))fail('invalid optimization level');
