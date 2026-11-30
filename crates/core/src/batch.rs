@@ -3,7 +3,7 @@
 //! rows*arity and rows doubles. The ABI checks row count; host wrappers check
 //! actual buffer lengths, alignment, detach state and overlap before entry.
 //! This is borrowed buffer interoperability, not general TS array semantics.
-use crate::{cir_verify::Verified,hir::Kind,llvm::Target};
+use crate::{cir_verify::Verified,cir::Inst,hir::Kind,llvm::Target};
 use serde::Serialize;
 use std::fmt::Write;
 pub const MAX_ROWS:u32=10_000_000;
@@ -13,13 +13,15 @@ pub fn emit(m:&Verified<'_>,target:Target,checked:bool)->(String,Vec<Export>){
     let mut out=String::new();let mut exports=Vec::new();
     for f in &m.module().functions{
         if !f.exported||f.ret==Kind::Buffer||f.params.is_empty()||f.params.len()>32||f.params.iter().any(|p|p.kind==Kind::Bool){continue;}
+        let vector_safe=f.ret==Kind::Num&&f.params.iter().all(|p|p.kind==Kind::Num)&&f.body.iter().all(|i|matches!(i,Inst::Number{..}|Inst::Boolean{..}|Inst::Unary{..}|Inst::Binary{..}|Inst::Select{..}|Inst::Return{..}))&&!checked;
         let n=f.params.iter().filter(|p|p.kind==Kind::Num).count();
         if n==0{continue;}
         let buffers=f.params.len()-n;let name=&f.name;
         let shared=(0..buffers).map(|i|format!(", ptr %shared{i}, i32 %length{i}")).collect::<String>();
         let ret=if f.ret==Kind::Num{"double"}else{"i32"};
         let attr=if target==Target::Wasm{format!(" \"wasm-export-name\"=\"{name}_batch\"")}else{String::new()};
-        let _=writeln!(out,"define i32 @axs_batch_{name}(ptr %input, ptr %output, i32 %rows{shared}){attr} {{");
+        let alias=if vector_safe{" noalias"}else{""};
+        let _=writeln!(out,"define i32 @axs_batch_{name}(ptr{alias} %input, ptr{alias} %output, i32 %rows{shared}){attr} {{");
         let status=if checked{"  %status = alloca i32, align 4\n  store i32 0, ptr %status, align 4\n"}else{""};
         let tail=if checked{"store"}else{"body"};
         let _=writeln!(out,"entry:\n{status}  %valid = icmp ule i32 %rows, {MAX_ROWS}\n  br i1 %valid, label %setup, label %invalid\ninvalid:\n  ret i32 1\nsetup:\n  br label %loop\nloop:\n  %i = phi i32 [ 0, %setup ], [ %next, %{tail} ]\n  %more = icmp ult i32 %i, %rows\n  br i1 %more, label %body, label %done\nbody:\n  %base = mul i32 %i, {n}");
@@ -34,7 +36,8 @@ pub fn emit(m:&Verified<'_>,target:Target,checked:bool)->(String,Vec<Export>){
         let result=if f.ret==Kind::Num{"%v"}else{"%boolean"};
         if checked{
             let _=writeln!(out,"  {result} = call {ret} @axs_checked_{name}(ptr %status, {args})\n  %code = load i32, ptr %status, align 4\n  %failed = icmp ne i32 %code, 0\n  br i1 %failed, label %error, label %store\nerror:\n  %errorcode = add i32 %code, 1\n  ret i32 %errorcode\nstore:");
-        }else{let _=writeln!(out,"  {result} = call {ret} @axs_fn_{name}({args})");}
+        }else{let inline=if vector_safe{" alwaysinline"}else{""};
+            let _=writeln!(out,"  {result} = call {ret} @axs_fn_{name}({args}){inline}");}
         if f.ret==Kind::Bool{let _=writeln!(out,"  %v = uitofp i32 %boolean to double");}
         let ix=if target==Target::Native{let _=writeln!(out,"  %wideout = zext i32 %i to i64");"%wideout"}else{"%i"};
         let _=writeln!(out,"  %pout = getelementptr double, ptr %output, {index} {ix}\n  store double %v, ptr %pout, align 8\n  %next = add i32 %i, 1\n  br label %loop\ndone:\n  ret i32 0\n}}\n");
