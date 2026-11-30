@@ -9,6 +9,7 @@ const fail=m=>{throw Error('AXS-G2: '+m)};
 const isRef=t=>typeof t==='string'&&(t==='null'||t.startsWith('r'));
 const ct=t=>t==='num'?'double':t==='bool'?'int':'size_t';
 const primitive=t=>t==='num'||t==='bool';
+const bitOps={'&':'and','|':'or','^':'xor','<<':'shl','>>':'shr','>>>':'ushr'};
 function infer(f,signatures){
  const vars=new Map(),types=new Map(),shapes=[],byKey=new Map(),pending=[],loops=[];
  let next=0;
@@ -35,10 +36,10 @@ function infer(f,signatures){
     case 'var':if(!env.has(e.id))fail('unknown or out-of-scope variable');unify(t,vars.get(e.id).t);break;
     case 'object':{const s=shape(e.fields);bind(t,'r'+s.id);for(const fld of e.fields)unify(s.fields.get(fld.name),sub(fld.value));break;}
     case 'get':{const a=ref(sub(e.object));pending.push({a,key:e.field,t,read:true,depth});break;}
-    case 'unary':{if(!['-','!'].includes(e.operator))fail('unsupported unary');const k=e.operator==='-'?'num':'bool';bind(sub(e.value),k);bind(t,k);break;}
+    case 'unary':{if(!['-','!','~'].includes(e.operator))fail('unsupported unary');const a=sub(e.value);if(e.operator==='!'){bind(t,'bool');}else{bind(a,'num');bind(t,'num');}break;}
     case 'binary':{
       const a=sub(e.left),b=sub(e.right),op=e.operator;
-      if(['+','-','*','/','**','min','max','<','>','<=','>='].includes(op)){bind(a,'num');bind(b,'num');bind(t,['<','>','<=','>='].includes(op)?'bool':'num');}
+      if(['+','-','*','/','%','**','min','max','<','>','<=','>='].includes(op)||Object.hasOwn(bitOps,op)){bind(a,'num');bind(b,'num');bind(t,['<','>','<=','>='].includes(op)?'bool':'num');}
       else if(['===','!=='].includes(op)){unify(a,b);bind(t,'bool');}
       else if(['&&','||'].includes(op)){bind(a,'bool');bind(b,'bool');bind(t,'bool');}
       else fail('unsupported binary '+op);break;
@@ -73,7 +74,7 @@ function infer(f,signatures){
  }
  const env=new Set();
  if(!primitive(f.ret)||!f.params.every(p=>primitive(p.kind)))fail('scalar ABI required');
- for(const p of f.params)declare(p.id,bind(tv(),p.kind),false,env);
+ for(const p of f.params)declare(p.id,bind(tv(),p.kind),true,env);
  block(f.body,env);
  // Shape constraints are solved after all assignments have been collected.
  // Recursive fields need no special case: the handle kind is a shape ID.
@@ -132,13 +133,13 @@ function audit(f,a,signatures){
     if(x.fields.length!==fields.length||new Set(x.fields.map(f=>f.name)).size!==fields.length)fail('audit: incomplete initializer');
     for(const f of x.fields)same(sub(f.value),field(t,f.name));break;}
    case 'get':same(t,field(sub(x.object),x.field));break;
-   case 'unary':same(t,x.operator==='-'?'num':'bool');same(sub(x.value),t);break;
+   case 'unary':{const k=sub(x.value);if(x.operator==='!'){same(t,'bool');if(!primitive(k)&&!isRef(k))fail('audit: invalid truthiness');}else if(x.operator==='-'||x.operator==='~'){same(t,'num');same(k,'num');}else fail('audit: invalid unary');break;}
    case 'binary':{
     const l=sub(x.left),r=sub(x.right);same(l,r);
     if(['===','!=='].includes(x.operator))same(t,'bool');
     else if(['&&','||'].includes(x.operator)){same(l,'bool');same(t,'bool');}
     else if(['<','>','<=','>='].includes(x.operator)){same(l,'num');same(t,'bool');}
-    else{if(!['+','-','*','/','**','min','max'].includes(x.operator))fail('audit: unknown binary');same(l,'num');same(t,'num');}
+    else{if(!['+','-','*','/','%','**','min','max'].includes(x.operator)&&!Object.hasOwn(bitOps,x.operator))fail('audit: unknown binary');same(l,'num');same(t,'num');}
     break;}
    case 'conditional':same(sub(x.cond),'bool');same(sub(x.yes),t);same(sub(x.no),t);break;
    case 'call':{const sig=signatures.get(x.function);if(!sig||x.args.length!==sig.params.length)fail('audit: call signature');same(t,sig.ret);for(let i=0;i<x.args.length;i++)same(sub(x.args[i]),sig.params[i]);break;}
@@ -287,12 +288,14 @@ function emitFunction(f,a,p,instrument,ring,extentChecks){
       return h;
     }
     case 'get':{const v=expr(e.object),[i,j]=field(e.object,e.field);guard(i,v);return temp(k,cell(i,j,v));}
-    case 'unary':return temp(k,e.operator+'('+expr(e.value)+')');
+    case 'unary':{const v=expr(e.value);if(e.operator==='~')return temp(k,'axs_signed(~axs_u32('+v+'))');if(e.operator==='!'&&a.kinds.get(e.value)==='num')return temp(k,'('+v+'==0 || isnan('+v+'))');return temp(k,e.operator+'('+v+')');}
     case 'binary':{
       const l=expr(e.left),op=e.operator;
       if(op==='&&'||op==='||'){const v=temp(k,l);line('if('+ (op==='&&'?v:'!'+v)+'){');const r=expr(e.right);line(v+' = '+r+';');line('}');return v;}
       const r=expr(e.right);
       if(op==='min'||op==='max')return temp(k,'axs_'+op+'('+l+','+r+')');
+      if(op==='%')return temp(k,'fmod('+l+','+r+')');
+      if(Object.hasOwn(bitOps,op))return temp(k,'axs_'+bitOps[op]+'('+l+','+r+')');
       if(op==='**'){if(e.right.op!=='num'||e.right.bits!=='4000000000000000')fail('only square');return temp(k,l+' * '+l);}
       return temp(k,l+' '+({'===':'==','!==':'!='}[op]||op)+' '+r);
     }
@@ -369,10 +372,11 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  }
  if(new Set(functions.map(f=>f.name)).size!==functions.length||!functions.some(f=>f.exported))fail('invalid exports');
  const prototypes=instrument?'':([...signatures].map(([n,s])=>ct(s.ret)+' axs_graph_checked_'+n+'(int *'+(s.params.length?', '+s.params.map(ct).join(', '):'')+');').join('\n')+'\n');
+ const numeric='static uint32_t axs_u32(double x){if(!isfinite(x)||x==0)return 0;double y=fmod(trunc(x),4294967296.0);if(y<0)y+=4294967296.0;return (uint32_t)y;}\nstatic double axs_signed(uint32_t x){return x>=UINT32_C(2147483648)?(double)x-4294967296.0:(double)x;}\nstatic double axs_and(double a,double b){return axs_signed(axs_u32(a)&axs_u32(b));}\nstatic double axs_or(double a,double b){return axs_signed(axs_u32(a)|axs_u32(b));}\nstatic double axs_xor(double a,double b){return axs_signed(axs_u32(a)^axs_u32(b));}\nstatic double axs_shl(double a,double b){return axs_signed(axs_u32(a)<<(axs_u32(b)&31));}\nstatic double axs_ushr(double a,double b){return (double)(axs_u32(a)>>(axs_u32(b)&31));}\nstatic double axs_shr(double a,double b){uint32_t x=axs_u32(a),n=axs_u32(b)&31;uint32_t y=x>>n;if(n&&(x&UINT32_C(2147483648)))y|=UINT32_MAX<<(32-n);return axs_signed(y);}\n';
  const pre='#include <stdint.h>\n#include <stddef.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\nstatic double axs_bits(uint64_t u){double d;memcpy(&d,&u,8);return d;}\nstatic double axs_min(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)||signbit(b)?-0.0:0.0;return a<b?a:b;}\nstatic double axs_max(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)&&signbit(b)?-0.0:0.0;return a>b?a:b;}\n';
- return {version:1,backend:'region-graph-c',instrument,hir,functions,c:pre+(instrument?'typedef struct {size_t objects,resets,peakLive,peakBytes;} AXSGraphStats;\nstatic void axs_graph_peak(AXSGraphStats *s,size_t live,size_t bytes){if(live>s->peakLive)s->peakLive=live;if(bytes>s->peakBytes)s->peakBytes=bytes;}\n':'')+prototypes+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; acyclic scalar calls; no external references; checked handles; function/iteration region lifetime and bounded-age ring; not end-to-end formally verified'};
+ return {version:1,backend:'region-graph-c',instrument,hir,functions,c:pre+numeric+(instrument?'typedef struct {size_t objects,resets,peakLive,peakBytes;} AXSGraphStats;\nstatic void axs_graph_peak(AXSGraphStats *s,size_t live,size_t bytes){if(live>s->peakLive)s->peakLive=live;if(bytes>s->peakBytes)s->peakBytes=bytes;}\n':'')+prototypes+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; acyclic scalar calls; no external references; checked handles; function/iteration region lifetime and bounded-age ring; not end-to-end formally verified'};
 }
-export function compileRegionGraph(file,{entries,...opts}={}){return compileGraphHIR(extractHIR(file,{entries}),opts);}
+export function compileRegionGraph(file,{entries,...opts}={}){return compileGraphHIR(extractHIR(file,{entries,graphNumeric:true}),opts);}
 export function linkRegionGraph(result,out,{entry,opt='3'}={}){
  if(result.instrument)fail('instrumented graph requires explicit stats driver');
  if(!/^[0-3]$/.test(String(opt)))fail('invalid optimization level');
@@ -381,6 +385,6 @@ export function linkRegionGraph(result,out,{entry,opt='3'}={}){
  const args=f.params.map((k,i)=>k==='bool'?'(strtod(argv['+(i+1)+'],0)!=0)':'strtod(argv['+(i+1)+'],0)');
  const wrapper='\n#include <stdio.h>\nint main(int argc,char **argv){if(argc!='+(args.length+1)+')return 2;int status=0;double v=axs_graph_checked_'+f.name+'(&status'+(args.length?', '+args.join(', '):'')+');if(status){fprintf(stderr,"AXS graph error %d\\n",status);return 3;}printf("%.17g\\n",v);return 0;}\n';
  fs.writeFileSync(out+'.c',result.c+wrapper);fs.writeFileSync(out+'.graph.json',JSON.stringify({functions:result.functions,proofBoundary:result.proofBoundary},null,2));
- const r=spawnSync(process.env.CLANG||'clang',['-O'+opt,'-fno-fast-math','-ffp-contract=off',out+'.c','-o',out],{encoding:'utf8',timeout:120000});if(r.error||r.status!==0)fail(r.error?.message||r.stderr);
+ const r=spawnSync(process.env.CLANG||'clang',['-O'+opt,'-fno-fast-math','-ffp-contract=off',out+'.c',...(process.platform==='win32'?[]:['-lm']),'-o',out],{encoding:'utf8',timeout:120000});if(r.error||r.status!==0)fail(r.error?.message||r.stderr);
  return out;
 }
