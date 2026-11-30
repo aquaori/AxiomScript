@@ -29,20 +29,21 @@ export function emitSnapshot(p,v,prefix){
  for(const f of p.fields)field(f.name,f.kind,p.kind==='record'&&p.exactOwn);
  return {lines,args};
 }
-export function emitValueFunction(f,i,{reuseResultBuffer=false}={}){
- if(f.output?.kind==='numeric_array')return null;
+export function emitValueFunction(f,i,{reuseResultBuffer=false,wasm=false}={}){
+ if(f.output?.kind==='numeric_array'||wasm&&f.params.some(p=>p.kind==='buffer'||p.kind==='record_array'))return null;
  const params=f.params.map((_,j)=>'a'+j),lines=[],args=[];
- for(const [j,p] of f.params.entries()){const s=emitSnapshot(p,params[j],'p'+j);if(!s)return null;lines.push(...s.lines);args.push(...s.args);}
+ for(const [j,p] of f.params.entries()){const s=emitSnapshot(p,params[j],'p'+j);if(!s)return null;if(wasm&&['num','bool'].includes(p.kind))lines.push('if(typeof '+params[j]+'!=='+JSON.stringify(p.kind==='num'?'number':'boolean')+')throw new TypeError("AXS scalar argument");');lines.push(...s.lines);args.push(...s.args);}
  const o=f.output,name='fn'+i,call='native'+i,prefix=['const '+call+'=raw['+JSON.stringify(f.name)+'];'];
- if(!o)lines.push('return '+call+'('+args.join(',')+');');
+ if(!o)lines.push('return '+call+'('+args.join(',')+')'+(wasm&&f.ret==='bool'?'!==0':'')+';');
  else{
   // Native calls are synchronous and never invoke JS. All external
   // argument validation precedes the call. Only copied JS scalars escape;
   // alias/null paths never expose the private scratch. No shared buffer
   // with an external caller, no retention by the verified native program.
-  if(reuseResultBuffer){prefix.push('const scratch'+i+'=new Float64Array('+o.fields.length+');');lines.push('const b=scratch'+i+';');}
+  if(wasm){prefix.push('const scratch'+i+'=reserve('+o.fields.length+');');lines.push('const b=view(scratch'+i+','+o.fields.length+');');}
+  else if(reuseResultBuffer){prefix.push('const scratch'+i+'=new Float64Array('+o.fields.length+');');lines.push('const b=scratch'+i+';');}
   else lines.push('const b=new Float64Array('+o.fields.length+');');
-  lines.push('const ok='+call+'('+[...args,'b'].join(',')+');');
+  lines.push('const ok='+call+'('+[...args,...(wasm?['scratch'+i,String(o.fields.length)]:['b'])].join(',')+');');
   if(o.aliases?.length){for(const j of o.aliases)lines.push('if(ok==='+String(j+2)+')return '+params[j]+';');lines.push('if(ok!==0&&ok!==1)throw new Error("AXS aggregate alias status");');}
   lines.push('if(!ok){'+(o.nullable?'return null;':'throw new Error("AXS aggregate output failed");')+'}');
   const values=o.fields.map((f,j)=>'b['+j+']'+(f.kind==='bool'?'!==0':''));

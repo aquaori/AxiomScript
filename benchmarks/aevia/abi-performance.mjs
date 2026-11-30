@@ -2,7 +2,7 @@
 // exact same source, HIR/CIR, validation, input packer and output semantics
 // for every candidate. No native-only shortcut in the facade measurement.
 import fs from 'node:fs';import path from 'node:path';import assert from 'node:assert/strict';import {createHash} from 'node:crypto';import {createRequire} from 'node:module';import {pathToFileURL} from 'node:url';import {performance} from 'node:perf_hooks';import {spawnSync} from 'node:child_process';import os from 'node:os';
-import {compileIR} from '../../src/axs.mjs';import {compilePersistentClass} from '../../src/persistent-class.mjs';import {linkAddon} from '../../src/addon.mjs';
+import {compileIR,linkIR} from '../../src/axs.mjs';import {compilePersistentClass} from '../../src/persistent-class.mjs';import {linkAddon} from '../../src/addon.mjs';
 const [manifestPath,rootPath,outPath]=process.argv.slice(2),manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8')),root=fs.realpathSync(rootPath),out=path.resolve(outPath);fs.mkdirSync(out,{recursive:true});
 const require=createRequire(path.join(root,'package.json')),esbuild=require('esbuild');
 const git=args=>{const p=spawnSync('git',['-C',root,...args],{encoding:'utf8'});assert.equal(p.status,0,p.stderr);return p.stdout.trim();};
@@ -53,6 +53,9 @@ const same=(a,b)=>{assert.equal(a.length,b.length);for(let i=0;i<a.length;i++)as
 for(const f of fixtures){
  const file=path.join(root,manifest.directory,f.file),js=(await oracle(f.file,fixtures.filter(x=>x.file===f.file&&x.private).map(x=>x.name)))[f.name],cases=f.cases(),expected=cases.map(a=>js(...a));
  const c=compileIR(file,{...opts,entries:[f.name],valueEntries:[f.name]}),sdks=await build(c,f.name),funcs={v8:js,...Object.fromEntries(Object.entries(sdks).map(([k,v])=>[k,v[f.name]]))};
+ const w=compileIR(file,{...opts,entries:[f.name],valueEntries:[f.name],target:'wasm'});assert.deepEqual(w.cir,c.cir);
+ const wp=linkIR(w,path.join(out,f.name+'.wasm'),{target:'wasm',opt:'3'});
+ if(fs.existsSync(wp+'.mjs')){const sdk=await import(pathToFileURL(wp+'.mjs').href);if(sdk[f.name])funcs.wasm=sdk[f.name];}
  for(const [k,fn] of Object.entries(funcs))for(let i=0;i<cases.length;i++){const a=cases[i],got=fn(...a);assert.deepEqual(got,expected[i],k+' '+f.name+' '+i);if(f.alias)assert.equal(got===a[1],expected[i]===a[1]);checks++;}
  const run=fn=>{let checksum=0;for(const a of cases){const v=fn(...a);checksum+=v===null?0:typeof v==='object'?Object.values(v).reduce((n,x)=>n+Number(x),0):Number(v);}return checksum;};
  const want=run(js),engines=Object.fromEntries(Object.entries(funcs).map(([k,fn])=>[k,()=>run(fn)]));
