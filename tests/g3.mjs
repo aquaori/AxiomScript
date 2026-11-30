@@ -172,6 +172,26 @@ try{
    for(const n of [0,1,2,3,17,100000]){const [st,v,live,bytes]=exec(bin,[n]).split(/\s+/).map(Number);assert.equal(st,0);assert.equal(v,oracle(n),name);checks++;if(n===100000){if(active)assert.equal(live,peak);console.log('G3_GENERATION_BATCH '+JSON.stringify({name,layout,active,storage:fn.ringStorage,live,bytes}));}}
   }
  }
+ // An old prefix stays closed even if new objects form cyclic graphs.
+ const provenanceCases=[
+ ['fresh-cycle','const root:A={x:7,b:null};let s=0;for(let i=0;i<n;i++){const a:A={x:i,b:null};const b:B={y:i+1,a:a};a.b=b;if(a.b!==null)s+=a.b.y+root.x;}return s;',true,3],
+ ['branch-alias','const root:A={x:7,b:null};let s=0;for(let i=0;i<n;i++){const a:A={x:i,b:null};const c:A={x:i+2,b:null};const b:B={y:i+1,a:a};let q=a;if(i%2===0){q=c;}q.b=b;if(q.b!==null)s+=q.b.y+root.x;}return s;',true,4],
+ ['old-to-old','const root:A={x:7,b:null};const prior:B={y:3,a:root};let s=0;for(let i=0;i<n;i++){const a:A={x:i,b:null};const b:B={y:i+1,a:a};a.b=b;root.b=prior;if(root.b!==null)s+=root.b.y+b.y;}return s;',true,4],
+ ['uncertain-target','const root:A={x:7,b:null};let s=0;for(let i=0;i<n;i++){const a:A={x:i,b:null};const b:B={y:i+1,a:a};let q=a;if(i%2===0){q=root;}q.b=b;if(q.b!==null)s+=q.b.y;}if(root.b!==null)s+=root.b.y;return s;',false,null],
+ ['old-deref-write','const root:A={x:7,b:null};const prior:B={y:3,a:root};root.b=prior;let s=0;for(let i=0;i<n;i++){const a:A={x:i,b:null};if(root.b!==null){root.b.a=a;s+=a.x;}}if(prior.a!==null)s+=prior.a.x;return s;',false,null]
+ ];
+ for(const [name,body,eligible,peak] of provenanceCases){
+  const source='interface A{x:number;b:B|null} interface B{y:number;a:A|null} export function run(n:number):number{'+body+'}';
+  fs.writeFileSync(file,source);const oracle=await js(source);
+  for(const layout of ['aos','soa'])for(const provenanceMarks of [false,true]){
+   const r=compileRegionGraph(file,{layout,instrument:true,provenanceMarks}),fn=r.functions[0],active=eligible&&provenanceMarks;
+   assert.equal(fn.provenanceMarks,active?1:0,name);
+   const src=path.join(dir,'provenance-'+name+'-'+layout+'-'+checks+'.c'),bin=src.slice(0,-2);
+   fs.writeFileSync(src,r.c+'\n#include <stdio.h>\nint main(int argc,char **argv){int st=0;AXSGraphStats m;double v=axs_graph_checked_run(&st,&m,strtod(argv[1],0));printf("%d %.17g %zu %zu\\n",st,v,m.peakLive,m.peakBytes);return 0;}');
+   const b=spawnSync(process.env.CLANG||'clang',['-O1','-g','-fno-fast-math','-ffp-contract=off','-fsanitize=address,undefined',src,'-lm','-o',bin],{encoding:'utf8'});assert.equal(b.status,0,b.stderr);
+   for(const n of [0,1,2,3,17,100000]){const [st,v,live,bytes]=exec(bin,[n]).split(/\s+/).map(Number);assert.equal(st,0);assert.equal(v,oracle(n),name);checks++;if(n===100000){if(active)assert.equal(live,peak);console.log('G3_PROVENANCE '+JSON.stringify({name,layout,active,live,bytes}));}}
+  }
+ }
  // Scalar lambda lifting. Mutable captures are read at invocation, not
  // frozen at declaration; no local function object may escape.
  const closureCases=[
