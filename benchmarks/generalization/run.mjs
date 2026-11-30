@@ -6,7 +6,7 @@ import {compileRegionGraph,linkRegionGraph} from '../../src/region-graph.mjs';
 const manifest=JSON.parse(fs.readFileSync(new URL('./manifest.json',import.meta.url)));
 const dir=path.resolve('build/generalization');fs.mkdirSync(dir,{recursive:true});
 const rows=[],clang=process.env.CLANG||'clang';
-function cmd(bin,args){const r=spawnSync(bin,args.map(String),{encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024});if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'exit '+r.status);return r.stdout.trim();}
+function cmd(bin,args){const r=spawnSync(bin,args.map(v=>Object.is(v,-0)?'-0':String(v)),{encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024});if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'exit '+r.status);return r.stdout.trim();}
 function write(name,s){const p=path.join(dir,name);fs.mkdirSync(path.dirname(p),{recursive:true});fs.writeFileSync(p,s);return p;}
 function msg(e){return String(e.message||e).replace(/\x1b\[[0-9;]*m/g,'').slice(0,1200);}
 function check(file){const p=ts.createProgram([file],{strict:true,noEmit:true,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,moduleResolution:ts.ModuleResolutionKind.Node10,types:[],skipLibCheck:true});return ts.getPreEmitDiagnostics(p).map(d=>({code:d.code,text:ts.flattenDiagnosticMessageText(d.messageText,' ')}));}
@@ -23,7 +23,7 @@ function attempt(file,entry,backend,oracle,inputs){
   phase='link';const out=path.join(dir,'bin',path.basename(file,'.ts')+'-'+(entry||'run')+'-'+backend);fs.mkdirSync(path.dirname(out),{recursive:true});
   const bin=backend==='cir'?linkIR(r,out,{entry,opt:'3'}):linkRegionGraph(r,out,{entry,opt:'3'});
   phase='differential';let matched=0;
-  for(const args of inputs){const expected=oracle(...args),actual=Number(cmd(bin,args));if(!same(expected,actual))throw Error('oracle mismatch '+JSON.stringify(args)+' expected '+String(expected)+' got '+String(actual));matched++;}
+  for(const args of inputs){const expected=oracle(...args),output=cmd(bin,args),actual=output==='inf'?Infinity:output==='-inf'?-Infinity:Number(output);if(!same(expected,actual))throw Error('oracle mismatch '+JSON.stringify(args)+' expected '+String(expected)+' got '+String(actual));matched++;}
   row.status='validated';row.checks=matched;
  }catch(e){row.status=phase+'-failed';row.reason=msg(e);}
  return row;
@@ -88,7 +88,7 @@ const inputs=[[0],[1],[2],[3],[17],[33],[101]];
 for(const c of cases){
  assert(c.source,c.id);const file=write('generated/'+c.id+'.ts',c.source);let oracle=null;
  if(c.id!=='async'){try{oracle=(await importJS(c.source)).run;}catch{}}
- const row={id:c.id,group:c.group,attempts:[{entry:'run',results:['cir','graph'].map(b=>attempt(file,'run',b,oracle,oracle?inputs:null))}]};rows.push(row);
+ const row={id:c.id,group:c.group,diagnostics:check(file).slice(0,12),attempts:[{entry:'run',results:['cir','graph'].map(b=>attempt(file,'run',b,oracle,oracle?inputs:null))}]};rows.push(row);
  console.log('G3_CASE '+JSON.stringify(row));
 }
 const groups={};
