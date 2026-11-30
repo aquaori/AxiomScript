@@ -96,12 +96,13 @@ export async function partitionBuild(file,out,{level='O2',profilePath,training,f
  if(profilePath&&cfg.profile){profile=JSON.parse(fs.readFileSync(profilePath,'utf8'));if(!validProfile(profile,digest))throw Error('partition profile source mismatch');}
  if(cfg.train&&training)profile=collect(file,source,rows,prefix,out,training,digest);
  if(cfg.train&&!profile)throw Error('O4 requires explicit training or existing profile');
+ if(/\b__axs_stats\b/.test(source))throw Error('reserved __axs_stats name');
  const decisions=[],chosen=new Map(),edits=[],imports=[],dir=path.join(out,'native');fs.mkdirSync(dir,{recursive:true});
  for(const [idx,r] of rows.entries()){
   const decision={name:r.name,sourceBytes:r.n.getWidth(sf),status:'host',reason:r.reason,candidates:[],calls:profile?.functions?.[r.name]?.calls??null};decisions.push(decision);
   if(r.reason||!cfg.partition){decision.reason=r.reason||'O0 host-only';continue;}
   const work=path.join(dir,'kernel-'+idx+'.ts');fs.writeFileSync(work,r.source);
-  const variants=[['cir','cir',{}],...(cfg.search?[['cir-joint','cir',{joint:true,scalarInline:true}],['graph-int','graph',{integerStorage:true,guardedIntegers:true}],['graph','graph',{}],['graph-gc','graph',{localGC:true}]]:[])];
+  const variants=[['cir','cir',{}],...(cfg.search?[['cir-joint','cir',{joint:true,scalarInline:true}],['graph-int','graph',{integerStorage:true,guardedIntegers:true}],['graph','graph',{}],['graph-gc','graph',{localGC:true}]]:[['graph','graph',{}]])];
   const p=profile?.functions?.[r.name];let ref=null;
   if(p?.samples?.length){try{ref=(await import('data:text/javascript;base64,'+Buffer.from(transpile(r.source,work)).toString('base64')))[r.name];}catch{}}
   const built=[];
@@ -135,7 +136,7 @@ export async function partitionBuild(file,out,{level='O2',profilePath,training,f
   const call='if('+guard+'){try{'+target.id+'['+JSON.stringify(b.k+'_batch')+']('+b.input+','+b.output+');'+prefix+'stats.batchCalls++;'+prefix+'stats.batchRows+='+b.output+'.length;return '+b.output+';}catch{}}';
   edits.push({at:b.at,code:call});fused++;
  }
- const pre='import {createRequire as '+prefix+'makeRequire} from "node:module";import {types as '+prefix+'types} from "node:util";const '+prefix+'require='+prefix+'makeRequire(import.meta.url);const '+prefix+'stats={native:0,host:0,batchCalls:0,batchRows:0};\n'+
+ const pre=!chosen.size?'const '+prefix+'stats={native:0,host:0,batchCalls:0,batchRows:0};\n':'import {createRequire as '+prefix+'makeRequire} from "node:module";import {types as '+prefix+'types} from "node:util";const '+prefix+'require='+prefix+'makeRequire(import.meta.url);const '+prefix+'stats={native:0,host:0,batchCalls:0,batchRows:0};\n'+
  'const '+prefix+'proto=Float64Array.prototype,'+prefix+'base=Object.getPrototypeOf('+prefix+'proto),'+prefix+'length=Object.getOwnPropertyDescriptor('+prefix+'base,"length").get;function '+prefix+'safe(x){return '+prefix+'types.isFloat64Array(x)&&Object.getPrototypeOf(x)==='+prefix+'proto&&!Object.hasOwn(x,"length")&&!Object.hasOwn(x,"buffer")&&!Object.hasOwn('+prefix+'proto,"length")&&Object.getOwnPropertyDescriptor('+prefix+'base,"length")?.get==='+prefix+'length&&'+prefix+'types.isArrayBuffer(x.buffer)&&!x.buffer.resizable;}\n'+imports.join('\n')+'\n';
  const entry=path.join(out,'app.mjs');fs.writeFileSync(entry,pre+transpile(insert(source,edits),file)+'\nexport { '+prefix+'stats as __axs_stats };\n');
  if(profile)fs.writeFileSync(path.join(out,'profile.json'),JSON.stringify(profile,null,2)+'\n');
