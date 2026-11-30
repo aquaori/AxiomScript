@@ -29,7 +29,7 @@ export function applyProposal(base,proposal){
     const objects=Object.values(f.objects);
     if(used.size!==objects.filter(o=>o.bytes>0).length)throw Error('incomplete site partition');
     f.frame_bytes=(f.owned_frame_bytes||0)+f.regions.reduce((n,r)=>n+r.bytes,0)+objects.filter(o=>o.place.kind==='scalar').reduce((n,o)=>n+o.fields.length*8,0);
-    f.heap_sites=p.heap.length+((f.owned_frame_bytes||0)===0?(f.owned_sites||[]).length:0);f.strategy='external-candidate';
+    f.heap_sites=p.heap.length+((f.owned_sites||[]).length-Object.keys(f.owned_stack||{}).length);f.strategy='external-candidate';
   }
   return plan;
 }
