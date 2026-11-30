@@ -8,6 +8,7 @@ pub struct Proofs{
     pub slots:BTreeSet<usize>,
     pub safe:BTreeSet<(usize,usize)>, // (owned object, guarded header register)
     pub steps:BTreeMap<usize,(usize,bool)>, // result -> (header register, decrement)
+    pub zero_elided:BTreeSet<usize>, // site with dominating full overwrite
     pub compares:BTreeMap<usize,(usize,Option<usize>)>, // result -> (index, length); None: >= 0
 }
 fn number(xs:&[Inst],r:usize,n:f64)->bool{xs.iter().any(|x|matches!(x,Inst::Number{dst,bits} if *dst==r&&*bits==n.to_bits()))}
@@ -56,6 +57,18 @@ fn inspect(prefix:&[Inst],header:&[Inst],cond:usize,body:&[Inst],all:&[Inst],p:&
     // All arithmetic is exact in binary64 and signed i32, including L=0.
     p.slots.insert(slot);p.safe.insert((object,idx));p.steps.insert(step,(idx,reverse));
     p.compares.insert(cond,(idx,if reverse{None}else{Some(bound)}));
+    if !reverse&&body.iter().any(|x|matches!(x,Inst::OwnedStore{object:id,index,..} if *id==object&&index.reg==idx))
+        &&!body.iter().any(|x|matches!(x,Inst::OwnedLoad{object:id,..} if *id==object)){
+        if let Some(at)=prefix.iter().rposition(|x|matches!(x,Inst::OwnedAlloc{object:id,..} if *id==object)){
+            // Allocation and fill are in one linear block. No read, release,
+            // hidden call, or branch can observe the uninitialized contents.
+            if prefix[at+1..].iter().all(|x|matches!(x,
+                Inst::Number{..}|Inst::Boolean{..}|Inst::SlotInit{..}|Inst::SlotLoad{..}|Inst::SlotStore{..}
+                |Inst::OwnedLength{..}|Inst::Binary{..}|Inst::Unary{..}|Inst::Select{..})){
+                p.zero_elided.insert(object);
+            }
+        }
+    }
 }
 fn walk(xs:&[Inst],all:&[Inst],p:&mut Proofs){for(i,x)in xs.iter().enumerate(){match x{
     Inst::Loop{header,cond,body}=>{inspect(&xs[..i],header,cond.reg,body,all,p);walk(header,all,p);walk(body,all,p);}
