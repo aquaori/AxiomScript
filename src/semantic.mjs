@@ -17,7 +17,7 @@ const schema=(x,at,required,optional=[])=>{
 };
 const exprSpec={
  num:['bits'],bool:['value'],null:[],var:['id'],object:['fields'],array:['items'],typed_array:['items','length'],owned_array:['length'],
- index_or:['object','index','fallback'],get:['object','field'],get_index:['object','index'],record_load:['buffer','index','stride','field'],
+ index_or:['object','index','fallback'],get:['object','field'],get_index:['object','index'],array_get:['object','index'],array_length:['object'],record_load:['buffer','index','stride','field'],
  conditional:['cond','yes','no'],unary:['operator','value'],binary:['operator','left','right'],call:['function','args'],
  vec_size:['id'],vec_get:['id','index','fallback'],vec_pop:['id','fallback'],vec_reduce:['id','function','initial'],map_size:['id'],map_get:['id','key','fallback'],map_has:['id','key'],map_remove:['id','key'],
  get_optional:['object','field','fallback'],has_optional:['object','field']
@@ -28,7 +28,7 @@ const stmtSpec={
  if:['cond','yes','no'],while:['cond','body'],block:['body'],return:['value'],eval:['value'],break:[],continue:[],
  vec_init:['id','items'],vec_push:['id','value'],vec_sort:['id','descending'],map_init:['id'],map_set:['id','key','value'],map_delete:['id','key'],map_clear:['id'],delete_optional:['object','field']
 };
-const unary=new Set(['-','!','~','to_u8','to_u16','to_u32','to_i8','to_i16','to_i32','to_f32']),binary=new Set(['+','-','*','/','%','<','<=','>','>=','===','!==','&&','||','&','|','^','<<','>>','>>>','**','min','max','==','!=']);
+const unary=new Set(['-','!','~','to_u8','to_u16','to_u32','to_i8','to_i16','to_i32','to_f32']),binary=new Set(['+','-','*','/','%','<','<=','>','>=','===','!==','&&','||','&','|','^','<<','>>','>>>','**','min','max','hypot','==','!=']);
 const flags=['mayAllocate','mayFail','mayLoop','mayReturnReference','mayMutateReference'];
 const sets=['reads','writes','calls'];
 const effect=()=>Object.fromEntries([...flags.map(k=>[k,false]),...sets.map(k=>[k,new Set()])]);
@@ -89,6 +89,8 @@ export function analyzeSemanticHIR(hir){
     case 'array':case 'typed_array':array(x.items,at).forEach((v,i)=>sub(v,'items.'+i));if(x.op==='typed_array'&&x.length!==null&&!id(x.length))fail(at,'invalid typed array length');e.mayAllocate=e.mayFail=true;break;
     case 'owned_array':sub(x.length,'length');e.mayAllocate=e.mayFail=true;break;
     case 'get':case 'get_optional':case 'has_optional':sub(x.object,'object');e.reads.add('field:'+field());e.mayFail=true;if(x.op==='get_optional')sub(x.fallback,'fallback');break;
+    case 'array_get':sub(x.object,'object');sub(x.index,'index');e.reads.add('index');e.mayFail=true;break;
+    case 'array_length':sub(x.object,'object');e.reads.add('length');e.mayFail=true;break;
     case 'get_index':sub(x.object,'object');if(!id(x.index))fail(at,'invalid fixed index');e.reads.add('index');e.mayFail=true;break;
     case 'index_or':sub(x.object,'object');sub(x.index,'index');sub(x.fallback,'fallback');e.reads.add('index');e.mayFail=true;break;
     case 'record_load':sub(x.buffer,'buffer');sub(x.index,'index');if(!id(x.stride)||x.stride===0||!id(x.field)||x.field>=x.stride)fail(at,'invalid record layout');e.reads.add('index');e.mayFail=true;break;

@@ -54,7 +54,8 @@ export function summarizeHeapEffects(hir,report){
      if(x.op==='get_optional')return union(new Set([unknown]),sub(x.fallback,'fallback'));
      return new Set([x.op==='has_optional'?scalar:unknown]);
     }
-    case 'get_index':case 'index_or':case 'record_load':{
+    case 'array_length':{const t=sub(x.object,'object');emit(out.reads,t,'length');return new Set([scalar]);}
+    case 'array_get':case 'get_index':case 'index_or':case 'record_load':{
      const t=sub(x.object??x.buffer,'object');emit(out.reads,t,'[]');if(typeof x.index==='object')sub(x.index,'index');
      if(x.op==='index_or')return union(new Set([unknown]),sub(x.fallback,'fallback'));return new Set([unknown]);
     }

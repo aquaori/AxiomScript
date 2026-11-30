@@ -53,7 +53,7 @@ export function inferCheckedJS(ts,file,options,host,initial){
   for(const [k,source] of originals){
    const parsed=ts.createSourceFile(k,source,options.target,true,ts.ScriptKind.JS),patches=[];let ordinal=0;
    for(const n of parsed.statements)if(ts.isFunctionDeclaration(n)){
-    const row=inferred.get(k+':'+ordinal++);if(row)patches.push({at:n.getStart(parsed),text:'/** '+row.params.map(p=>'@param {'+p.type+'} '+p.name).join(' ')+' */\n'});
+    const row=inferred.get(k+':'+ordinal++);if(row)patches.push({at:n.getStart(parsed),text:'\n/** '+row.params.map(p=>'@param {'+p.type+'} '+p.name).join(' ')+' */\n'});
    }
    let text=source;for(const p of patches.reverse())text=text.slice(0,p.at)+p.text+text.slice(p.at);
    if(patches.length)virtual.set(k,text);
