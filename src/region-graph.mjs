@@ -1,3 +1,4 @@
+import {emitClosedGenerator} from './closed-generator.mjs';
 import {proveAppendFold,emitFoldExpression} from './graph-vector-fusion.mjs';
 // G2 experimental region backend. Ordinary typed HIR, no source patterns
 // specific to a benchmark. Reference handles are typed, never raw addresses.
@@ -1076,7 +1077,17 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  const usesGrid=functions.some(f=>f.nativeGrids)||state?.fields.some(f=>f.kind==='grid');
  return {version:1,backend:'region-graph-c',...(state?{state:{className:state.className,fields:state.fields,methods:state.methods,...(state.ctor?{ctor:state.ctor}:{})}}:{}),...(semantic?{semantic}:{}),instrument,feedback,feedbackEvents:trace,hir,functions,c:pre+(chunks.some(c=>c.includes('axs_pow('))?nativePowC:'')+numeric+(functions.some(f=>f.nativeMaps)||state?.fields.some(f=>f.kind==='map')?nativeMapC:'')+((functions.some(f=>f.nativeVectors)||usesGrid||state?.fields.some(f=>f.kind==='vector'))?nativeVectorC:'')+(usesGrid?nativeStableGridC:'')+graphStateC(state)+feedbackCode+(instrument?'typedef struct {size_t objects,resets,peakLive,peakBytes;} AXSGraphStats;\nstatic void axs_graph_peak(AXSGraphStats *s,size_t live,size_t bytes){if(live>s->peakLive)s->peakLive=live;if(bytes>s->peakBytes)s->peakBytes=bytes;}\n':'')+prototypes+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; acyclic scalar calls and bounded internal reference helper specialization; no external references; checked handles; stable grid slot+epoch row identity with explicit move ownership; function/iteration region lifetime and bounded-age ring; not end-to-end formally verified'};
 }
-export function compileRegionGraph(file,{entries,dynamicMaps=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false,nativeVectors=false,inferJS=false,denseArrays=false,projectRoot,projectConfig,...opts}={}){return compileGraphHIR(extractHIR(file,{entries,graphNumeric:true,dynamicMaps,optionalRecords,nativeClasses,finiteStringKeys,nativeVectors,inferJS,denseArrays,projectRoot,projectConfig}),{...opts,referenceLoops:opts.referenceLoops||dynamicMaps});}
+export function compileRegionGraph(file,{entries,dynamicMaps=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false,nativeVectors=false,inferJS=false,denseArrays=false,projectRoot,projectConfig,...opts}={}){
+ let hir;
+ try{hir=extractHIR(file,{entries,graphNumeric:true,dynamicMaps,optionalRecords,nativeClasses,finiteStringKeys,nativeVectors,inferJS,denseArrays,projectRoot,projectConfig});}
+ catch(error){
+  // Separate verified AOT path; never bypass a failed HIR verifier.
+  if(!entries?.length||!nativeVectors||!denseArrays||!(opts.referenceLoops||dynamicMaps)||!String(error.message).includes('unsupported generic, generator or async semantics')||opts.instrument||opts.feedback||opts.localGC||opts.semanticProfile||opts.plan||opts.graphStateClass)throw error;
+  hir=extractHIR(file,{entries,projectRoot,projectConfig,readonlyGraph:'generator'});
+  return {...emitClosedGenerator(hir),hir};
+ }
+ return compileGraphHIR(hir,{...opts,referenceLoops:opts.referenceLoops||dynamicMaps});
+}
 export function linkRegionGraph(result,out,{entry,opt='3',pgoTrain,target='native'}={}){
  if(result.state)fail('stateful Graph requires state link ABI');
  if(target==='wasm'){if(pgoTrain)fail('WASM graph does not support native PGO');return linkWasmGraph(result,out,{entry,opt});}

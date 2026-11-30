@@ -27,8 +27,9 @@ export function emitReadOnlyGraph(hir){
     case 'array':case 'record':{
      const v=tmp('allocate_node(c,'+(x.op==='array'?'ARR':'OBJ')+')');guard();
      for(const p of x.op==='array'?x.items.map(value=>({value})):x.fields){
+      if(p.spread){const a=expr(p.spread);line('if(!record_spread(c,'+v+','+a+'))return undef();');continue;}
       const a=expr(p.value),k=p.key===undefined?'undef()':'string('+bytes(p.key)+','+p.key.length+'u)';
-      line('if(!append(c,'+v+','+k+','+a+'))return undef();');
+      line('if(!'+(x.op==='record'?'record_write':'append')+'(c,'+v+','+k+','+a+'))return undef();');
      }return v;
     }
     case 'new_map':case 'new_set':{
@@ -37,13 +38,25 @@ export function emitReadOnlyGraph(hir){
     case 'lookup':{const a=expr(x.object),b=expr(x.key),v=tmp('lookup(c,'+a+','+b+','+Number(x.mode==='has')+')');guard();return v;}
     case 'minmax':{const a=expr(x.value),v=tmp('minmax(c,'+a+','+Number(x.mode==='max')+')');guard();return v;}
     case 'clone':{const a=expr(x.value),v=tmp('clone_value(c,'+a+')');guard();return v;}
-    case 'map_array':{
+    case 'math':{const a=x.args.map(expr),v=tmp('mathv(c,'+['min','max','trunc','round','floor','ceil','abs','sqrt'].indexOf(x.mode)+','+a[0]+','+(a[1]??'undef()')+')');guard();return v;}
+    case 'sort_array':{
+     const a=expr(x.array),n='sortn'+temp++,i='sorti'+temp++,j='sortj'+temp++,r='sortrow'+temp++;
+     // A sort can only mutate an allocated array, never an imported array.
+     line('RN*'+r+'=owned_node(c,'+a+');if(!'+r+'||'+r+'->tag!=ARR)return fault(c,RO_TYPE);');
+     line('uint32_t '+n+'='+r+'->len;');
+     begin('for(uint32_t '+i+'=1;'+i+'<'+n+';'+i+'++)');
+     line('RV saved='+r+'->values['+i+'];uint32_t '+j+'='+i+';');
+     begin('while('+j+'>0)');line('RV v'+x.left+'='+r+'->values['+j+'-1],v'+x.right+'=saved;');
+     const cmp=expr(x.value);line('if('+cmp+'.tag!=NUM||'+cmp+'.num!='+cmp+'.num)return fault(c,RO_TYPE);if(!('+cmp+'.num>0))break;');
+     line(r+'->values['+j+']='+r+'->values['+j+'-1];--'+j+';');end();line(r+'->values['+j+']=saved;');end();return a;
+    }
+    case 'map_array':case 'filter_array':{
      const a=expr(x.array),v=tmp('allocate_node(c,ARR)'),i='i'+temp++,len='n'+temp++,result='cb'+temp++,label='done'+temp++;
      line('uint32_t '+len+'=array_length(c,'+a+');');guard();
      begin('for(uint32_t '+i+'=0;'+i+'<'+len+';'+i+'++)');
      line('RV v'+x.param+'=array_at(c,'+a+','+i+'),'+result+'=undef();');guard();
      callbackReturns.push({result,label});block(x.body);callbackReturns.pop();
-     line('return fault(c,RO_RESULT);');line(label+':;');line('if(!append(c,'+v+',undef(),'+result+'))return undef();');end();return v;
+     line('return fault(c,RO_RESULT);');line(label+':;');line((x.op==='filter_array'?'if(truth('+result+'))':'')+'if(!append(c,'+v+',undef(),'+(x.op==='filter_array'?'array_at(c,'+a+','+i+')':result)+'))return undef();');end();return v;
     }
     case 'num':return tmp('number(dbits(UINT64_C(0x'+x.bits+')))');
     case 'bool':return tmp('boolean('+Number(x.value)+')');
@@ -70,6 +83,7 @@ export function emitReadOnlyGraph(hir){
    case 'let':line('RV v'+x.id+'='+expr(x.value)+';');break;
    case 'set':line('v'+x.id+'='+expr(x.value)+';');break;
    case 'return':{const v=expr(x.value),cb=callbackReturns.at(-1);if(cb){line(cb.result+'='+v+';goto '+cb.label+';');break;}if(f.ret!=='value')line('if('+v+'.tag!='+tags[f.ret]+')return fault(c,RO_RESULT);');line('return '+v+';');break;}
+   case 'record_set':{const a=expr(x.object),v=expr(x.value);line('if(!record_write(c,'+a+',string('+bytes(x.key)+','+x.key.length+'u),'+v+'))return undef();');break;}
    case 'mut':{const a=x.args.map(expr),mode=['push','set','add','delete'].indexOf(x.mode);line('if(!mutate(c,v'+x.id+','+mode+','+a[0]+','+(a[1]??'undef()')+'))return undef();');break;}
    case 'forof':{const a=expr(x.array),i='i'+temp++;line('(void)array_length(c,'+a+');');guard();begin('for(uint32_t '+i+'=0;'+i+'<array_length(c,'+a+');'+i+'++)');line('RV v'+x.param+'=array_at(c,'+a+','+i+');');guard();block(x.body);end();guard();break;}
    case 'throw':{let i=errors.indexOf(x.message);if(i<0){i=errors.length;errors.push(x.message);}line('return fault(c,'+(1000+i)+');');break;}
@@ -151,7 +165,7 @@ export function linkReadOnlyGraph(result,out,{target='native',opt='3'}={}){
  if(target==='native'){
   const inc=[process.env.AXS_NODE_INCLUDE,path.resolve(path.dirname(process.execPath),'../include/node'),'/usr/include/node','/usr/local/include/node'].filter(Boolean).find(d=>fs.existsSync(path.join(d,'node_api.h')));
   if(!inc)fail('Node-API headers missing');
-  clang([...flags,'-shared','-fPIC','-DNAPI_VERSION=8','-I',inc,src,'-o',out,...(process.platform==='darwin'?['-undefined','dynamic_lookup']:[])]);
+  clang([...flags,'-shared','-fPIC','-DNAPI_VERSION=8','-I',inc,src,'-o',out,...(process.platform==='darwin'?['-undefined','dynamic_lookup']:['-lm'])]);
  }else{
   clang([...flags,'--target=wasm32','-ffreestanding','-fno-builtin','-nostdlib','-Wl,--no-entry',(owned?'-Wl,--max-memory=83886080':'-Wl,--max-memory=33554432'),'-Wl,-z,stack-size=1048576',src,'-o',out]);
   const m=new WebAssembly.Module(fs.readFileSync(out));if(WebAssembly.Module.imports(m).length)fail('unexpected WASM imports');

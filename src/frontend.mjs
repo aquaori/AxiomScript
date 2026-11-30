@@ -1,3 +1,4 @@
+import {lowerClosedGenerator} from './closed-generator.mjs';
 // TypeScript Compiler API frontend. The Rust compiler checks the resulting HIR
 // independently for supported value kinds, control-flow and memory invariants.
 import path from 'node:path';
@@ -517,7 +518,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         }
         ts.forEachChild(n,visitCalls);
       }
-      if(row.unsupported&&!closedGeneric(row))fail(row.n,'selected function requires unsupported generic, generator or async semantics');
+      if(row.unsupported&&!closedGeneric(row)&&!(readonlyGraph==='generator'&&row.n.asteriskToken))fail(row.n,'selected function requires unsupported generic, generator or async semantics');
       visitReferences(row.n);
     }
     activeRows=rows.filter(row=>reachable.has(row.functionName));
@@ -561,6 +562,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     });
     diagnosticFailure(remaining);
   }
+  if(readonlyGraph==='generator')return lowerClosedGenerator({ts,checker,rows:activeRows,funcs,resolve,builtin,fail});
   if(readonlyGraph)return lowerReadOnlyGraph({ts,checker,rows:activeRows,funcs,resolve,constants,staticValues,builtin,fail,owned:readonlyGraph==='owned'});
   function returnKind(n){
     if(n.type)return primitive(n.type)?kind(n.type):project?exactScalar(checker.getTypeFromTypeNode(n.type)):null;

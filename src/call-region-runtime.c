@@ -177,3 +177,32 @@ static int materialize(RC*c,Packet*p,RV a,uint32_t depth){
  }
  return 1;
 }
+static int record_write(RC*c,RV owner,RV key,RV v){
+ RN*n=owned_node(c,owner);if(!n||n->tag!=OBJ||key.tag!=STR){fault(c,RO_TYPE);return 0;}
+ for(uint32_t i=0;i<n->len;i++)if(equal(n->keys[i],key)){n->values[i]=v;return 1;}
+ return append(c,owner,key,v);
+}
+static int record_spread(RC*c,RV dst,RV src){
+ if(nullish(src))return 1;
+ if(src.tag!=OBJ){fault(c,RO_TYPE);return 0;}
+ uint32_t n=length(c,src);for(uint32_t i=0;i<n;i++){
+  RV k=object_key(c,src,i),v=object_value(c,src,i);
+  if(c->status||!record_write(c,dst,k,v))return 0;
+ }return 1;
+}
+static RV mathv(RC*c,int op,RV a,RV b){
+ if(c->status||a.tag!=NUM||(op<2&&b.tag!=NUM))return fault(c,RO_TYPE);
+ double x=a.num,y=b.num;
+ if(op<2){
+  if(x!=x)return a;if(y!=y)return b;
+  if(x==0&&y==0){union{double d;uint64_t u;}p={.d=x},q={.d=y};return number(dbits(op==0?p.u|q.u:p.u&q.u));}
+  return number(op==0?(x<y?x:y):(x>y?x:y));
+ }
+ if(op==2)return number(__builtin_trunc(x));
+ if(op==3){if(x==0||x!=x||__builtin_isinf(x))return a;double f=__builtin_floor(x),r=x-f>=0.5?f+1:f;return number(r==0?__builtin_copysign(0.0,x):r);}
+ if(op==4)return number(__builtin_floor(x));
+ if(op==5)return number(__builtin_ceil(x));
+ if(op==6)return number(__builtin_fabs(x));
+ if(op==7)return number(__builtin_sqrt(x));
+ return fault(c,RO_TYPE);
+}

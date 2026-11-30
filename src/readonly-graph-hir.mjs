@@ -44,6 +44,7 @@ export function lowerReadOnlyGraph({ts,checker,rows,funcs,resolve,constants,stat
    }
    if(owned&&ts.isObjectLiteralExpression(x)){
     return {op:'record',fields:x.properties.map(p=>{
+     if(ts.isSpreadAssignment(p))return {spread:expr(p.expression)};
      if(ts.isPropertyAssignment(p)&&(ts.isIdentifier(p.name)||ts.isStringLiteral(p.name))&&field(p.name.text))return {key:p.name.text,value:expr(p.initializer)};
      if(ts.isShorthandPropertyAssignment(p)&&!p.objectAssignmentInitializer&&field(p.name.text)){
       const l=locals.get(checker.getShorthandAssignmentValueSymbol(p));if(!l)bad(p,'unbound shorthand');return {key:p.name.text,value:{op:'var',id:l.id}};
@@ -77,13 +78,20 @@ export function lowerReadOnlyGraph({ts,checker,rows,funcs,resolve,constants,stat
     if(ts.isIdentifier(callee)&&builtin(callee)&&callee.text==='structuredClone'&&x.arguments.length===1&&!ts.isSpreadElement(x.arguments[0]))return {op:'clone',value:expr(x.arguments[0])};
     if(ts.isPropertyAccessExpression(callee)&&!callee.questionDotToken){
      const receiver=callee.expression,key=callee.name.text;
-     if(ts.isIdentifier(receiver)&&receiver.text==='Math'&&builtin(receiver)&&['min','max'].includes(key)&&x.arguments.length===1&&ts.isSpreadElement(x.arguments[0]))return {op:'minmax',mode:key,value:expr(x.arguments[0].expression)};
+     if(ts.isIdentifier(receiver)&&receiver.text==='Math'&&builtin(receiver)&&builtin(callee.name)){
+      if(['min','max'].includes(key)&&x.arguments.length===1&&ts.isSpreadElement(x.arguments[0]))return {op:'minmax',mode:key,value:expr(x.arguments[0].expression)};
+      if(['min','max','trunc','round','floor','ceil','abs','sqrt'].includes(key)&&!x.arguments.some(ts.isSpreadElement)&&x.arguments.length===(['min','max'].includes(key)?2:1))return {op:'math',mode:key,args:x.arguments.map(y=>expr(y))};
+     }
      if(builtinMethod(x)&&['get','has'].includes(key)&&x.arguments.length===1&&!ts.isSpreadElement(x.arguments[0]))return {op:'lookup',mode:key,object:expr(receiver),key:expr(x.arguments[0])};
-     if(builtinMethod(x)&&key==='map'&&x.arguments.length===1&&ts.isArrowFunction(x.arguments[0])){
-      const cb=x.arguments[0];if(cb.modifiers?.length||cb.parameters.length!==1||cb.parameters[0].initializer)bad(cb,'one nonescaping synchronous callback parameter required');
+     if(builtinMethod(x)&&['map','filter','sort'].includes(key)&&x.arguments.length===1&&ts.isArrowFunction(x.arguments[0])){
+      const cb=x.arguments[0];if(cb.modifiers?.length||cb.parameters.length!==(key==='sort'?2:1)||cb.parameters.some(p=>p.initializer))bad(cb,'one nonescaping synchronous callback parameter required');
       const array=expr(receiver),param=declare(cb.parameters[0],true);
+      if(key==='sort'){
+       if(ts.isBlock(cb.body))bad(cb,'sort comparator requires a pure scalar expression');
+       const right=declare(cb.parameters[1],true);return {op:'sort_array',array,left:param,right,value:expr(cb.body)};
+      }
       const body=ts.isBlock(cb.body)?cb.body.statements.flatMap(stmts):[{op:'return',value:expr(cb.body)}];
-      return {op:'map_array',array,param,body};
+      return {op:key==='map'?'map_array':'filter_array',array,param,body};
      }
     }
    }
@@ -98,6 +106,8 @@ export function lowerReadOnlyGraph({ts,checker,rows,funcs,resolve,constants,stat
    return list.declarations.map(d=>{if(!d.initializer)bad(d,'initializer required');const value=expr(d.initializer),mutable=!(list.flags&ts.NodeFlags.Const),id=declare(d,mutable);return {op:'let',id,mutable,value};});
   }
   function update(x){
+   if(owned&&ts.isBinaryExpression(x)&&x.operatorToken.kind===ts.SyntaxKind.EqualsToken&&ts.isPropertyAccessExpression(x.left)&&!ts.isOptionalChain(x.left)&&field(x.left.name.text))return {op:'record_set',object:expr(x.left.expression),key:x.left.name.text,value:expr(x.right)};
+
    if(owned&&ts.isCallExpression(x)&&ts.isPropertyAccessExpression(x.expression)&&ts.isIdentifier(x.expression.expression)&&!x.questionDotToken&&!x.expression.questionDotToken&&!x.typeArguments&&!x.arguments.some(ts.isSpreadElement)){
     const l=locals.get(resolve(x.expression.expression)),mode=x.expression.name.text;
     if(l&&builtinMethod(x)&&['push','set','add','delete'].includes(mode))return {op:'mut',id:l.id,mode,args:x.arguments.map(expr)};
@@ -168,14 +178,21 @@ export function verifyReadOnlyHIR(hir){
   if(owned)switch(x.op){
    case 'array':case 'new_map':case 'new_set':
     if(!exact(x,['op','items'])||!Array.isArray(x.items)||x.items.length>(x.op==='array'?65536:1))fail('collection allocation');x.items.forEach(sub);return;
+   case 'math':if(!exact(x,['op','mode','args'])||!['min','max','trunc','round','floor','ceil','abs','sqrt'].includes(x.mode)||!Array.isArray(x.args)||x.args.length!==(['min','max'].includes(x.mode)?2:1))fail('math schema');x.args.forEach(sub);return;
    case 'record':{
     if(!exact(x,['op','fields'])||!Array.isArray(x.fields)||x.fields.length>1024)fail('record allocation');const seen=new Set();
-    for(const p of x.fields){if(!exact(p,['key','value'])||!field(p.key)||seen.has(p.key))fail('record field');seen.add(p.key);sub(p.value);}return;
+    for(const p of x.fields){if(exact(p,['spread'])){sub(p.spread);continue;}if(!exact(p,['key','value'])||!field(p.key)||seen.has(p.key))fail('record field');seen.add(p.key);sub(p.value);}return;
    }
    case 'clone':if(!exact(x,['op','value']))fail('clone schema');sub(x.value);return;
    case 'minmax':if(!exact(x,['op','mode','value'])||!['min','max'].includes(x.mode))fail('minmax schema');sub(x.value);return;
    case 'lookup':if(!exact(x,['op','mode','object','key'])||!['get','has'].includes(x.mode))fail('lookup schema');sub(x.object);sub(x.key);return;
-   case 'map_array':{
+   case 'sort_array':{
+    if(!exact(x,['op','array','left','right','value']))fail('sort schema');sub(x.array);
+    const inner=new Map(env);bind(inner,x.left,true);bind(inner,x.right,true);
+    function pure(v){if(!v||!['num','bool','str','null','undef','var','get','index','unary','bin','select','math'].includes(v.op)||v.op==='var'&&v.id!==x.left&&v.id!==x.right)fail('sort comparator must be pure and capture-free');for(const y of Object.values(v)){if(Array.isArray(y))y.forEach(pure);else if(y&&typeof y==='object')pure(y);}}
+    pure(x.value);expression(x.value,inner,f,depth+1);return;
+   }
+   case 'map_array':case 'filter_array':{
     if(!exact(x,['op','array','param','body']))fail('map schema');sub(x.array);const inner=new Map(env);bind(inner,x.param,true);
     if(!block(x.body,inner,f,depth+1))fail('callback must return');return;
    }
@@ -204,6 +221,9 @@ export function verifyReadOnlyHIR(hir){
    if(owned&&x.op==='forof'){
     if(!exact(x,['op','array','param','body']))fail('forof schema');expr(x.array);const inner=new Map(env);bind(inner,x.param,false);block(x.body,inner,f,depth+1);continue;
    }
+   if(owned&&x.op==='record_set'){
+    if(!exact(x,['op','object','key','value'])||!field(x.key))fail('record write schema');expr(x.object);expr(x.value);continue;
+   }
    if(owned&&x.op==='mut'){
     if(!exact(x,['op','id','mode','args'])||!Array.isArray(x.args))fail('mutation schema');
     const k=env.get(x.id),allowed=k==='array'?{push:1}:k==='new_map'?{set:2,delete:1}:k==='new_set'?{add:1,delete:1}:{};
@@ -231,5 +251,5 @@ export function verifyReadOnlyHIR(hir){
  for(const f of hir.functions){const env=new Map();for(const i of f.params)bind(env,i,true);if(owned)for(const d of f.defaults)if(d!==null)expression(d,new Map(),f);block(f.body,env,f);}
  const seen=new Set(),active=new Set();function visit(n){if(seen.has(n))return;if(active.has(n))fail('recursive call graph');active.add(n);for(const to of edges.get(n))visit(to);active.delete(n);seen.add(n);}
  for(const n of defs.keys())visit(n);
- return {functions:hir.functions.length,nodes,ownership:owned?'one bounded call region; mutation only of direct local owners; result materialization':'one immutable call region; no heap writes or reference escapes'};
+ return {functions:hir.functions.length,nodes,ownership:owned?'one bounded call region; mutation only of direct local collections or runtime-checked owned records; result materialization':'one immutable call region; no heap writes or reference escapes'};
 }
