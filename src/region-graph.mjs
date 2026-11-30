@@ -171,6 +171,63 @@ function audit(f,a){
  const env=new Map();for(const p of f.params)decl(p.id,p.kind,env);block(f.body,env,new Set(),0);
  if(defs.size!==a.bindings.size)fail('audit: incomplete binding certificate');
 }
+// Bounded-age analysis for flat, nonescaping reference graphs. A ring is
+// legal only when every reference to the row being reused has disappeared.
+// Age -1 denotes null; max joins conservatively include every prior age.
+function boundedRing(f,a){
+ if(a.schema.length!==1||a.schema[0].fields.some(x=>isRef(x.kind)))return null;
+ const allocations=[],loops=[];
+ function scan(x){if(!x||typeof x!=='object')return;if(x.op==='object')allocations.push(x);if(x.op==='while')loops.push(x);for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(scan):scan(v);}
+ scan(f.body);
+ // scan accepts arrays at the root as well.
+ if(allocations.length!==1||loops.length!==1)return null;
+ const loop=loops[0],allocation=allocations[0];
+ const local=new Set(loop.body.filter(x=>x.op==='let').map(x=>x.id));
+ const refs=[...a.bindings].filter(([,v])=>isRef(v.kind)).map(([id])=>id);
+ const external=refs.filter(id=>!local.has(id));
+ if(!external.length||a.marks.has(loop))return null;
+ const reference=id=>isRef(a.bindings.get(id)?.kind);
+ // Reject conditional reference mutations, nested allocation, or control
+ // exits. Scalar-only branches may observe references but cannot keep them.
+ function scalarBlock(xs){return xs.every(x=>{
+  if(x.op==='if')return scalarBlock(x.yes)&&scalarBlock(x.no);
+  if(x.op==='block')return scalarBlock(x.body);
+  return (x.op==='let'||x.op==='assign')&&!reference(x.id);
+ });}
+ function transfer(header,limit){
+  const ages=new Map(header);let peak=0,allocs=0;
+  for(const x of loop.body){
+   if(x.op==='if'||x.op==='block'){if(!scalarBlock([x]))return null;continue;}
+   if(x.op!=='let'&&x.op!=='assign')return null;
+   if(!reference(x.id))continue;
+   const v=x.value;
+   if(v===allocation){
+    allocs++;
+    // Age every still-referenced row before publishing the new handle.
+    for(const [id,age] of ages)if(age>=0){const n=age+1;if(n>=limit)return null;ages.set(id,n);peak=Math.max(peak,n);}
+    ages.set(x.id,0);
+   }else if(v.op==='null')ages.set(x.id,-1);
+   else if(v.op==='var'&&ages.has(v.id))ages.set(x.id,ages.get(v.id));
+   else return null;
+  }
+  if(allocs!==1)return null;
+  return {next:new Map(external.map(id=>[id,ages.get(id)??-1])),peak};
+ }
+ const initial=new Map(external.map(id=>[id,-1]));let header=initial;
+ for(let i=0;i<65;i++){
+  const t=transfer(header,65);if(!t)return null;
+  const next=new Map(external.map(id=>[id,Math.max(header.get(id),t.next.get(id))]));
+  if(external.every(id=>next.get(id)===header.get(id))){
+   const capacity=t.peak+1;if(capacity>64)return null;
+   // Recheck the inductive invariant at the selected physical capacity.
+   const proof=transfer(header,capacity);
+   if(!proof||external.some(id=>proof.next.get(id)>header.get(id)))return null;
+   return {allocation,capacity,header:[...header],loop};
+  }
+  header=next;
+ }
+ return null;
+}
 function planFor(a,mode,prune){
  if(!['auto','aos','soa'].includes(mode))fail('invalid layout');
  return a.schema.map(s=>{
@@ -198,12 +255,12 @@ function verifyPlan(a,p){
 // Separate checked emitter: all handles are one-based, zero is null,
 // accesses are guarded against the current region extent, all rows fully
 // initialized before publication. No raw addresses cross allocation calls.
-function emitFunction(f,a,p,instrument){
+function emitFunction(f,a,p,instrument,ring,extentChecks){
  const lines=[],line=s=>lines.push(s);let seq=0;
  const temp=(k,s)=>{const v='t'+seq++;line(ct(k)+' '+v+' = '+s+';');return v;};
  const field=(e,k)=>{const t=a.kinds.get(e);if(!t?.startsWith('r'))fail('invalid field base');const i=Number(t.slice(1)),j=p[i].fields.findIndex(f=>f.name===k);if(j<0)fail('unknown field');return [i,j];};
  const cell=(i,j,v)=>p[i].layout==='aos'?'r'+i+'.rows['+v+'-1].f'+j:'r'+i+'.f'+j+'['+v+'-1]';
- const guard=(i,v)=>line('if(!'+v+' || '+v+'>r'+i+'.len){*status=3;goto done;}');
+ const guard=(i,v)=>line('if(!'+v+(extentChecks?' || '+v+'>r'+i+'.len':'')+'){*status=3;goto done;}');
  const expr=e=>{
    const k=a.kinds.get(e);if(!k)fail('expression missing type');
    switch(e.op){
@@ -214,8 +271,15 @@ function emitFunction(f,a,p,instrument){
     case 'object':{
       const i=Number(k.slice(1)),s=p[i],v=new Map();
       for(const f of e.fields)v.set(f.name,expr(f.value));
-      line('if(!grow'+i+'(&r'+i+')){*status=2;goto done;}');
-      const h=temp(k,'++r'+i+'.len');
+      let h;
+      if(ring&&e===ring.allocation){
+        h=temp(k,'ring_cursor+1');
+        line('if('+h+'>r'+i+'.len){if(!grow'+i+'(&r'+i+')){*status=2;goto done;}r'+i+'.len='+h+';}');
+        line('ring_cursor='+h+'=='+ring.capacity+'?0:'+h+';');
+      }else{
+        line('if(!grow'+i+'(&r'+i+')){*status=2;goto done;}');
+        h=temp(k,'++r'+i+'.len');
+      }
       if(instrument){line('stats->objects++;');line('axs_graph_peak(stats,'+p.map(s=>'r'+s.id+'.len').join('+')+','+p.map(s=>'r'+s.id+'.cap*'+(s.layout==='aos'?'sizeof(Row'+s.id+')':(s.fields.filter(f=>f.stored).map(f=>'sizeof('+ct(f.kind)+')').join('+')||'0')).replace(/^/,'(')+')').join('+')+');');}
       for(let j=0;j<s.fields.length;j++)if(s.fields[j].stored)line(cell(i,j,h)+' = '+v.get(s.fields[j].name)+';');
       return h;
@@ -258,41 +322,43 @@ function emitFunction(f,a,p,instrument){
  line(ret+' axs_graph_checked_'+name+'(int *status'+(instrument?', AXSGraphStats *stats':'')+(params.length?', '+params.join(', '):'')+'){');
  line('*status=0; '+ret+' result=0;');if(instrument)line('*stats=(AXSGraphStats){0};');
  for(const s of p)line('Region'+s.id+' r'+s.id+'={0};');
+ if(ring)line('size_t ring_cursor=0;');
  block(f.body);line('*status=4;');line('done:');
  for(const s of p){if(s.layout==='aos')line('free(r'+s.id+'.rows);');else for(let j=0;j<s.fields.length;j++)if(s.fields[j].stored)line('free(r'+s.id+'.f'+j+');');}
  line('return result; }');
  line(ret+' axs_graph_'+name+'('+ (params.join(', ')||'void') +'){int status=0; '+(instrument?'AXSGraphStats stats; ':'')+ret+' v=axs_graph_checked_'+name+'(&status'+(instrument?', &stats':'')+(params.length?', '+f.params.map(x=>'v'+x.id).join(', '):'')+');if(status)abort();return v;}');
  return lines.join('\n');
 }
-function declarations(p){
+function declarations(p,ring){
  const l=[];
  for(const s of p){const i=s.id,stored=s.fields.map((f,j)=>({...f,j})).filter(f=>f.stored);
   if(s.layout==='aos')l.push('typedef struct {'+(stored.map(f=>ct(f.kind)+' f'+f.j+';').join('')||'unsigned char unused;')+'} Row'+i+';');
   l.push('typedef struct {size_t len,cap;'+(s.layout==='aos'?'Row'+i+' *rows;':stored.map(f=>ct(f.kind)+' *f'+f.j+';').join(''))+'} Region'+i+';');
-  l.push('static int grow'+i+'(Region'+i+' *r){if(r->len<r->cap)return 1;if(r->cap>SIZE_MAX/2)return 0;size_t n=r->cap?r->cap*2:32;');
+  l.push('static int grow'+i+'(Region'+i+' *r){if(r->len<r->cap)return 1;if(r->cap>SIZE_MAX/2)return 0;size_t n=r->cap?r->cap*2:'+(ring&&i===0?ring.capacity:32)+';');
   const cols=s.layout==='aos'?[['rows','Row'+i]]:stored.map(f=>['f'+f.j,ct(f.kind)]);
   for(const [name,t] of cols)l.push('if(n>SIZE_MAX/sizeof('+t+'))return 0;'+t+' *p_'+name+'=realloc(r->'+name+',n*sizeof('+t+'));if(!p_'+name+')return 0;r->'+name+'=p_'+name+';');
   l.push('r->cap=n;return 1;}');
  }
  return l.join('\n');
 }
-export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=true}={}){
+export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=true,ringReuse=true,extentChecks=true}={}){
  if(hir.version!==1||hir.inline_functions?.length||!Array.isArray(hir.functions)||!hir.functions.length)fail('unsupported HIR module or reference-valued call');
  if(hir.value_abi?.length)fail('value ABI is not supported by graph backend');
  const functions=[],chunks=[];
  for(const f of hir.functions){
   const a=infer(f);audit(f,a);const p=plan?plan.find(x=>x.name===f.name)?.schemas:planFor(a,layout,prune);
   verifyPlan(a,p);
-  functions.push({name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size});
+  const ring=ringReuse?boundedRing(f,a):null;
+  functions.push({ringCapacity:ring?.capacity??null,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size});
   // Different functions may use different schemas; scope generated helpers
   // via deterministic function prefix, not user-controlled identifiers.
   const prefix='g'+functions.length+'_';
-  const text=declarations(p)+'\n'+emitFunction(f,a,p,instrument);
+  const text=declarations(p,ring)+'\n'+emitFunction(f,a,p,instrument,ring,extentChecks);
   chunks.push(text.replace(/\b(Region\d+|Row\d+|grow\d+)\b/g,prefix+'$1'));
  }
  if(new Set(functions.map(f=>f.name)).size!==functions.length||!functions.some(f=>f.exported))fail('invalid exports');
  const pre='#include <stdint.h>\n#include <stddef.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\nstatic double axs_bits(uint64_t u){double d;memcpy(&d,&u,8);return d;}\nstatic double axs_min(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)||signbit(b)?-0.0:0.0;return a<b?a:b;}\nstatic double axs_max(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)&&signbit(b)?-0.0:0.0;return a>b?a:b;}\n';
- return {version:1,backend:'region-graph-c',instrument,hir,functions,c:pre+(instrument?'typedef struct {size_t objects,resets,peakLive,peakBytes;} AXSGraphStats;\nstatic void axs_graph_peak(AXSGraphStats *s,size_t live,size_t bytes){if(live>s->peakLive)s->peakLive=live;if(bytes>s->peakBytes)s->peakBytes=bytes;}\n':'')+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; no calls or external references; checked handles; function/iteration region lifetime; not end-to-end formally verified'};
+ return {version:1,backend:'region-graph-c',instrument,hir,functions,c:pre+(instrument?'typedef struct {size_t objects,resets,peakLive,peakBytes;} AXSGraphStats;\nstatic void axs_graph_peak(AXSGraphStats *s,size_t live,size_t bytes){if(live>s->peakLive)s->peakLive=live;if(bytes>s->peakBytes)s->peakBytes=bytes;}\n':'')+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; no calls or external references; checked handles; function/iteration region lifetime and bounded-age ring; not end-to-end formally verified'};
 }
 export function compileRegionGraph(file,{entries,...opts}={}){return compileGraphHIR(extractHIR(file,{entries}),opts);}
 export function linkRegionGraph(result,out,{entry,opt='3'}={}){
