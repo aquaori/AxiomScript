@@ -148,5 +148,5 @@ async function main(){
   }
 }
 if(process.argv[1]&&pathToFileURL(path.resolve(process.argv[1])).href===import.meta.url){
-  try{await main();}catch(e){console.error(e.message);process.exitCode=1;}
+  main().catch(e=>{console.error(e.message);process.exitCode=1;});
 }
