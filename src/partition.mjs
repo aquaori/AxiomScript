@@ -8,14 +8,14 @@ import {collectFeedback} from './feedback.mjs';
 import {profileAddon} from './addon-pgo.mjs';
 import {levelConfig,choosePartition,median} from './partition-cost.mjs';
 const require=createRequire(import.meta.url),sha=x=>createHash('sha256').update(x).digest('hex');
-const transpile=(s,file)=>{const r=ts.transpileModule(s,{fileName:file,reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}});if(r.diagnostics?.some(x=>x.category===ts.DiagnosticCategory.Error))throw Error('residual source syntax error');return r.outputText;};
+export const transpile=(s,file)=>{const r=ts.transpileModule(s,{fileName:file,reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}});if(r.diagnostics?.some(x=>x.category===ts.DiagnosticCategory.Error))throw Error('residual source syntax error');return r.outputText;};
 const kind=t=>t?.kind===ts.SyntaxKind.NumberKeyword?'num':t?.kind===ts.SyntaxKind.BooleanKeyword?'bool':null;
 const typeName=k=>k==='num'?'number':'boolean';
 const encode=x=>typeof x==='boolean'?x:Object.is(x,-0)?'-0':String(x);
 const decode=(x,k)=>k==='bool'?x:Number(x);
 const exact=(a,b)=>Object.is(a,b);
 function processRun(bin,args){const r=spawnSync(bin,args,{encoding:'utf8',timeout:120000,maxBuffer:8*1024*1024});if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'exit '+r.status);return r.stdout;}
-function analysis(file,moduleMap){
+export function analysis(file,moduleMap){
  const p=ts.createProgram([file],{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,allowJs:true,checkJs:false,strict:true,types:[],skipLibCheck:true});
  const sf=p.getSourceFile(file),checker=p.getTypeChecker();if(!sf||!ts.isExternalModule(sf))throw Error('partition requires an explicit ESM source module');
  const moduleEdits=[];
@@ -72,7 +72,7 @@ function profileSource(source,rows,prefix){
  const edits=rows.filter(r=>!r.reason).map(r=>({at:r.n.body.getStart()+1,code:prefix+'record('+JSON.stringify(r.name)+',arguments);'}));
  return insert(source,edits)+ '\nexport const '+prefix+'profile='+prefix+'data;\n';
 }
-function insert(source,edits){for(const e of [...edits].sort((a,b)=>b.at-a.at))source=source.slice(0,e.at)+e.code+source.slice(e.end??e.at);return source;}
+export function insert(source,edits){for(const e of [...edits].sort((a,b)=>b.at-a.at))source=source.slice(0,e.at)+e.code+source.slice(e.end??e.at);return source;}
 function collect(file,source,rows,prefix,out,training,digest){
  if(!training||typeof training.entry!=='string'||!Array.isArray(training.args)||training.args.length<4||training.args.length>128||training.args.some(x=>!Array.isArray(x)))throw Error('O4 training requires {entry,args:[...]} with 4..128 argument arrays');
  const signatures=Object.fromEntries(rows.filter(r=>!r.reason).map(r=>[r.name,r.params.map(p=>typeName(p.kind))]));
