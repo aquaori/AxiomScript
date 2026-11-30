@@ -910,7 +910,8 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     if(ts.isIdentifier(value)){
       const fields=recordBindings.get(resolve(value));
       if(fields){
-        if(shape.some(f=>fields.get(f.name)?.kind!==f.kind))fail(value,'persistent record shape mismatch');
+        if(fields.size!==shape.length||[...fields.keys()].some((k,i)=>k!==shape[i].name)||shape.some(f=>fields.get(f.name)?.kind!==f.kind))fail(value,'persistent record shape mismatch');
+        const i=activePersistent.paramSymbols.get(resolve(value));if(i!==undefined)persistentLogical[i].exactOwn=true;
         return {prefix:[],values:shape.map(f=>variable(fields.get(f.name).id))};
       }
     }
@@ -1001,7 +1002,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     let appendBound=0;
     function scan(x,depth=0){
       if(pCall(x)==='push'){if(depth)fail(x,'persistent append in loop/callback lacks a finite reservation proof');appendBound++;}
-      const nextDepth=depth+(ts.isIterationStatement(x,false)||ts.isFunctionLike(x)?1:0);
+      const nextDepth=depth+(ts.isForStatement(x)||ts.isForOfStatement(x)||ts.isForInStatement(x)||ts.isWhileStatement(x)||ts.isDoStatement(x)||ts.isFunctionLike(x)?1:0);
       ts.forEachChild(x,c=>scan(c,nextDepth));
     }
     const state={spec,method,kind,header:next++,data:next++,output:kind==='records'?next++:null,paramSymbols:new Map(n.parameters.map((p,i)=>[resolve(p.name),i]))};
