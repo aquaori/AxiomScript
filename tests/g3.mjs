@@ -122,7 +122,7 @@ try{
    const r=compileRegionGraph(file,{layout,readOnlyMarks,instrument:true});
    assert.equal(r.functions[0].iterationMarks,readOnlyMarks?marks:0,name);
    const src=path.join(dir,'lifetime-'+name+'-'+layout+'-'+readOnlyMarks+'.c'),bin=src.slice(0,-2);
-   fs.writeFileSync(src,r.c+'\n#include <stdio.h>\nint main(int argc,char **argv){if(argc!=2)return 2;int st=0;AXSGraphStats m;double v=axs_graph_checked_run(&st,&m,strtod(argv[1],0));printf("%d %.17g %zu %zu\n",st,v,m.peakLive,m.peakBytes);return 0;}');
+   fs.writeFileSync(src,r.c+'\n#include <stdio.h>\nint main(int argc,char **argv){if(argc!=2)return 2;int st=0;AXSGraphStats m;double v=axs_graph_checked_run(&st,&m,strtod(argv[1],0));printf("%d %.17g %zu %zu\\n",st,v,m.peakLive,m.peakBytes);return 0;}');
    const b=spawnSync(process.env.CLANG||'clang',['-O1','-g','-fno-fast-math','-ffp-contract=off','-fsanitize=address,undefined',src,'-lm','-o',bin],{encoding:'utf8'});assert.equal(b.status,0,b.stderr);
    for(const n of [0,1,3,17,100000]){
     const [st,v,live,bytes]=exec(bin,[n]).split(/\s+/).map(Number);assert.equal(st,0);assert.equal(v,oracle(n),name);checks++;
