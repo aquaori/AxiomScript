@@ -31,6 +31,7 @@ try{
  const layout=native.hir.value_abi[0].params.find(p=>p.kind==='record_array').fields.map(f=>f.name);
  assert.deepEqual(new Set(layout),new Set(['x','y']));
  const ax=require(linkAddon(native,path.join(outDir,'hit.node'),{opt:'3'}));
+ const noInduction=compileIR(file,{...options,induction:false});const axNoInduction=require(linkAddon(noInduction,path.join(outDir,'hit-no-induction.node'),{opt:'3'}));
  const w=(await WebAssembly.instantiate(fs.readFileSync(linkIR(wasm,path.join(outDir,'hit.wasm'),{target:'wasm',opt:'3'})))).instance.exports;
  const pack=points=>Float64Array.from(points.flatMap(p=>layout.map(k=>p[k])));
  let seed=0x41585327;
@@ -60,7 +61,7 @@ try{
   const wi=new Float64Array(w.memory.buffer,base,input.length),wo=new Float64Array(w.memory.buffer,outAt,n),ws=new Float64Array(w.memory.buffer,sharedAt,packed.length);
   wi.set(input);ws.set(packed);
   const resident=()=>{if(w.touchesEraser_batch(base,outAt,n,sharedAt,packed.length)!==0)throw Error('WASM batch failure');};
-  const engines={v8:()=>v8(output),axsNativeBatch:()=>ax.touchesEraser_batch(input,output,packed),axsNativePackAndBatch:()=>ax.touchesEraser_batch(input,output,pack(eraser)),axsWasmResident:resident,axsWasmCopy:()=>{wi.set(input);ws.set(packed);resident();output.set(wo);}};
+  const engines={v8:()=>v8(output),axsNativeBatch:()=>ax.touchesEraser_batch(input,output,packed),axsNativeNoInduction:()=>axNoInduction.touchesEraser_batch(input,output,packed),axsNativePackAndBatch:()=>ax.touchesEraser_batch(input,output,pack(eraser)),axsWasmResident:resident,axsWasmCopy:()=>{wi.set(input);ws.set(packed);resident();output.set(wo);}};
   if(n<=65536)engines.axsNativeScalar=()=>{for(let i=0,j=0;i<n;i++,j+=5)output[i]=Number(ax.touchesEraser(input[j],input[j+1],packed,input[j+2],input[j+3],input[j+4]));};
   for(const [k,f] of Object.entries(engines)){f();assert.deepEqual(k==='axsWasmResident'?wo:output,expected,k);}
   const results=timed(engines,Math.max(1,Math.ceil(131072/n)));

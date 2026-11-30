@@ -7,6 +7,7 @@ on:
       - 'formal/**'
       - 'tests/g12-g14.mjs'
       - 'tests/sdk-platform.mjs'
+      - 'tests/native-map-random.mjs'
       - 'benchmarks/g12-g14/**'
       - '.github/workflows/g12-g14.yml'
   workflow_dispatch:
@@ -29,7 +30,9 @@ jobs:
           cargo build --locked --release --bins
           cargo test --locked --release
       - name: Native reference, Map, SDK and sanitizer tests
-        run: node tests/g12-g14.mjs
+        run: |
+          node tests/g12-g14.mjs
+          node tests/native-map-random.mjs
       - name: Same-host vectorization and native coverage
         run: |
           node benchmarks/g12-g14/run.mjs

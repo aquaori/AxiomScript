@@ -496,5 +496,5 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     }else functions.push({name:functionName,exported,params,ret,body:body(n)});
   }
   const sources=modules.map(src=>({path:path.relative(process.cwd(),src.fileName),sha256:createHash('sha256').update(src.text).digest('hex')}));
-  return {version:1,functions,inline_functions,features:{optionalRecords},dependencies:{sources,imports,selected:entries||null,valueEntries},value_abi:valueAbi};
+  return {version:1,functions,inline_functions,...(optionalRecords?{features:{optionalRecords:true}}:{}),dependencies:{sources,imports,selected:entries||null,valueEntries},value_abi:valueAbi};
 }
