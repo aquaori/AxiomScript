@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {compileIR,linkIR} from '../src/axs.mjs';
 import {interpret} from '../src/interpret.mjs';
+import {spawnSync} from 'node:child_process';
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'axs-math-'));
 try{
  const r=compileIR('examples/math.ts',{target:'wasm'});
@@ -16,6 +17,15 @@ try{
  }
  for(const code of ['export function f(x:number):number{return x**3;}']){
    const p=path.join(dir,'bad.ts');fs.writeFileSync(p,code);assert.throws(()=>compileIR(p));
+ }
+ const native=linkIR(compileIR('examples/math.ts',{entries:['remainder','remainderAssign']}),path.join(dir,'rem-native'),{dispatch:true,opt:'3'});
+ for(const a of vs)for(const b of vs){
+  const args=[a,b].map(x=>Object.is(x,-0)?'-0':String(x));
+  for(const entry of ['remainder','remainderAssign']){
+   const p=spawnSync(native,[entry,...args],{encoding:'utf8',timeout:5000});assert.equal(p.status,0,p.stderr);
+   const s=p.stdout.trim(),v=/^[+-]?nan$/i.test(s)?NaN:/^inf$/i.test(s)?Infinity:/^-inf$/i.test(s)?-Infinity:Number(s);
+   assert(Object.is(v,a%b),entry+' native '+args);count++;
+  }
  }
  const raw=new DataView(new ArrayBuffer(8));let seed=0x9319201;
  const rnd=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return seed>>>0;};

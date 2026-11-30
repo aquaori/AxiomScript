@@ -79,6 +79,14 @@ for(const c of cases){
  const tsApp=write('stress/'+c.id+'.ts',c.source+'\nconsole.log(run(Number(process.argv[2])));');
  const engines={v8:[process.execPath,app]},missing={};
  for(const a of row.attempts)if(a.status==='validated')engines[a.backend]=[a.bin];else missing[a.backend]=a.status;
+ // This is a post-holdout follow-up ablation. The original corpus and
+ // baseline remain frozen; only the optimization switch differs.
+ if(c.family==='nested-lifetime'&&engines.graph){
+  const label='graph-no-readonly-marks';
+  try{const result=compileRegionGraph(file,{entries:['run'],readOnlyMarks:false});
+   engines[label]=[linkRegionGraph(result,path.join(dir,'stress',c.id+'-'+label),{entry:'run',opt:'3'})];
+  }catch(e){missing[label]=msg(e);}
+ }
  for(const [engine,build] of [['bun',()=>{const p=path.join(dir,'stress',c.id+'-bun');run('bun',['build','--compile','--aot',app,'--outfile',p],120000);return [p];}],['scriptc',()=>{const p=path.join(dir,'stress',c.id+'-scriptc');run('scriptc',['build',tsApp,'--optimization=speed','-o',p],120000);return [p];}]]){
   try{engines[engine]=build();}catch(e){missing[engine]=msg(e);}
  }
@@ -90,7 +98,7 @@ for(const c of cases){
     out.results[engine]={wallMs:samples,rssKiB:rss};
     // Native-only 64 MiB virtual-address constraint; do not compare it with
     // V8's reserved virtual address space. An OOM or explicit rejection is recorded.
-    if(engine==='cir'||engine==='graph'){try{const v=parse(run('prlimit',['--as=67108864','--',bin,...args,n],120000));assert(Object.is(v,expected));out.results[engine].native64MiB='validated';}catch(e){out.results[engine].native64MiB=msg(e);}}
+    if(engine==='cir'||engine==='graph'||engine==='graph-no-readonly-marks'){try{const v=parse(run('prlimit',['--as=67108864','--',bin,...args,n],120000));assert(Object.is(v,expected));out.results[engine].native64MiB='validated';}catch(e){out.results[engine].native64MiB=msg(e);}}
    }catch(e){out.missing[engine]=msg(e);}
   }
   console.log('G3_HOLDOUT_STRESS '+JSON.stringify(out));
