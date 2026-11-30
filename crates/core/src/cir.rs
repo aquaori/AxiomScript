@@ -31,6 +31,7 @@ pub enum Inst {
     ReadRef{object:Obj,field:String,value:Value},
     IndexLoad{object:Obj,len:usize,index:Scalar,fallback:Scalar,dst:Scalar},
     IndexStore{object:Obj,len:usize,index:Scalar,value:Scalar},
+    RecordLoad{buffer:Scalar,index:Scalar,stride:usize,field:usize,dst:Scalar},
     BufferLength{buffer:Scalar,dst:Scalar}, BufferLoad{buffer:Scalar,index:Scalar,fallback:Scalar,dst:Scalar}, BufferStore{buffer:Scalar,index:Scalar,value:Scalar},
     Release{roots:Vec<Obj>,drop:Vec<Obj>},
     Call{dst:Scalar,function:String,args:Vec<Scalar>},
