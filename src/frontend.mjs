@@ -34,7 +34,8 @@ export function extractHIR(file) {
   const builtin=n=>checker.getSymbolAtLocation(n)?.declarations?.every(d=>program.isSourceFileDefaultLibrary(d.getSourceFile()));
   const bufferType=n=>!!n&&ts.isTypeReferenceNode(n)&&ts.isIdentifier(n.typeName)&&n.typeName.text==='Float64Array'&&!n.typeArguments&&builtin(n.typeName);
   const primitive=n=>[ts.SyntaxKind.NumberKeyword,ts.SyntaxKind.BooleanKeyword].includes(n?.kind)||bufferType(n);
-  const modules=[],seen=new Set(),imports=[],rows=[],constants=new Map();
+  const modules=[],seen=new Set(),imports=[],rows=[],constants=new Map(),valueFns=new Set(),valueAbi=[];
+  let recordBindings=new Map();
   function visit(src){
     if(seen.has(src))return;seen.add(src);modules.push(src);
     for(const n of src.statements)if(ts.isImportDeclaration(n)){
@@ -62,7 +63,10 @@ export function extractHIR(file) {
     if(nameNode.text.startsWith('__axs_mod_'))fail(n,'reserved function name');
     const functionName=moduleId===0?nameNode.text:'__axs_mod_'+moduleId+'_'+nameNode.text;
     funcs.set(sym,functionName);
-    rows.push({n,source,functionName,exported:source===entry&&!!owner.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword)});
+    const exported=source===entry&&!!owner.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword);
+    const valueABI=exported&&ts.getJSDocTags(owner).some(t=>t.tagName.text==='axsValue')&&n.parameters.some(p=>!primitive(p.type));
+    if(valueABI)valueFns.add(functionName);
+    rows.push({n,source,functionName,exported,valueABI});
   }
   for(const [moduleId,source] of modules.entries()){
    sf=source;
@@ -96,7 +100,7 @@ export function extractHIR(file) {
     if(ts.isNumericLiteral(n))return num(Number(n.text.replaceAll('_','')));
     if(n.kind===ts.SyntaxKind.TrueKeyword||n.kind===ts.SyntaxKind.FalseKeyword)return {op:'bool',value:n.kind===ts.SyntaxKind.TrueKeyword};
     if(n.kind===ts.SyntaxKind.NullKeyword)return {op:'null'};
-    if(ts.isIdentifier(n)){const c=constants.get(resolve(n));return c?structuredClone(c):{op:'var',id:id(n)};}
+    if(ts.isIdentifier(n)){const sym=resolve(n);if(recordBindings.has(sym))fail(n,'value ABI record may only be read through scalar fields');const c=constants.get(sym);return c?structuredClone(c):{op:'var',id:id(n)};}
     if(ts.isNewExpression(n)&&ts.isIdentifier(n.expression)&&n.expression.text==='Float64Array'&&builtin(n.expression)&&!n.typeArguments&&n.arguments?.length===1){
       const arg=n.arguments[0];
       if(fixedIndex(arg))return {op:'typed_array',items:[],length:Number(arg.text)};
@@ -113,7 +117,14 @@ export function extractHIR(file) {
         fail(p,'unsupported object member');
       })};
     }
-    if(ts.isPropertyAccessExpression(n)&&!n.questionDotToken)return {op:'get',object:expr(n.expression),field:name(n.name)};
+    if(ts.isPropertyAccessExpression(n)&&!n.questionDotToken){
+      const record=ts.isIdentifier(n.expression)?recordBindings.get(resolve(n.expression)):null;
+      if(record){
+        const field=record.get(n.name.text);if(!field)fail(n,'unknown scalar value ABI field');
+        return {op:'var',id:field.id};
+      }
+      return {op:'get',object:expr(n.expression),field:name(n.name)};
+    }
     if(ts.isPrefixUnaryExpression(n)&&[ts.SyntaxKind.MinusToken,ts.SyntaxKind.ExclamationToken].includes(n.operator))
       return {op:'unary',operator:n.operator===ts.SyntaxKind.MinusToken?'-':'!',value:expr(n.operand)};
     if(ts.isConditionalExpression(n))return {op:'conditional',cond:expr(n.condition),yes:expr(n.whenTrue),no:expr(n.whenFalse)};
@@ -136,6 +147,7 @@ export function extractHIR(file) {
     if(ts.isCallExpression(n)&&ts.isIdentifier(n.expression)&&!n.questionDotToken&&!n.typeArguments){
       const f=funcs.get(resolve(n.expression));
       if(!f)fail(n,'only statically resolved local scalar function calls are supported');
+      if(valueFns.has(f))fail(n,'value ABI exports are host entry points, not internal callees');
       return {op:'call',function:f,args:n.arguments.map(expr)};
     }
     fail(n,'unsupported expression '+ts.SyntaxKind[n.kind]);
@@ -211,17 +223,35 @@ export function extractHIR(file) {
   }
   const functions=[],inline_functions=[];
   const body=n=>ts.isBlock(n.body)?stmts(n.body):[node(n.body,{op:'return',value:expr(n.body)})];
-  for(const {n,source,functionName,exported} of rows){
-    sf=source;
+  for(const {n,source,functionName,exported,valueABI} of rows){
+    sf=source;recordBindings=new Map();
     const ret=returnKind(n);
     if(!exported&&(!ret||n.parameters.some(p=>!primitive(p.type)))){
       const params=n.parameters.map(p=>{if(!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken)fail(p,'unsupported inline parameter');return id(p.name);});
       inline_functions.push({name:functionName,params,body:body(n)});continue;
     }
-    const params=n.parameters.map(p=>{
+    const logical=[];
+    const params=n.parameters.flatMap(p=>{
       if(!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken)fail(p,'unsupported parameter');
-      return {id:id(p.name),kind:kind(p.type)};
+      if(primitive(p.type)){
+        const k=kind(p.type);logical.push({kind:k});return [{id:id(p.name),kind:k}];
+      }
+      if(!valueABI||!p.type)fail(p,'object boundary requires explicit @axsValue scalar-record ABI');
+      const t=checker.getTypeAtLocation(p.name);
+      const props=checker.getPropertiesOfType(t);
+      if(!(t.flags&ts.TypeFlags.Object)||checker.getSignaturesOfType(t,ts.SignatureKind.Call).length||checker.getIndexInfosOfType(t).length||!props.length||props.length>32)fail(p,'value ABI requires a fixed scalar record of 1..32 fields');
+      const fields=new Map();
+      for(const f of props){
+        const key=f.getName(),ft=checker.getTypeOfSymbolAtLocation(f,p);
+        const k=ft.flags===ts.TypeFlags.Number?'num':ft.flags===ts.TypeFlags.Boolean?'bool':null;
+        if(!k||f.flags&ts.SymbolFlags.Optional||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(key)||key==='__proto__')fail(p,'value ABI fields must be required number or boolean data');
+        fields.set(key,{id:next++,kind:k});
+      }
+      recordBindings.set(resolve(p.name),fields);
+      logical.push({kind:'record',fields:[...fields].map(([name,v])=>({name,kind:v.kind}))});
+      return [...fields.values()];
     });
+    if(valueABI)valueAbi.push({name:functionName,params:logical,ret});
     if(!ret)fail(n,'exported functions require number or boolean return');
     if(loopReturn(n.body)&&(ret==='num'||ret==='bool')){
       early={flag:next++,result:next++};
@@ -230,5 +260,5 @@ export function extractHIR(file) {
     }else functions.push({name:functionName,exported,params,ret,body:body(n)});
   }
   const sources=modules.map(src=>({path:path.relative(process.cwd(),src.fileName),sha256:createHash('sha256').update(src.text).digest('hex')}));
-  return {version:1,functions,inline_functions,dependencies:{sources,imports}};
+  return {version:1,functions,inline_functions,dependencies:{sources,imports},value_abi:valueAbi};
 }
