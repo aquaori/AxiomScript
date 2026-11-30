@@ -675,3 +675,8 @@ Replace +0.3× with +100% relative improvement, independently in at least three 
 ## G22 weak-path performance milestone (2026-11-30)
 
 - [Detailed evidence and reproducible options](G22-Weak-Path-Performance-2026-11-30.md). The revised +100% gate is met by **three** independently measured below-V8 capabilities, all qualifying on native implementations: 12 closure recurrence cases 2.081–2.644x prior; original cellsForBounds dynamic array output 3.873–3.945x prior; original touchesEraser checked record-array input 2.482–2.740x prior on frozen cases, 2.329–2.666x on long paths. Compare strongest previous applicable ABI; no batch-resident substitution. Do not count matrix, DirtyRegionSet or bitwise as additional wins. Full Scene restoration and real-source coverage gates not met. Prior complete regression set f44e37c green, 5ab757e G18 passed, latest 32a9338 follow-up runs not all completed at documentation. Continue weakest stateful/record-input full logical workloads and real-source coverage. No main merge/release.
+
+
+## G23 local Scene ABI and semantics (2026-11-30)
+
+- [Implementation and evidence](G23-Scene-ABI-Semantics-2026-11-30.md). Graph numeric search/deletion, Math.imul, checked typed snapshots, scalar projections, call-scoped identity witnesses. Frozen census 19 -> 23/70 links, same 312 callable inventory. Four new original functions, 34110 passing differential assertions. Local regressions passed; remote CI not yet certified. No new stop gate: full restoration/throughput and independent real-source coverage not established, no comparable prior native performance baseline for new functions. Continue mutable closures, nested dynamic state and full logical operations. No main merge/release.

@@ -9,6 +9,29 @@ static int axs_vec_get(const AXSVector *v,double i,double *out){
  if(!(i>=0 && i<(double)v->len) || trunc(i)!=i)return 0;*out=v->data[(size_t)i];return 1;
 }
 static int axs_vec_pop(AXSVector *v,double *out){if(!v->len)return 0;*out=v->data[--v->len];return 1;}
+// ToIntegerOrInfinity and relative index normalization, with no
+// float-to-integer conversion until the value is inside the vector.
+static size_t axs_vec_start(size_t len,double start){
+ if(isnan(start))return 0;
+ start=trunc(start);
+ if(start<0){if(start<=-(double)len)return 0;return (size_t)((double)len+start);}
+ if(start>=(double)len)return len;
+ return (size_t)start;
+}
+static double axs_vec_search(const AXSVector *v,double value,double start,int sameValueZero){
+ for(size_t i=axs_vec_start(v->len,start);i<v->len;i++){
+  double x=v->data[i];if(x==value||(sameValueZero&&isnan(x)&&isnan(value)))return (double)i;
+ }
+ return -1;
+}
+static void axs_vec_splice(AXSVector *v,double start,double count){
+ size_t i=axs_vec_start(v->len,start),remaining=v->len-i;
+ if(isnan(count)||count<=0||!remaining)return;
+ count=trunc(count);size_t n=count>=(double)remaining?remaining:(size_t)count;
+ if(!n)return;
+ if(remaining>n)memmove(v->data+i,v->data+i+n,(remaining-n)*sizeof(double));
+ v->len-=n;
+}
 // Stable numeric order. NaN breaks comparator consistency for a-b;
 // explicitly reject this domain instead of silently choosing V8-specific
 // ordering. +/-Inf and signed zero retain standard stable equality.

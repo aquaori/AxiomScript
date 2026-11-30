@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {createRequire} from 'node:module';import {compileIR,linkIR} from '../src/axs.mjs';import {linkAddon} from '../src/addon.mjs';
 const require=createRequire(import.meta.url),dir=fs.mkdtempSync(path.join(os.tmpdir(),'axs-bitwise-'));let checks=0;
 try{
- const ops={and:(x,y)=>x&y,or:(x,y)=>x|y,xor:(x,y)=>x^y,shl:(x,y)=>x<<y,shr:(x,y)=>x>>y,ushr:(x,y)=>x>>>y,not:(x,y)=>~x,chain:(x,y)=>((x^y)>>>1)|((~x)<<y)};
- const syntax={and:'x&y',or:'x|y',xor:'x^y',shl:'x<<y',shr:'x>>y',ushr:'x>>>y',not:'~x',chain:'((x^y)>>>1)|((~x)<<y)'};
+ const ops={and:(x,y)=>x&y,or:(x,y)=>x|y,xor:(x,y)=>x^y,shl:(x,y)=>x<<y,shr:(x,y)=>x>>y,ushr:(x,y)=>x>>>y,not:(x,y)=>~x,imul:(x,y)=>Math.imul(x,y),chain:(x,y)=>((x^y)>>>1)|((~x)<<y)};
+ const syntax={and:'x&y',or:'x|y',xor:'x^y',shl:'x<<y',shr:'x>>y',ushr:'x>>>y',not:'~x',imul:'Math.imul(x,y)',chain:'((x^y)>>>1)|((~x)<<y)'};
  const file=path.join(dir,'bit.ts');fs.writeFileSync(file,Object.entries(syntax).map(([name,expr])=>'export function '+name+'(x:number,y:number):number{return '+expr+';}').join('\n'));
  const opts={nativeBitwise:true,semanticAudit:true},c=compileIR(file,opts),w=compileIR(file,{...opts,target:'wasm'});assert.deepEqual(c.cir,w.cir);
  const n=require(linkAddon(c,path.join(dir,'bit.node'),{opt:'3'})),z=(await WebAssembly.instantiate(fs.readFileSync(linkIR(w,path.join(dir,'bit.wasm'),{target:'wasm',opt:'3'}))));

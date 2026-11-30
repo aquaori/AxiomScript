@@ -3,7 +3,7 @@
 export function aggregateBatchSpecs(exports,valueABI=[]){
  const specs=[];
  for(const e of valueABI){
-  const o=e.output;if(!o||!['tuple','record'].includes(o.kind))continue;
+  const o=e.output;if(!o||e.identityPairs?.length||!['tuple','record'].includes(o.kind))continue;
   const f=exports.find(f=>f.name===e.name);if(!f)throw Error('missing aggregate export');
   if(!e.params.every(p=>['num','bool','tuple','record'].includes(p.kind)))continue;
   const lanes=e.params.flatMap(p=>p.fields?p.fields.map(f=>f.kind):[p.kind]);

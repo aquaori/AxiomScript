@@ -43,6 +43,11 @@ export function emitValueFunction(f,i,{reuseResultBuffer=false,wasm=false,dynami
  const o=f.output,name='fn'+i,call='native'+i,prefix=['const '+call+'=raw['+JSON.stringify(f.name)+'];'];
  for(const [j,p] of f.params.entries()){
   const v=params[j];
+  if(p.kind==='typed_snapshot'){
+   const pack='typedPack'+j;lines.push('const '+pack+'=typedSnapshot('+v+','+JSON.stringify(p.type)+');');
+   if(wasm){const cap='typedCap'+i+'_'+j,scratch='typedScratch'+i+'_'+j;prefix.push('let '+cap+'=128,'+scratch+'=reserve('+cap+');');lines.push('if('+pack+'.length>'+cap+'){'+scratch+'=resize('+scratch+','+pack+'.length);'+cap+'='+pack+'.length;}view('+scratch+','+cap+').set('+pack+');');args.push(scratch,pack+'.length');}else args.push(pack);
+   continue;
+  }
   if(p.kind==='record_array'){
    // The previous ABI validates every element and every declared field
    // before entering native code. Keep that exact check, but remove the
@@ -68,6 +73,7 @@ export function emitValueFunction(f,i,{reuseResultBuffer=false,wasm=false,dynami
   }
   const s=emitSnapshot(p,v,'p'+j,{lookup});if(!s)return null;if(wasm&&['num','bool'].includes(p.kind))lines.push('if(typeof '+v+'!=='+JSON.stringify(p.kind==='num'?'number':'boolean')+')throw new TypeError("AXS scalar argument");');lines.push(...s.lines);args.push(...s.args);
  }
+ for(const pair of f.identityPairs??[])args.push('('+params[pair.left]+'==='+params[pair.right]+')');
  if(!o)lines.push('return '+call+'('+args.join(',')+')'+(wasm&&f.ret==='bool'?'!==0':'')+';');
  else if(o.kind==='numeric_array'){
   // Same two-pass prefix protocol and maximum length as generic ABI.

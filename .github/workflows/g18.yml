@@ -42,6 +42,9 @@ jobs:
           node tests/g22-residue.mjs
           node tests/g22-bitwise.mjs
           node tests/g22-record-array.mjs
+          node tests/g23-typed-snapshot.mjs
+          node tests/g23-projected-record.mjs
+          node tests/g23-identity.mjs
           npm run test:ir
   corpus:
     runs-on: ubuntu-latest

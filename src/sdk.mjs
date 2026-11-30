@@ -66,7 +66,7 @@ export function buildSDK(file,out,{backend='cir',entries,valueEntries,opt='3',tr
  if(triple&&simd)throw Error('cross SDK cannot use host SIMD flags');
  out=path.resolve(out);fs.mkdirSync(out,{recursive:true});
  const hir=backend==='cir'?extractHIR(file,{entries,valueEntries,boundedMaps:true,narrowArrays,projectRoot,projectConfig,inferJS}):null;
- const hasAggregate=hir?.value_abi?.some(f=>f.output);
+ const hasAggregate=hir?.value_abi?.some(f=>f.output||f.identityPairs?.length);
  const r=backend==='cir'?compileHIR(hir,{batch:!hasAggregate,scalarInline:true,joint:true,semanticAudit:true}):compileRegionGraph(file,{entries,dynamicMaps,referenceLoops,optionalRecords,nativeClasses,finiteStringKeys,nativeVectors,integerStorage:true,projectRoot,projectConfig,inferJS});
  if(backend==='cir')invoke(['--verify-cir'],JSON.stringify(r.cir));
  if(triple&&(r.checked_native||r.exports.some(f=>f.params.includes('buffer'))||/\b(?:malloc|free)\b/.test(r.llvm)))throw Error('cross SDK only supports freestanding unchecked CIR');

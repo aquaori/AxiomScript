@@ -2,6 +2,7 @@
 // values are validated before conversion; native engine never invokes JS.
 // Heap scratch is private, monotonically assigned, and disjoint from stack.
 import fs from 'node:fs';import path from 'node:path';
+import {typedSnapshotSource} from './typed-snapshot.mjs';
 import {emitValueFunction,emitPersistentMethod} from './static-facade.mjs';
 export function writeWasmValueFacade(result,out,{lookup=false,suffix=''}={}){
  const specs=result.hir?.value_abi??[];if(!specs.length)return;
@@ -13,6 +14,7 @@ export function writeWasmValueFacade(result,out,{lookup=false,suffix=''}={}){
  "const module=new WebAssembly.Module(fs.readFileSync(new URL("+JSON.stringify('./'+path.basename(out))+",import.meta.url)));",
  "if(WebAssembly.Module.imports(module).length)throw new Error('AXS WASM imports forbidden');",
  "const raw=new WebAssembly.Instance(module).exports;",
+ ...(specs.some(f=>f.params.some(p=>p.kind==='typed_snapshot'))?[typedSnapshotSource]:[]),
  "let cursor=Number(raw.__heap_base?.value);const base=cursor;",
  "const regions=new Map(),views=new Map(),free=[];",
  "function ensure(end){if(!Number.isSafeInteger(base)||base<0||base%8||!(raw.memory instanceof WebAssembly.Memory))throw new Error('AXS WASM memory ABI');if(!Number.isSafeInteger(end)||end<base||end-base>128*1024*1024||end>0x7fffffff)throw new RangeError('AXS WASM scratch capacity');if(end>raw.memory.buffer.byteLength)raw.memory.grow(Math.ceil((end-raw.memory.buffer.byteLength)/65536));}",

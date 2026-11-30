@@ -157,11 +157,11 @@ impl<'a> Emitter<'a>{
                     let (op,bound)=if let Some(r)=len{("slt",format!("%i{r}"))}else{("sge","0".into())};
                     self.line(format!("%r{} = icmp {op} i32 %i{index}, {bound}",dst.reg));continue;
                 }
-                if matches!(operator.as_str(),"&"|"|"|"^"|"<<"|">>"|">>>"){
+                if matches!(operator.as_str(),"&"|"|"|"^"|"<<"|">>"|">>>"|"imul"){
                     let a=self.fresh();let b=self.fresh();let res=self.fresh();
                     self.line(format!("%t{a} = call i32 @axs_to_uint32(double %r{})",left.reg));
                     self.line(format!("%t{b} = call i32 @axs_to_uint32(double %r{})",right.reg));
-                    let op=match operator.as_str(){"&"=>"and","|"=>"or","^"=>"xor","<<"=>"shl",">>"=>"ashr",">>>"=>"lshr",_=>unreachable!()};
+                    let op=match operator.as_str(){"&"=>"and","|"=>"or","^"=>"xor","<<"=>"shl",">>"=>"ashr",">>>"=>"lshr","imul"=>"mul",_=>unreachable!()};
                     let rhs=if matches!(operator.as_str(),"<<"|">>"|">>>"){let t=self.fresh();self.line(format!("%t{t} = and i32 %t{b}, 31"));t}else{b};
                     self.line(format!("%t{res} = {op} i32 %t{a}, %t{rhs}"));
                     self.line(format!("%r{} = {} i32 %t{res} to double",dst.reg,if operator==">>>"{"uitofp"}else{"sitofp"}));continue;

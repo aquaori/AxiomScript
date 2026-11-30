@@ -10,7 +10,7 @@ import {compileIR,linkIR} from '../../src/axs.mjs';
 import {linkAddon} from '../../src/addon.mjs';
 import {compileRegionGraph,linkRegionGraph} from '../../src/region-graph.mjs';
 const graph={dynamicMaps:true,optionalRecords:true,nativeClasses:true,finiteStringKeys:true,nativeVectors:true,inferJS:true,denseArrays:true,referenceLoops:true,integerStorage:true,guardedIntegers:true,semanticAudit:true};
-const cir={boundedMaps:true,narrowArrays:true,inferJS:true,scalarInline:true,joint:true,semanticAudit:true};
+const cir={boundedMaps:true,narrowArrays:true,nativeBitwise:true,inferJS:true,scalarInline:true,joint:true,semanticAudit:true};
 if(process.argv[2]==='--worker'){
  const [backend,file,entry,abi,out,projectRoot,projectConfig]=process.argv.slice(3);
  let compiled=false;
@@ -18,7 +18,7 @@ if(process.argv[2]==='--worker'){
   const options={entries:[entry],projectRoot,projectConfig};
   const c=backend==='graph'?compileRegionGraph(file,{...graph,...options}):compileIR(file,{...cir,...options,...(abi==='record'?{valueEntries:[entry]}:{})});
   compiled=true;
-  const needsAddon=backend==='cir'&&c.hir?.value_abi?.some(f=>f.output||f.params?.some(p=>p.kind==='record_array'||p.kind==='buffer'));
+  const needsAddon=backend==='cir'&&c.hir?.value_abi?.some(f=>f.output||f.params?.some(p=>p.kind==='record_array'||p.kind==='typed_snapshot'||p.kind==='buffer'));
   const exe=backend==='graph'?linkRegionGraph(c,out,{entry}):needsAddon?linkAddon(c,out+'.node',{opt:'3'}):linkIR(c,out,{entry});
   console.log('PROJECT_WORKER '+JSON.stringify({ok:true,compiled,backend,abi,exe,functions:(c.hir?.functions??[]).map(f=>f.name),dependencies:c.hir?.dependencies??null}));
  }catch(e){console.log('PROJECT_WORKER '+JSON.stringify({ok:false,compiled,backend,abi,error:String(e.message??e).slice(0,6000)}));}

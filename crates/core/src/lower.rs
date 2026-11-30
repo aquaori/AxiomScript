@@ -380,7 +380,7 @@ impl Lower<'_>{
                 let a=scalar(a)?;let b=scalar(b)?;
                 if a.kind!=b.kind{return err("binary type mismatch");}
                 let k=match (op,a.kind){
-                    ("+"|"-"|"*"|"/"|"%"|"min"|"max"|"&"|"|"|"^"|"<<"|">>"|">>>",Kind::Num)=>Kind::Num,
+                    ("+"|"-"|"*"|"/"|"%"|"min"|"max"|"&"|"|"|"^"|"<<"|">>"|">>>"|"imul",Kind::Num)=>Kind::Num,
                     ("&&"|"||",Kind::Bool)=>Kind::Bool,
                     ("<"|">"|"<="|">=",Kind::Num)=>Kind::Bool,
                     ("==="|"!==",_)=>Kind::Bool,

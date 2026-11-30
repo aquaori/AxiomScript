@@ -9,6 +9,9 @@ on:
       - 'benchmarks/aevia/project-kernels.mjs'
       - 'benchmarks/aevia/project-aggregates.mjs'
       - 'benchmarks/aevia/project-persistent.mjs'
+      - 'benchmarks/aevia/project-binary.mjs'
+      - 'benchmarks/aevia/project-projected.mjs'
+      - 'benchmarks/aevia/project-identity.mjs'
       - '.github/workflows/scene-audit.yml'
   workflow_dispatch:
 permissions:
@@ -43,6 +46,12 @@ jobs:
         run: node benchmarks/aevia/record-array-performance.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/scene-audit/record-array
       - name: Original persistent class state machine
         run: node benchmarks/aevia/project-persistent.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/scene-audit/persistent
+      - name: Original binary checksum differential tests
+        run: node benchmarks/aevia/project-binary.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/scene-audit/binary
+      - name: Original projected record differential tests
+        run: node benchmarks/aevia/project-projected.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/scene-audit/projected
+      - name: Original reference equality differential tests
+        run: node benchmarks/aevia/project-identity.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/scene-audit/identity
       - name: Audit complete frozen Scene directory
         run: node benchmarks/project-audit/run.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/scene-audit
       - uses: actions/upload-artifact@v4

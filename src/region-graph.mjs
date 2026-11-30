@@ -43,7 +43,7 @@ function lowerDenseArrays(hir,enabled){
  }
  return {...hir,functions:lower(hir.functions),inline_functions:lower(hir.inline_functions??[])};
 }
-const bitOps={'&':'and','|':'or','^':'xor','<<':'shl','>>':'shr','>>>':'ushr'};
+const bitOps={'&':'and','|':'or','^':'xor','<<':'shl','>>':'shr','>>>':'ushr','imul':'imul'};
 // Region-preserving specialization of internal reference helpers. This is
 // bounded HIR inlining, not a reference ABI across separately compiled code.
 function expandReferenceHelpers(hir,inlineScalar,hotCalls=null,referenceLoops=false){
@@ -85,7 +85,7 @@ function expandReferenceHelpers(hir,inlineScalar,hotCalls=null,referenceLoops=fa
    return {op:'inline',callee:h.name,params:h.params.map(id=>locals.get(id)),args,body:expanded,result,paramKinds:h.paramKinds,retKind:h.retKind};
   }
   const y=Object.fromEntries(Object.entries(x).map(([k,v])=>[k,clone(v,map,stack)]));
-  if(map&&['let','declare','assign','var','map_init','map_set','map_delete','map_get','map_size','map_has','map_remove','map_clear','vec_init','vec_push','vec_sort','vec_size','vec_get','vec_pop','vec_reduce'].includes(x.op)){
+  if(map&&['let','declare','assign','var','map_init','map_set','map_delete','map_get','map_size','map_has','map_remove','map_clear','vec_init','vec_push','vec_sort','vec_size','vec_get','vec_pop','vec_reduce','vec_search','vec_splice'].includes(x.op)){
    if(!map.has(x.id))fail('reference helper uses external local');
    y.id=map.get(x.id);
   }
@@ -176,6 +176,7 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks){
     case 'bool':if(typeof e.value!=='boolean')fail('invalid bool');bind(t,'bool');break;
     case 'null':ref(t);break;
     case 'var':if(!env.has(e.id)||['map','vector'].includes(root(vars.get(e.id).t).k))fail('unknown or out-of-scope variable');unify(t,vars.get(e.id).t);break;
+    case 'vec_search':{if(!env.has(e.id)||root(vars.get(e.id).t).k!=='vector'||!['indexOf','includes'].includes(e.mode))fail('invalid vector search');bind(t,e.mode==='includes'?'bool':'num');bind(sub(e.value),'num');bind(sub(e.start),'num');break;}
     case 'vec_size':case 'vec_get':case 'vec_pop':case 'vec_reduce':{if(!env.has(e.id)||root(vars.get(e.id).t).k!=='vector')fail('vector not in scope');bind(t,'num');if(e.op==='vec_get')bind(sub(e.index),'num');if(e.op==='vec_get'||e.op==='vec_pop')bind(sub(e.fallback),'num');if(e.op==='vec_reduce'){bind(sub(e.initial),'num');const sig=signatures.get(e.function);if(!sig||sig.ret!=='num'||sig.params.length!==2||sig.params.some(k=>k!=='num'))fail('invalid vector reducer');}break;}
     case 'map_size':case 'map_get':case 'map_has':case 'map_remove':if(!env.has(e.id)||root(vars.get(e.id).t).k!=='map')fail('map not in scope');bind(t,['map_has','map_remove'].includes(e.op)?'bool':'num');if(e.op!=='map_size')bind(sub(e.key),'num');if(e.op==='map_get')bind(sub(e.fallback),'num');break;
     case 'object':{
@@ -208,6 +209,7 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks){
      switch(x.op){
       case 'let':declare(x.id,sub(x.value),!!x.mutable,env);break;
       case 'vec_init':if(!Array.isArray(x.items))fail('invalid vector initializer');for(const v of x.items)bind(sub(v),'num');declare(x.id,bind(tv(),'vector'),false,env);break;
+      case 'vec_splice':if(!env.has(x.id)||root(vars.get(x.id).t).k!=='vector')fail('vector not in scope');bind(sub(x.start),'num');bind(sub(x.count),'num');break;
       case 'vec_sort':if(!env.has(x.id)||root(vars.get(x.id).t).k!=='vector'||typeof x.descending!=='boolean')fail('invalid vector sort');break;
       case 'vec_push':if(!env.has(x.id)||root(vars.get(x.id).t).k!=='vector')fail('vector not in scope');bind(sub(x.value),'num');break;
       case 'map_init':declare(x.id,bind(tv(),'map'),false,env);break;
@@ -293,6 +295,7 @@ function audit(f,a,signatures){
    case 'bool':same(t,'bool');break;
    case 'null':if(!isRef(t))fail('audit: null kind');break;
    case 'var':if(!env.has(x.id)||forbidden.has(x.id)||['map','vector'].includes(env.get(x.id)))fail('audit: invalid reference scope');same(t,env.get(x.id));break;
+   case 'vec_search':same(env.get(x.id),'vector');if(!['indexOf','includes'].includes(x.mode))fail('audit: invalid vector search mode');same(t,x.mode==='includes'?'bool':'num');same(sub(x.value),'num');same(sub(x.start),'num');break;
    case 'vec_size':case 'vec_get':case 'vec_pop':case 'vec_reduce':{same(env.get(x.id),'vector');same(t,'num');if(x.op==='vec_get')same(sub(x.index),'num');if(x.op==='vec_get'||x.op==='vec_pop')same(sub(x.fallback),'num');if(x.op==='vec_reduce'){same(sub(x.initial),'num');const sig=signatures.get(x.function);if(!sig||sig.ret!=='num'||sig.params.length!==2||sig.params.some(k=>k!=='num'))fail('audit: invalid vector reducer');}break;}
    case 'map_size':case 'map_get':case 'map_has':case 'map_remove':same(env.get(x.id),'map');same(t,['map_has','map_remove'].includes(x.op)?'bool':'num');if(x.op!=='map_size')same(sub(x.key),'num');if(x.op==='map_get')same(sub(x.fallback),'num');break;
    case 'object':{
@@ -328,6 +331,7 @@ function audit(f,a,signatures){
    switch(x.op){
     case 'let':decl(x.id,sub(x.value),env);break;
     case 'vec_init':for(const v of x.items)same(sub(v),'num');decl(x.id,'vector',env);break;
+    case 'vec_splice':same(env.get(x.id),'vector');same(sub(x.start),'num');same(sub(x.count),'num');break;
     case 'vec_sort':same(env.get(x.id),'vector');if(typeof x.descending!=='boolean')fail('audit: invalid sort direction');break;
     case 'vec_push':same(env.get(x.id),'vector');same(sub(x.value),'num');break;
     case 'map_init':decl(x.id,'map',env);break;
@@ -692,6 +696,7 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
     case 'bool':return temp(k,e.value?'1':'0');
     case 'null':return temp(k,'0');
     case 'var':return temp(k,'v'+e.id,exact(e));
+    case 'vec_search':{const v=expr(e.value),s=expr(e.start),includes=e.mode==='includes';return temp(k,'axs_vec_search(&vec'+e.id+','+nv(e.value,v)+','+nv(e.start,s)+','+(includes?1:0)+')'+(includes?'>=0':''));}
     case 'vec_size':return temp(k,'(double)vec'+e.id+'.len');
     case 'vec_get':case 'vec_pop':{const index=e.op==='vec_get'?expr(e.index):null,v=temp(k,'0');line('if(!axs_vec_'+(e.op==='vec_get'?'get':'pop')+'(&vec'+e.id+','+(index!==null?nv(e.index,index)+',':'')+'&'+v+')){');line(v+' = '+expr(e.fallback)+';');line('}');return v;}
     case 'vec_reduce':{if(instrument)fail('instrumented vector reducer unsupported');const init=expr(e.initial),v=temp(k,init),i='vi'+seq++;line('for(size_t '+i+'=0;'+i+'<vec'+e.id+'.len;'+i+'++){');line(v+'=axs_graph_checked_'+e.function+'(status,'+v+',vec'+e.id+'.data['+i+']);if(*status)goto done;');line('}');return v;}
@@ -737,6 +742,7 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
       }
       if(Object.hasOwn(bitOps,op)){
        const a=u32(e.left,l),b=u32(e.right,r);
+       if(op==='imul')return temp(k,(integerStorage?'axs_signed_i':'axs_signed')+'((uint32_t)((uint64_t)('+a+')*('+b+')))',exact(e));
        if(['&','|','^'].includes(op))return temp(k,(integerStorage?'axs_signed_i':'axs_signed')+'(('+a+') '+op+' ('+b+'))',exact(e));
        if(op==='>>')return temp(k,'axs_shr_bits('+a+','+b+')',exact(e));
        if(op==='<<')return temp(k,(integerStorage?'axs_signed_i':'axs_signed')+'(('+a+') << (('+b+')&31))',exact(e));
@@ -758,6 +764,7 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
   const scope=new Set(outerScope);
   for(const x of xs)switch(x.op){
    case 'vec_init':{line('vec'+x.id+'.len=0;');for(const item of x.items){const v=expr(item);line('if(!axs_vec_push(&vec'+x.id+','+nv(item,v)+')){*status=2;goto done;}');}scope.add(x.id);break;}
+   case 'vec_splice':{const s=expr(x.start),n=expr(x.count);line('axs_vec_splice(&vec'+x.id+','+nv(x.start,s)+','+nv(x.count,n)+');');break;}
    case 'vec_sort':line('if(!axs_vec_sort(&vec'+x.id+','+(x.descending?1:0)+',status))goto done;');break;
    case 'vec_push':{const v=expr(x.value);line('if(!axs_vec_push(&vec'+x.id+','+nv(x.value,v)+')){*status=2;goto done;}');break;}
    case 'map_init':case 'map_clear':line('axs_map_reset(&map'+x.id+');');if(x.op==='map_init')scope.add(x.id);break;

@@ -18,6 +18,7 @@ export function invoke(args,input){
 export function compileIR(file,{entries,valueEntries,boundedMaps=false,narrowArrays=false,inferJS=false,projectRoot,projectConfig,persistentClass,persistentRowCoalesce=false,persistentHeaderCache=false,nativeBitwise=false,...options}={}){return compileHIR(extractHIR(file,{entries,valueEntries,boundedMaps,narrowArrays,inferJS,projectRoot,projectConfig,persistentClass,persistentRowCoalesce,persistentHeaderCache,nativeBitwise}),options);}
 export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',frameBudget=65536,plan,batch=false,joint=false,induction=true,zeroElision=true,remSpecialization='proven',scalarInline=false,semanticAudit=false,residueStrength=false}={}){
   if(batch&&hir.persistent_abi)throw Error('persistent state methods do not support independent row batching');
+  if(batch&&hir.value_abi?.some(f=>f.identityPairs?.length))throw Error('identity witness ABI does not support raw row batching');
   if(batch&&hir.value_abi?.some(f=>f.output))throw Error('aggregate output ABI does not support batch');
   const semantic=semanticAudit?analyzeSemanticHIR(hir):null;
   const inlined=scalarInline?inlineScalarHIR(hir):{hir,inlined:0};
