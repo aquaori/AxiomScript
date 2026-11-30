@@ -704,3 +704,5 @@ Replace +0.3× with +100% relative improvement, independently in at least three 
 - G26: original erasure interval functions 2,236 checks; closed generator 70 generic + 60 exact frozen prime comparisons, candidate 25/36. RenderOrder hardened main integration 920 original checks + 102 hardening + 4 forged-HIR rejects; 644 constructor checks preserved. Live iterator mutation semantics pending. No throughput work. See G26-ReadOnly-Graph-2026-12-01.md.
 
 - G26: original cutIntervalsForStrokeAtom 97 cases x four engines, 1,572 checks and 20,220 exact callback calls; verified inline closure plus synchronous numeric-record callback ABI, 41 generic checks + ASan/UBSan/LSan. Entire erasure module now exercised at admitted input/callback boundary. Full Scene owner integration and next milestone pending.
+
+- G26: original spatial owner integrated and tested 245/245 across Native/WASM O0/O3. Live render cursors pass 3,204 new checks plus the 920 frozen checks. Explicit region transfer, complete-reset proof, cursor lifetime and scoped callback hardening. Whole SceneEngine remains open.

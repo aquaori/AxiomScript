@@ -29,8 +29,8 @@ async function runtime(target){
  assert.throws(()=>a.forEach(()=>a.dispose()),/dispose|state error 12|callback|visitor/);assert.deepEqual(a.toArray(),before);checks+=2;
  assert.throws(()=>a.insert("5"),TypeError);assert.throws(()=>a.insert(5,6),TypeError);assert.throws(()=>a.forEach(1),TypeError);checks+=3;
 
- const it=a.refs();assert.equal(it.next().value,1);a.insert(5);assert.throws(()=>it.next(),/iterator invalidated/);checks+=2;
- const it2=a.refs();assert.equal(it2.next().value,1);a.clear();assert.throws(()=>it2.next(),/iterator invalidated|disposed/);checks+=2;
+ const it=a.refs();assert.equal(it.next().value,1);a.insert(5);assert.deepEqual([...it],[2,3,4,5]);checks+=2;
+ const it2=a.refs();assert.equal(it2.next().value,1);a.clear();assert.deepEqual([...it2],[2]);checks+=2;
  for(const x of [1,2,3])a.insert(x);assert.deepEqual([...a.refs()],[1,2,3]);checks++;
 
  let b,trigger=false;
@@ -102,4 +102,4 @@ try{
  assert.equal(run.status,0,run.stderr);checks++;
 }
 
-console.log("G26_RENDER_HARDENING",JSON.stringify({checks,scope:"exact UTF-8 comparator AST proof; Native/WASM callback/visitor reentry guards; raw dispose guard; callback exception cleanup; lazy cursor with mutation invalidation; scalar type checks; IEEE-754 constructor defaults; ASan/UBSan"}));
+console.log("G26_RENDER_HARDENING",JSON.stringify({checks,scope:"exact UTF-8 comparator AST proof; Native/WASM callback/visitor reentry guards; raw dispose guard; callback exception cleanup; stable live cursor and detached suffix ownership; scalar type checks; IEEE-754 constructor defaults; ASan/UBSan"}));

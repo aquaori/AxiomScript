@@ -7,10 +7,19 @@
 export const nativeStableGridC=String.raw`
 typedef struct { uint32_t slot; uint64_t epoch; } AXSStableRowRef;
 typedef struct { AXSVector row; uint64_t epoch; unsigned occupied; } AXSStableSlot;
+typedef struct AXSStableCursor {
+ struct AXSStableCursor *next;
+ uint32_t id;
+ size_t outer,inner;
+ AXSStableRowRef ref;
+ AXSVector detached;
+ unsigned active,has_detached,error;
+} AXSStableCursor;
 typedef struct {
  AXSStableSlot *slots;
  uint32_t *order;
  size_t slot_len,slot_cap,len,order_cap;
+ AXSStableCursor *cursors;uint32_t cursor_id;
 } AXSStableGrid;
 
 enum {
@@ -151,8 +160,48 @@ static int axs_stable_grid_take_suffix(AXSStableGrid *g,AXSStableRowRef ref,doub
  memcpy(p,src->data+pos,n*sizeof(double));
  out->data=p;out->len=n;out->cap=n;src->len=pos;return AXS_STABLE_OK;
 }
+// A cursor owns only a detached suffix. Attached rows are checked stable
+// borrows. Explicit close and owner destruction release cursor allocations.
+static AXSStableCursor *axs_stable_cursor_find(AXSStableGrid*g,uint32_t id){
+ for(AXSStableCursor*c=g->cursors;c;c=c->next)if(c->id==id)return c;return NULL;
+}
+static uint32_t axs_stable_cursor_open(AXSStableGrid*g){
+ if(!g||g->cursor_id==UINT32_MAX)return 0;
+ AXSStableCursor*c=calloc(1,sizeof(*c));if(!c)return 0;
+ c->id=++g->cursor_id;c->next=g->cursors;g->cursors=c;return c->id;
+}
+static void axs_stable_cursor_close(AXSStableGrid*g,uint32_t id){
+ AXSStableCursor**p=&g->cursors;while(*p){AXSStableCursor*c=*p;if(c->id==id){*p=c->next;free(c->detached.data);free(c);return;}p=&c->next;}
+}
+// Return 1 for a value, 0 for completion, -1 for invalid or OOM.
+static int axs_stable_cursor_next(AXSStableGrid*g,uint32_t id,double*out){
+ AXSStableCursor*c=axs_stable_cursor_find(g,id);if(!c||!out||c->error)return -1;
+ for(;;){
+  if(c->active){
+   const AXSVector*r=NULL;
+   if(c->has_detached)r=&c->detached;
+   else if(axs_stable_grid_row_const(g,c->ref,&r)!=AXS_STABLE_OK)return -1;
+   if(c->inner<r->len){*out=r->data[c->inner++];return 1;}
+   free(c->detached.data);c->detached=(AXSVector){0};c->has_detached=0;c->active=0;
+  }
+  if(c->outer>=g->len)return 0;
+  if(axs_stable_grid_ref_at(g,(double)c->outer,&c->ref)!=AXS_STABLE_OK)return -1;
+  c->outer++;c->inner=0;c->active=1;
+ }
+}
+static void axs_stable_cursor_detach(AXSStableGrid*g){
+ for(AXSStableCursor*c=g->cursors;c;c=c->next){
+  if(!c->active||c->has_detached||c->error)continue;
+  const AXSVector*r=NULL;
+  if(axs_stable_grid_row_const(g,c->ref,&r)!=AXS_STABLE_OK){c->error=1;continue;}
+  size_t n=c->inner<r->len?r->len-c->inner:0;
+  int st=axs_stable_row_copy(n?r->data+c->inner:NULL,n,&c->detached);
+  if(st){c->error=1;continue;}
+  c->inner=0;c->has_detached=1;
+ }
+}
 static void axs_stable_grid_clear(AXSStableGrid *g){
- if(!g)return;
+ if(!g)return;axs_stable_cursor_detach(g);
  for(size_t i=0;i<g->slot_len;i++){
   AXSStableSlot *s=&g->slots[i];if(!s->occupied)continue;
   free(s->row.data);s->row=(AXSVector){0};s->occupied=0;
@@ -161,13 +210,14 @@ static void axs_stable_grid_clear(AXSStableGrid *g){
  g->len=0;
 }
 static void axs_stable_grid_destroy(AXSStableGrid *g){
- if(!g)return;axs_stable_grid_clear(g);free(g->slots);free(g->order);*g=(AXSStableGrid){0};
+ if(!g)return;while(g->cursors)axs_stable_cursor_close(g,g->cursors->id);axs_stable_grid_clear(g);free(g->slots);free(g->order);*g=(AXSStableGrid){0};
 }
 // Optional WASM allocator census helper: number of malloc-owned blocks held
 // by this grid (slot table + order table + each occupied row allocation).
 static size_t axs_stable_grid_live_blocks(const AXSStableGrid *g){
  if(!g)return 0;size_t n=(g->slots?1u:0u)+(g->order?1u:0u);
  for(size_t i=0;i<g->slot_len;i++)if(g->slots[i].occupied&&g->slots[i].row.data)n++;
+ for(const AXSStableCursor*c=g->cursors;c;c=c->next)n+=1+(c->detached.data!=NULL);
  return n;
 }
 `;
