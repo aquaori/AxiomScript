@@ -5,6 +5,7 @@ import fs from 'node:fs';import path from 'node:path';import os from 'node:os';
 import {createHash} from 'node:crypto';import {createRequire} from 'node:module';import {pathToFileURL} from 'node:url';import {spawnSync} from 'node:child_process';import {performance} from 'node:perf_hooks';
 import {ts} from './compiler.mjs';import {compileIR} from './axs.mjs';import {compileRegionGraph} from './region-graph.mjs';import {linkAddon,wrapper} from './addon.mjs';
 import {collectFeedback} from './feedback.mjs';
+import {profileAddon} from './addon-pgo.mjs';
 import {levelConfig,choosePartition,median} from './partition-cost.mjs';
 const require=createRequire(import.meta.url),sha=x=>createHash('sha256').update(x).digest('hex');
 const transpile=(s,file)=>{const r=ts.transpileModule(s,{fileName:file,reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}});if(r.diagnostics?.some(x=>x.category===ts.DiagnosticCategory.Error))throw Error('residual source syntax error');return r.outputText;};
@@ -125,6 +126,17 @@ export async function partitionBuild(file,out,{level='O2',profilePath,training,f
     built.push({c,bin});
    }catch(e){c.reason=String(e.message||e).slice(0,600);}
    if(!cfg.search&&c.available)break;
+  }
+  if(cfg.train&&ref&&p?.samples?.length>=4){
+   // Only profile the best training candidate; keep its non-PGO version
+   // as a control, and never adopt PGO just because training succeeded.
+   const ranked=built.filter(x=>x.c.training?.every(t=>t.correct)).sort((a,b)=>median(a.c.training.map(t=>t.nativeNs))-median(b.c.training.map(t=>t.nativeNs)));
+   const base=ranked[0];if(base){
+    const c={label:base.c.label+'-llvm-pgo',backend:base.c.backend,available:false};decision.candidates.push(c);
+    try{const bin=base.bin.replace(/\.node$/,'-pgo.node');c.pgo=profileAddon(base.bin,bin,{backend:c.backend,opt:cfg.llvm,entry:r.name,samples:p.samples.slice(0,16),kinds:r.params.map(x=>x.kind)});
+     const native=require(bin),fn=native[r.name];c.available=true;c.bytes=fs.statSync(bin).size;c.batch=typeof native[r.name+'_batch']==='function';c.training=p.samples.slice(0,16).map(sample=>{const args=sample.map((x,i)=>decode(x,r.params[i].kind)),expected=ref(...args),host=timed(ref,args,expected),n=timed(fn,args,expected);return {hostNs:host.ns,nativeNs:n.ns,correct:host.correct&&n.correct};});built.push({c,bin});
+    }catch(e){c.reason=String(e.message||e).slice(0,600);}
+   }
   }
   // O2 with no CIR candidate can still use Graph's generic backend.
   const choice=force&&built.length?{selected:built[0].c.label,reason:'explicit forced ablation'}:choosePartition(decision.candidates,profile?p||{calls:0,eligible:0}:null,cfg,{loops:r.loops,nodes:r.nodes});
