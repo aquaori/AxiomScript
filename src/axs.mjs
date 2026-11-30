@@ -21,7 +21,8 @@ export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',f
   if(batch&&hir.value_abi?.some(f=>f.output))throw Error('aggregate output ABI does not support batch');
   const semantic=semanticAudit?analyzeSemanticHIR(hir):null;
   const inlined=scalarInline?inlineScalarHIR(hir):{hir,inlined:0};
-  const residue=residueStrength?strengthenResidues(inlined.hir):{hir:inlined.hir,count:0,recurrences:0,loops:0};
+  if(![true,false,'all'].includes(residueStrength))throw Error('invalid residue strength reduction mode');
+  const residue=residueStrength?strengthenResidues(inlined.hir,{recurrenceOnly:residueStrength!=='all'}):{hir:inlined.hir,count:0,recurrences:0,loops:0};
   if(residueStrength)analyzeSemanticHIR(residue.hir);
   const optimized={hir:residue.hir,inlined:inlined.inlined};
   if(!['native','wasm'].includes(target)||!Number.isSafeInteger(budget)||budget<1||budget>4096)throw Error('invalid target or budget');

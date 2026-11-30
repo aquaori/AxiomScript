@@ -20,7 +20,7 @@ export function writeWasmValueFacade(result,out,{lookup=false,suffix=''}={}){
  ];
  let count=0;
  for(const [i,f] of specs.entries()){
-  const code=emitValueFunction(f,i,{wasm:true,lookup});if(code){src.push(code);count++;continue;}
+  const code=emitValueFunction(f,i,{wasm:true,lookup,recordArray:true});if(code){src.push(code);count++;continue;}
   // Unsupported logical ABI remains available only through the raw checked host.
  }
  if(count)fs.writeFileSync(out+suffix+'.mjs',src.join('\n')+'\n');

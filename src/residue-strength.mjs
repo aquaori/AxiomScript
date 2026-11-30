@@ -20,7 +20,7 @@ function visit(x,fn,depth=0){
  fn(x,depth);for(const [k,v] of Object.entries(x))if(k!=='span')visit(v,fn,depth+(x.op==='while'?1:0));
 }
 const statement=(span,op,x)=>({span,op,...x});
-export function strengthenResidues(hir){
+export function strengthenResidues(hir,{recurrenceOnly=true}={}){
  const h=clone(hir);let next=0,count=0,recurrences=0,loops=0;
  visit(h,x=>{if(Number.isSafeInteger(x.id))next=Math.max(next,x.id+1);});
  if(next>0xffffffff-65536)return {hir:h,count,recurrences,loops};
@@ -52,7 +52,7 @@ export function strengthenResidues(hir){
      // after it cannot make x exceed d. Direct top-level writes only.
      ds.add(d);special.set(x.value,{x:x.id,d});
     }
-    if(!ds.size||ds.size>16||next+ds.size+1>0xffffffff){out.push({...s,body:block(body,seen)});continue;}
+    if(recurrenceOnly&&!special.size||!ds.size||ds.size>16||next+ds.size+1>0xffffffff){out.push({...s,body:block(body,seen)});continue;}
     const fast=next++,res=new Map([...ds].map(d=>[d,next++]));
     out.push(statement(s.span,'let',{id:fast,mutable:false,value:bin('<=',clone(bound),num(0x7fffffff))}));
     for(const r of res.values())out.push(statement(s.span,'let',{id:r,mutable:true,value:num(0)}));

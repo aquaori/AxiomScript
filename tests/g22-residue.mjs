@@ -15,7 +15,8 @@ try{
  for(const [i,src] of cases.entries()){
   const file=path.join(dir,'case'+i+'.ts');fs.writeFileSync(file,src);
   const opts={entries:['run'],scalarInline:true,semanticAudit:true};
-  const c=compileIR(file,opts),o=compileIR(file,{...opts,residueStrength:true}),w=compileIR(file,{...opts,residueStrength:true,target:'wasm'});transforms+=o.residueStrength.loops;
+  const c=compileIR(file,opts),o=compileIR(file,{...opts,residueStrength:'all'}),w=compileIR(file,{...opts,residueStrength:'all',target:'wasm'}),p=compileIR(file,{...opts,residueStrength:true});
+  if(!o.residueStrength.recurrences)assert.deepEqual(p.cir,c.cir);transforms+=o.residueStrength.loops;
   const n=require(linkAddon(c,path.join(dir,'old'+i+'.node'),{opt:'3'})),a=require(linkAddon(o,path.join(dir,'new'+i+'.node'),{opt:'3'})),z=(await WebAssembly.instantiate(fs.readFileSync(linkIR(w,path.join(dir,'w'+i+'.wasm'),{target:'wasm',opt:'3'})))).instance.exports;
   const js=await import('data:text/javascript;base64,'+Buffer.from(ts.transpileModule(src,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText).toString('base64'));
   const inputs=[-Infinity,-1,-0,0,.1,1,1.5,2,3,7,13,63,128,1024,NaN,10000,...(i===0||i===4||i===6?[]:[2147483647,2147483648,Infinity])];

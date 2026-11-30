@@ -79,9 +79,9 @@ export function wrapper(exports,batches=[],checked=false,valueABI=[],persistentA
   out.push('  return exports;}','NAPI_MODULE(axs,init)');
   return out.join('\n')+'\n';
 }
-export function linkAddon(result,out,{opt='2',include=process.env.AXS_NODE_INCLUDE,lto=false,specializedFacade=false,reuseResultBuffer=false,dynamicResult=false,lookup=false,fastReserve=false}={}){
+export function linkAddon(result,out,{opt='2',include=process.env.AXS_NODE_INCLUDE,lto=false,specializedFacade=false,reuseResultBuffer=false,dynamicResult=false,lookup=false,fastReserve=false,recordArray=false}={}){
   if(!['linux','darwin'].includes(process.platform)||!['x64','arm64'].includes(process.arch))throw Error('addon backend currently supports 64-bit Linux/macOS');
-  if((reuseResultBuffer||dynamicResult||lookup||fastReserve)&&!specializedFacade)throw Error('result scratch requires specialized facade');
+  if((reuseResultBuffer||dynamicResult||lookup||fastReserve||recordArray)&&!specializedFacade)throw Error('result scratch requires specialized facade');
   if(lto&&process.platform!=='linux')throw Error('addon LTO experiment currently requires Linux lld');
   if(!/^[0-3]$/.test(String(opt)))throw Error('invalid optimization level');
   const candidates=include?[include]:[path.resolve(path.dirname(process.execPath),'../include/node'),'/usr/include/node','/usr/local/include/node'];
@@ -95,6 +95,6 @@ export function linkAddon(result,out,{opt='2',include=process.env.AXS_NODE_INCLU
   if(process.platform==='darwin')flags.push('-undefined','dynamic_lookup');
   const r=spawnSync(process.env.CLANG||'clang',flags,{encoding:'utf8',timeout:120000});
   if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'addon link failed');
-  writeMetadata(result,out,'addon',{lto,specializedFacade,reuseResultBuffer,dynamicResult,lookup,fastReserve});
+  writeMetadata(result,out,'addon',{lto,specializedFacade,reuseResultBuffer,dynamicResult,lookup,fastReserve,recordArray});
   return out;
 }

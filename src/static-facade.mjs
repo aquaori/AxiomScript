@@ -36,12 +36,38 @@ export function emitSnapshot(p,v,prefix,{lookup=false}={}){
  for(const f of p.fields)field(f.name,f.kind,p.kind==='record'&&p.exactOwn);
  return {lines,args};
 }
-export function emitValueFunction(f,i,{reuseResultBuffer=false,wasm=false,dynamicResult=false,lookup=false}={}){
+export function emitValueFunction(f,i,{reuseResultBuffer=false,wasm=false,dynamicResult=false,lookup=false,recordArray=false}={}){
  if(f.output?.kind==='numeric_array'&&!wasm&&!dynamicResult)return null;
- if((wasm||f.output?.kind==='numeric_array')&&f.params.some(p=>p.kind==='buffer'||p.kind==='record_array'))return null;
+ if((wasm||f.output?.kind==='numeric_array')&&f.params.some(p=>p.kind==='buffer')||f.params.some(p=>p.kind==='record_array')&&(!recordArray||f.output))return null;
  const params=f.params.map((_,j)=>'a'+j),lines=[],args=[];
- for(const [j,p] of f.params.entries()){const s=emitSnapshot(p,params[j],'p'+j,{lookup});if(!s)return null;if(wasm&&['num','bool'].includes(p.kind))lines.push('if(typeof '+params[j]+'!=='+JSON.stringify(p.kind==='num'?'number':'boolean')+')throw new TypeError("AXS scalar argument");');lines.push(...s.lines);args.push(...s.args);}
  const o=f.output,name='fn'+i,call='native'+i,prefix=['const '+call+'=raw['+JSON.stringify(f.name)+'];'];
+ for(const [j,p] of f.params.entries()){
+  const v=params[j];
+  if(p.kind==='record_array'){
+   // The previous ABI validates every element and every declared field
+   // before entering native code. Keep that exact check, but remove the
+   // per-row temporary arrays, map callbacks and Float64Array.set calls.
+   const base='p'+j,scratch='inputScratch'+i+'_'+j,cap='inputCap'+i+'_'+j,len=base+'_len',size=base+'_size',row=base+'_row',pos=base+'_pos',dst=base+'_dst',width=p.fields.length,max=Math.floor(10000000/width);
+   lines.push('if(!'+v+'||types.isProxy('+v+')||!Array.isArray('+v+')||Object.getPrototypeOf('+v+')!==Array.prototype)throw new TypeError("AXS record array requires dense plain array");',
+    'const '+len+'='+v+'.length; if('+len+'>'+max+')throw new RangeError("AXS record array capacity");','const '+size+'='+len+'*'+width+';');
+   if(wasm){
+    prefix.push('let '+cap+'='+width+'*32,'+scratch+'=reserve('+cap+');');
+    lines.push('if('+size+'>'+cap+'){'+cap+'=Math.min('+max+'*'+width+',Math.max('+size+',2*'+cap+'));'+scratch+'=resize('+scratch+','+cap+');}','const '+dst+'=view('+scratch+','+cap+');');
+    args.push(scratch,size);
+   }else{
+    prefix.push('let '+scratch+'=new Float64Array('+width+'*32);');
+    lines.push('if('+size+'>'+scratch+'.length)'+scratch+'=new Float64Array(Math.min('+max+'*'+width+',Math.max('+size+',2*'+scratch+'.length)));','const '+dst+'='+scratch+';');
+    args.push(dst+'.subarray(0,'+size+')');
+   }
+   lines.push('for(let '+pos+'=0;'+pos+'<'+len+';'+pos+'++){');
+   if(lookup)lines.push('if(!own('+v+','+pos+')||getter('+v+','+pos+')!==undefined)throw new TypeError("AXS record array own element");','const '+row+'='+v+'['+pos+'];');
+   else lines.push('const '+row+'_d=Object.getOwnPropertyDescriptor('+v+',String('+pos+'));if(!'+row+'_d||!Object.hasOwn('+row+'_d,"value"))throw new TypeError("AXS record array own element");const '+row+'='+row+'_d.value;');
+   const s=emitSnapshot({...p,kind:'record'},row,base+'_field',{lookup});if(!s)return null;lines.push(...s.lines);
+   for(const [k,val] of s.args.entries())lines.push(dst+'['+pos+'*'+width+'+'+k+']='+val+';');
+   lines.push('}');continue;
+  }
+  const s=emitSnapshot(p,v,'p'+j,{lookup});if(!s)return null;if(wasm&&['num','bool'].includes(p.kind))lines.push('if(typeof '+v+'!=='+JSON.stringify(p.kind==='num'?'number':'boolean')+')throw new TypeError("AXS scalar argument");');lines.push(...s.lines);args.push(...s.args);
+ }
  if(!o)lines.push('return '+call+'('+args.join(',')+')'+(wasm&&f.ret==='bool'?'!==0':'')+';');
  else if(o.kind==='numeric_array'){
   // Same two-pass prefix protocol and maximum length as generic ABI.

@@ -39,6 +39,8 @@ jobs:
         run: node benchmarks/aevia/project-kernels.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/scene-audit/kernels
       - name: Original aggregate and tuple differential tests
         run: node benchmarks/aevia/project-aggregates.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/scene-audit/aggregates
+      - name: Full record-array input interface ablation
+        run: node benchmarks/aevia/record-array-performance.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/scene-audit/record-array
       - name: Original persistent class state machine
         run: node benchmarks/aevia/project-persistent.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/scene-audit/persistent
       - name: Audit complete frozen Scene directory
