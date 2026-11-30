@@ -58,23 +58,72 @@ impl LengthDefs {
         active.remove(&r);valid
     }
 }
-fn slot_written(xs:&[Inst],slot:usize)->bool{xs.iter().any(|x|match x{
-    Inst::SlotInit{slot:s,..}|Inst::SlotStore{slot:s,..}=>*s==slot,
-    Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>slot_written(yes,slot)||slot_written(no,slot),
-    Inst::Loop{header,body,..}=>slot_written(header,slot)||slot_written(body,slot),
-    _=>false
-})}
-fn length_alias(prefix:&[Inst],slot:usize,bound:usize,bound_pos:Option<usize>,header:&[Inst],body:&[Inst],defs:&LengthDefs)->Option<usize>{
-    if !defs.exact(bound,&mut BTreeSet::new(),&mut 4096)||slot_written(header,slot)||slot_written(body,slot){return None;}
+// Must-equality of SSA values and slots to one allocation length. Copies
+// introduced by Join/Loop lowering preserve the token only on every path.
+#[derive(Clone,Default,PartialEq,Eq)]
+struct LengthFlow{regs:BTreeSet<usize>,slots:BTreeSet<usize>}
+impl LengthFlow{
+    fn intersect(&self,b:&Self)->Self{
+        Self{regs:self.regs.intersection(&b.regs).copied().collect(),slots:self.slots.intersection(&b.slots).copied().collect()}
+    }
+    fn reg(&mut self,r:usize,known:bool){if known{self.regs.insert(r);}else{self.regs.remove(&r);}}
+    fn slot(&mut self,s:usize,known:bool){if known{self.slots.insert(s);}else{self.slots.remove(&s);}}
+}
+fn length_flow(xs:&[Inst],object:usize,state:&mut LengthFlow,fuel:&mut usize)->Option<()>{
+    for x in xs{
+        if *fuel==0{return None;}*fuel-=1;
+        match x{
+            Inst::SlotInit{slot,value}|Inst::SlotStore{slot,value}=>{state.slot(*slot,state.regs.contains(&value.reg));}
+            Inst::SlotLoad{slot,dst}=>{state.reg(dst.reg,state.slots.contains(slot));}
+            Inst::OwnedLength{object:id,dst}=>state.reg(dst.reg,*id==object),
+            Inst::Select{dst,yes,no,..}=>state.reg(dst.reg,state.regs.contains(&yes.reg)&&state.regs.contains(&no.reg)),
+            Inst::Number{dst,..}|Inst::Boolean{dst,..}=>state.reg(*dst,false),
+            Inst::Unary{dst,..}|Inst::Binary{dst,..}|Inst::OwnedLoad{dst,..}|Inst::Load{dst,..}
+            |Inst::IndexLoad{dst,..}|Inst::RecordLoad{dst,..}|Inst::BufferLength{dst,..}|Inst::BufferLoad{dst,..}
+            |Inst::Call{dst,..}=>state.reg(dst.reg,false),
+            Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{
+                let mut a=state.clone();let mut b=state.clone();
+                length_flow(yes,object,&mut a,fuel)?;length_flow(no,object,&mut b,fuel)?;
+                *state=a.intersect(&b);
+            }
+            Inst::Loop{header,body,..}=>{*state=length_loop(header,body,object,state,fuel)?;}
+            Inst::OwnedAlloc{object:id,..}|Inst::Alloc{object:id} if *id==object=>return None,
+            Inst::Release{drop,..} if drop.contains(&object)=>return None,
+            Inst::Continue|Inst::Break|Inst::Return{..}=>return None,
+            _=>{}
+        }
+    }
+    Some(())
+}
+fn length_loop(header:&[Inst],body:&[Inst],object:usize,before:&LengthFlow,fuel:&mut usize)->Option<LengthFlow>{
+    if !matches!(body.last(),Some(Inst::Continue)){return None;}
+    let mut entry=before.clone();
+    // Descending must-analysis. Each iteration removes facts only. The
+    // result is the common zero-or-more-iteration loop-header invariant.
+    loop{
+        if *fuel==0{return None;}*fuel-=1;
+        let mut at_test=entry.clone();
+        length_flow(header,object,&mut at_test,fuel)?;
+        let mut back=at_test.clone();
+        length_flow(&body[..body.len()-1],object,&mut back,fuel)?;
+        let next=entry.intersect(&back);
+        if next==entry{return Some(at_test);}
+        entry=next;
+    }
+}
+fn length_alias(prefix:&[Inst],bound:usize,bound_pos:Option<usize>,header:&[Inst],body:&[Inst],defs:&LengthDefs)->Option<usize>{
     for (at,x) in prefix.iter().enumerate().rev(){
         let Inst::OwnedAlloc{object,length}=x else{continue;};
         if let Some(pos)=bound_pos{if at>=pos{continue;}}
-        let Some(start)=prefix[..at].iter().rposition(|x|matches!(x,Inst::SlotLoad{slot:s,dst} if *s==slot&&dst.reg==length.reg))else{continue;};
-        // Length is captured at the load, not at the allocation. Its source
-        // slot must remain unchanged across both, all intervening code and
-        // the candidate loop. The allocation instance must also remain live.
-        if slot_written(&prefix[start+1..],slot)||touches(&prefix[at+1..],*object)||touches(body,*object){continue;}
-        return Some(*object);
+        // A capacity upper bound alone does not prove the JS length equals
+        // its source. Require exact integral input and the same live instance.
+        if !defs.exact(length.reg,&mut BTreeSet::new(),&mut 4096)||touches(&prefix[at+1..],*object)||touches(body,*object){continue;}
+        let mut state=LengthFlow::default();state.regs.insert(length.reg);
+        let mut fuel=16384;
+        if length_flow(&prefix[at+1..],*object,&mut state,&mut fuel).is_none(){continue;}
+        let known=if bound_pos.is_some(){state.regs.contains(&bound)}
+            else{length_loop(header,body,*object,&state,&mut fuel).is_some_and(|a|a.regs.contains(&bound))};
+        if known{return Some(*object);}
     }
     None
 }
@@ -93,8 +142,8 @@ fn inspect(prefix:&[Inst],header:&[Inst],cond:usize,body:&[Inst],all:&[Inst],def
     let mut bound_load=None;
     let object=if op=="<"&&number(&prefix[..pos],init,0.0){
         if let Some(id)=length(header,bound){id}else{
-            let Some(s)=header.iter().find_map(|x|match x{Inst::SlotLoad{slot,dst} if dst.reg==bound&&dst.kind==Kind::Num=>Some(*slot),_=>None})else{return;};
-            let Some(id)=length_alias(prefix,s,bound,None,header,body,defs)else{return;};
+            if !header.iter().any(|x|matches!(x,Inst::SlotLoad{dst,..} if dst.reg==bound&&dst.kind==Kind::Num)){return;}
+            let Some(id)=length_alias(prefix,bound,None,header,body,defs)else{return;};
             bound_load=Some(bound);id
         }
     }else if reverse{
@@ -103,8 +152,9 @@ fn inspect(prefix:&[Inst],header:&[Inst],cond:usize,body:&[Inst],all:&[Inst],def
         if let Some((at,id))=prefix[..pos].iter().enumerate().find_map(|(i,x)|match x{Inst::OwnedLength{object,dst} if dst.reg==len=>Some((i,*object)),_=>None}){
             if touches(&prefix[at+1..],id){return;}id
         }else{
-            let Some((at,s))=prefix[..pos].iter().enumerate().find_map(|(i,x)|match x{Inst::SlotLoad{slot,dst} if dst.reg==len&&dst.kind==Kind::Num=>Some((i,*slot)),_=>None})else{return;};
-            let Some(id)=length_alias(prefix,s,len,Some(at),header,body,defs)else{return;};id
+            // The reverse bound may be an SSA value copied out of a prior
+            // loop header. The must-flow check validates that value directly.
+            let Some(id)=length_alias(prefix,len,Some(pos),header,body,defs)else{return;};id
         }
     }else{return;};
     if touches(body,object){return;}
