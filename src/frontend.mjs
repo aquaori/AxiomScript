@@ -211,14 +211,31 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   // top-level initialization, or any diagnostic in a selected function.
   // The complete module graph and all top-level statements were audited
   // above; omitted function bodies produce no executable HIR.
-  let excludedImplicitAny=0;
+  let excludedImplicitAny=0,excludedDeadBooleanArithmetic=0;
   if(inferJS&&entries){
     const selected=new Set(activeRows),dead=rows.filter(row=>!selected.has(row)&&row.source!==entry&&/\.(?:js|mjs|cjs)$/.test(row.source.fileName));
     const codes=new Set([7005,7006,7008,7010,7015,7022,7023,7024,7031,7034,7053]);
     const remaining=diagnostics.filter(d=>{
-      if(!codes.has(d.code)||!d.file||d.start===undefined)return true;
-      if(!dead.some(row=>row.source===d.file&&d.start>=row.n.getStart(row.source)&&d.start+(d.length??0)<=row.n.end))return true;
-      excludedImplicitAny++;return false;
+      if(!d.file||d.start===undefined)return true;
+      const row=dead.find(row=>row.source===d.file&&d.start>=row.n.getStart(row.source)&&d.start+(d.length??0)<=row.n.end);
+      if(!row)return true;
+      if(codes.has(d.code)){excludedImplicitAny++;return false;}
+      // JS permits boolean-to-number arithmetic. Only an exact boolean
+      // operand inside a non-emitted body may exclude this diagnostic.
+      if([2362,2363].includes(d.code)&&d.start>=row.n.body.getStart(row.source)){
+        let operand=null;
+        function locate(n){
+          if(n.getStart(row.source)>d.start||n.end<d.start+(d.length??0))return;
+          if(ts.isBinaryExpression(n)){
+            const x=d.code===2362?n.left:n.right;
+            if(x.getStart(row.source)===d.start&&x.end===d.start+(d.length??0))operand=x;
+          }
+          ts.forEachChild(n,locate);
+        }
+        locate(row.n.body);
+        if(operand){const t=checker.getTypeAtLocation(operand);if(t.flags&ts.TypeFlags.BooleanLike||t.isUnion()&&t.types.every(x=>x.flags&ts.TypeFlags.BooleanLike)){excludedDeadBooleanArithmetic++;return false;}}
+      }
+      return true;
     });
     diagnosticFailure(remaining);
   }
@@ -964,5 +981,5 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   }
   functions.push(...vectorCallbacks);
   const sources=modules.map(src=>({path:path.relative(process.cwd(),src.fileName),sha256:createHash('sha256').update(inferredJS?.originals.get(host.getCanonicalFileName(src.fileName))??src.text).digest('hex')}));
-  return {version:1,functions,inline_functions,...(optionalRecords||denseArrays?{features:{...(optionalRecords?{optionalRecords:true}:{}),...(denseArrays?{denseArrays:true}:{})}}:{}),dependencies:{sources,imports,selected:entries||null,valueEntries,...(inferredJS?{jsInference:{rounds:inferredJS.rounds,excludedImplicitAny,annotations:inferredJS.annotations.map(a=>({...a,file:path.relative(process.cwd(),a.file)}))}}:{})},value_abi:valueAbi};
+  return {version:1,functions,inline_functions,...(optionalRecords||denseArrays?{features:{...(optionalRecords?{optionalRecords:true}:{}),...(denseArrays?{denseArrays:true}:{})}}:{}),dependencies:{sources,imports,selected:entries||null,valueEntries,...(inferredJS?{jsInference:{rounds:inferredJS.rounds,excludedImplicitAny,excludedDeadBooleanArithmetic,annotations:inferredJS.annotations.map(a=>({...a,file:path.relative(process.cwd(),a.file)}))}}:{})},value_abi:valueAbi};
 }

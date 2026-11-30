@@ -23,21 +23,22 @@ const arrayFields=keys=>{
  const fields=Array.from({length:n},(_,i)=>arrayKey(i));
  return fields.every(k=>keys.includes(k))?fields:null;
 };
-function lowerDenseArrays(hir){
+function lowerDenseArrays(hir,enabled){
  function lower(x){
   if(!x||typeof x!=='object')return x;
   if(Array.isArray(x))return x.map(lower);
   if(typeof x.field==='string'&&x.field.startsWith('$axs$')||x.op==='object'&&x.fields.some(f=>typeof f.name==='string'&&f.name.startsWith('$axs$')))fail('reserved dense array field');
-  if(x.op==='array'){
+  if(!enabled&&x.op==='array_get')fail('dense arrays require opt-in');
+  if(enabled&&x.op==='array'){
    if(!Array.isArray(x.items)||x.items.length>31)fail('dense array shape limit 31');
    const buf=Buffer.alloc(8);buf.writeDoubleBE(x.items.length);
    return {op:'object',fields:[...x.items.map((v,i)=>({name:arrayKey(i),value:lower(v)})),{name:arrayLength,value:{op:'num',bits:buf.toString('hex')}}]};
   }
-  if(x.op==='get_index'){
+  if(enabled&&x.op==='get_index'){
    if(!Number.isSafeInteger(x.index)||x.index<0||x.index>30)fail('invalid fixed dense array index');
    return {op:'get',object:lower(x.object),field:arrayKey(x.index)};
   }
-  if(x.op==='array_length')return {op:'get',object:lower(x.object),field:arrayLength};
+  if(enabled&&x.op==='array_length')return {op:'get',object:lower(x.object),field:arrayLength};
   return Object.fromEntries(Object.entries(x).map(([k,v])=>[k,lower(v)]));
  }
  return {...hir,functions:lower(hir.functions),inline_functions:lower(hir.inline_functions??[])};
@@ -156,10 +157,13 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks){
  function bind(a,k){a=root(a);if(a.k&&a.k!==k)fail('incompatible types '+a.k+' / '+k);if(a.ref&&!isRef(k))fail('reference required');a.k=k;return a;}
  function ref(a){a=root(a);if(a.k&&!isRef(a.k))fail('reference required');a.ref=true;return a;}
  function unify(a,b){a=root(a);b=root(b);if(a===b)return false;if(a.k&&b.k&&a.k!==b.k)fail('incompatible types '+a.k+' / '+b.k);if(a.ref||b.ref){a.ref=true;if((a.k&&!isRef(a.k))||(b.k&&!isRef(b.k)))fail('reference required');}a.k=a.k||b.k;b.p=a;return true;}
- function shape(fields){
+ function shape(fields,values=null){
    const keys=fields.map(x=>x.name).sort();
    if(!keys.length||keys.length>32||keys.some(k=>typeof k!=='string'||k==='__proto__'||k.startsWith('$axs$')&&!arrayFields(keys))||new Set(keys).size!==keys.length)fail('invalid fixed record shape');
-   const key=JSON.stringify(keys);
+   // Intern dense arrays by ordered element kinds as well as length.
+   const dense=arrayFields(keys),kinds=dense?keys.map(k=>root(values.get(k)).k):null;
+   if(dense&&kinds.some(k=>!k||k==='map'||k==='vector'))fail('dense array element requires concrete kind');
+   const key=JSON.stringify(dense?[keys,kinds]:keys);
    if(!byKey.has(key)){const s={id:shapes.length,keys,fields:new Map(keys.map(k=>[k,tv()])),reads:new Map(keys.map(k=>[k,0]))};shapes.push(s);byKey.set(key,s);}
    return byKey.get(key);
  }
@@ -174,7 +178,10 @@ function infer(f,signatures,readOnlyMarks,provenanceMarks){
     case 'var':if(!env.has(e.id)||['map','vector'].includes(root(vars.get(e.id).t).k))fail('unknown or out-of-scope variable');unify(t,vars.get(e.id).t);break;
     case 'vec_size':case 'vec_get':case 'vec_pop':case 'vec_reduce':{if(!env.has(e.id)||root(vars.get(e.id).t).k!=='vector')fail('vector not in scope');bind(t,'num');if(e.op==='vec_get')bind(sub(e.index),'num');if(e.op==='vec_get'||e.op==='vec_pop')bind(sub(e.fallback),'num');if(e.op==='vec_reduce'){bind(sub(e.initial),'num');const sig=signatures.get(e.function);if(!sig||sig.ret!=='num'||sig.params.length!==2||sig.params.some(k=>k!=='num'))fail('invalid vector reducer');}break;}
     case 'map_size':case 'map_get':case 'map_has':case 'map_remove':if(!env.has(e.id)||root(vars.get(e.id).t).k!=='map')fail('map not in scope');bind(t,['map_has','map_remove'].includes(e.op)?'bool':'num');if(e.op!=='map_size')bind(sub(e.key),'num');if(e.op==='map_get')bind(sub(e.fallback),'num');break;
-    case 'object':{const s=shape(e.fields);bind(t,'r'+s.id);for(const fld of e.fields)unify(s.fields.get(fld.name),sub(fld.value));break;}
+    case 'object':{
+      if(e.fields.some(f=>f.name===arrayLength)){
+       const values=new Map(e.fields.map(f=>[f.name,sub(f.value)])),s=shape(e.fields,values);bind(t,'r'+s.id);for(const [k,v] of values)unify(s.fields.get(k),v);
+      }else{const s=shape(e.fields);bind(t,'r'+s.id);for(const fld of e.fields)unify(s.fields.get(fld.name),sub(fld.value));}break;}
     case 'array_get':{const a=ref(sub(e.object));bind(sub(e.index),'num');pending.push({a,dense:true,t,read:true,depth});break;}
     case 'get':{const a=ref(sub(e.object));pending.push({a,key:e.field,t,read:true,depth});break;}
     case 'get_optional':case 'has_optional':{const a=ref(sub(e.object)),marker=bind(tv(),'bool');pending.push({a,key:optionalPrefix+e.field,t:marker,read:true,depth});if(e.op==='get_optional'){bind(t,'num');bind(sub(e.fallback),'num');pending.push({a,key:e.field,t,read:true,depth});}else bind(t,'bool');break;}
@@ -839,7 +846,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  const callEvents=semanticProfile?.events.filter(e=>['call','inlineCall'].includes(e.kind))??[];
  const callCounts=new Map();for(const e of callEvents)if(typeof e.field==='string'&&Number.isSafeInteger(e.count)&&e.count>=0)callCounts.set(e.field,(callCounts.get(e.field)||0)+e.count);
  const hotCalls=callEvents.length?new Set([...callCounts].filter(([,n])=>n>=64).map(([name])=>name)):null;
- const expanded=expandReferenceHelpers(hir.features?.denseArrays?lowerDenseArrays(hir):hir,inlineScalar,hotCalls,referenceLoops);
+ const expanded=expandReferenceHelpers(lowerDenseArrays(hir,hir.features?.denseArrays===true),inlineScalar,hotCalls,referenceLoops);
  if(guardedIntegers&&(!integerStorage||!integerFacts||instrument))fail('guarded integers require integerStorage, integerFacts and no instrumentation');
  if(expanded.some(f=>f.name.startsWith('__axs_guard_fast_')||f.name.startsWith('__axs_guard_generic_')))fail('reserved guard symbol');
  for(const f of expanded){

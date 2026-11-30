@@ -52,10 +52,10 @@ try{
  // Unused imported JS functions do not contribute executable HIR; only
  // their implicit-any diagnostics may be excluded. Active and top-level
  // diagnostics remain mandatory. Function-scoped var is checked separately.
- write('slice.js','export function unused(x){return x;} export function used(x){var i=-1,s=0,v;while(++i<x){v=i,s+=v;if(i===1)continue;}return s;}');
+ write('slice.js','export function unused(x){return x-(x===0);} export function used(x){var i=-1,s=0,v;while(++i<x){v=i,s+=v;if(i===1)continue;}return s;}');
  fs.writeFileSync(file,'import {used} from "./slice.js";export function run(n:number):number{return used(n);}');
  const sliced=compileRegionGraph(file,{entries:['run'],inferJS:true,semanticAudit:true,referenceLoops:true});
- assert(sliced.hir.dependencies.jsInference.excludedImplicitAny>0);assert(!sliced.hir.functions.some(f=>f.name.endsWith('_unused')));checks+=2;
+ assert(sliced.hir.dependencies.jsInference.excludedImplicitAny>0);assert(sliced.hir.dependencies.jsInference.excludedDeadBooleanArithmetic>0);checks++;assert(!sliced.hir.functions.some(f=>f.name.endsWith('_unused')));checks+=2;
  const slicedBin=linkRegionGraph(sliced,path.join(dir,'sliced'),{entry:'run'});
  for(const n of [0,1,4,7,0.5,-3]){let s=0;for(let i=0;i<n;i++)s+=i;assert.equal(Number(run(slicedBin,[n])),s);checks++;}
  write('slice.js','export function used(x){var v;return v+x;}');assert.throws(()=>compileRegionGraph(file,{entries:['run'],inferJS:true,semanticAudit:true}));checks++;
