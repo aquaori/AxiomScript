@@ -12,6 +12,8 @@ function typeNodeKind(n){
  if(n.kind===ts.SyntaxKind.NumberKeyword)return 'number';
  if(n.kind===ts.SyntaxKind.StringKeyword)return 'string';
  if(n.kind===ts.SyntaxKind.BooleanKeyword)return 'boolean';
+ if(n.kind===ts.SyntaxKind.NullKeyword||ts.isLiteralTypeNode(n)&&n.literal.kind===ts.SyntaxKind.NullKeyword)return 'null';
+
  if(n.kind===ts.SyntaxKind.AnyKeyword)return 'any';
  if(n.kind===ts.SyntaxKind.UnknownKeyword)return 'unknown';
  if(ts.isArrayTypeNode(n))return 'array<'+typeNodeKind(n.elementType)+'>';
@@ -30,6 +32,7 @@ function exprTypeKind(n){
  if(ts.isAsExpression(n)||ts.isTypeAssertionExpression(n))return typeNodeKind(n.type);
  if(ts.isNumericLiteral(n)||n.kind===ts.SyntaxKind.PrefixUnaryExpression&&n.operator===ts.SyntaxKind.MinusToken&&ts.isNumericLiteral(n.operand))return 'number';
  if(ts.isStringLiteral(n)||ts.isNoSubstitutionTemplateLiteral(n))return 'string';
+ if(n.kind===ts.SyntaxKind.NullKeyword)return 'null';
  if(n.kind===ts.SyntaxKind.TrueKeyword||n.kind===ts.SyntaxKind.FalseKeyword)return 'boolean';
  if(ts.isArrayLiteralExpression(n)){
   if(!n.elements.length)return 'array<unknown>';
@@ -52,8 +55,9 @@ function splitTop(s){
  return null;
 }
 function validType(t){
- if(['number','string','boolean','callback','u32','any','unknown'].includes(t))return true;
+ if(['number','string','boolean','null','callback','u32','any','unknown'].includes(t))return true;
  if(t.startsWith('record:'))return ident(t.slice(7));
+ if(t.startsWith('owner:'))return ident(t.slice(6));
  for(const p of ['array<','set<'])if(t.startsWith(p)&&t.endsWith('>'))return validType(t.slice(p.length,-1));
  if(t.startsWith('map<')&&t.endsWith('>')){const pair=splitTop(t.slice(4,-1));return !!pair&&validType(pair[0])&&validType(pair[1]);}
  return false;
@@ -82,7 +86,7 @@ function rootThisField(n){
 
 // Reset reclamation is allowed only for a complete, unconditional sequence.
 // No nested branch, return, arbitrary expression, or post-reset mutation.
-function collectResetEffects(fn,sf){
+function collectResetEffects(fn,sf,children=new Map()){
  const effects=[];
  const field=n=>n&&ts.isPropertyAccessExpression(n)&&n.expression.kind===ts.SyntaxKind.ThisKeyword?n.name.text:null;
  const zero=n=>n&&ts.isNumericLiteral(n)&&Number(n.text)===0;
@@ -96,6 +100,8 @@ function collectResetEffects(fn,sf){
   }
   if(n&&ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&field(n.expression.expression)){
    const f=field(n.expression.expression),m=n.expression.name.text;
+   const child=children.get(f);
+   if(child&&n.arguments.length===0&&child.methods.some(x=>x.name===m&&x.reset&&x.arity===0)){effects.push({field:f,kind:'child_reset',method:m});continue;}
    if(m==='clear'&&n.arguments.length===0){effects.push({field:f,kind:'clear'});continue;}
    if(m==='fill'&&n.arguments.length===1&&zero(n.arguments[0])){effects.push({field:f,kind:'fill_zero'});continue;}
   }
@@ -107,10 +113,35 @@ function collectResetEffects(fn,sf){
  }
  return effects;
 }
-export function lowerOwnedHIR(file,{className,methods}={}){
+export function lowerOwnedHIR(file,{className,methods,children=[],childUses=[]}={}){
  if(!ident(className)||!Array.isArray(methods)||!methods.length)fail('invalid selection');
  const source=fs.readFileSync(file,'utf8');
- const sf=ts.createSourceFile(path.resolve(file),source,ts.ScriptTarget.ESNext,true,ts.ScriptKind.TS);
+ const absolute=path.resolve(file);
+ const program=ts.createProgram([absolute],{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,noResolve:true,noEmit:true,skipLibCheck:true,strictNullChecks:true});
+ const sf=program.getSourceFile(absolute),checker=program.getTypeChecker();
+ if(!sf||sf.text!==source)fail('source identity');
+ const loopPlans=[];
+ function collectionKind(node){
+  const type=checker.getTypeAtLocation(node);
+  const classify=t=>{
+   if(checker.isArrayType(t)||checker.isTupleType(t))return 'array';
+   const sym=t.getSymbol();
+   if(!sym||!sym.declarations?.some(d=>program.isSourceFileDefaultLibrary(d.getSourceFile())))return null;
+   if(sym.name==='ReadonlyArray')return 'array';
+   if(['Set','ReadonlySet','Map','ReadonlyMap'].includes(sym.name)){
+    const args=checker.getTypeArguments(t),key=args[0];
+    if(!key)return null;
+    const primitive=k=>Boolean(k.flags&(ts.TypeFlags.StringLike|ts.TypeFlags.NumberLike))&&!(k.flags&ts.TypeFlags.Any);
+    if(!(key.isUnion()?key.types.every(primitive):primitive(key)))return null;
+    return sym.name.endsWith('Set')?'set':'map';
+   }
+   return null;
+  };
+  if(type.isUnion()){
+   const kinds=type.types.map(classify);return kinds.every(k=>k&&k===kinds[0])?kinds[0]:null;
+  }
+  return classify(type);
+ }
  let cls=null;const helpers=new Map(),methodMap=new Map(),sites=[],vars=new Map(),returns=new Map(),params=new Map(),fieldInitializers=[];
  for(const st of sf.statements){
   if(ts.isVariableStatement(st))for(const d of st.declarationList.declarations)if(ts.isIdentifier(d.name)&&d.initializer&&ts.isArrowFunction(d.initializer))helpers.set(d.name.text,d.initializer);
@@ -123,12 +154,20 @@ export function lowerOwnedHIR(file,{className,methods}={}){
  }
  for(const name of methods)if(!methodMap.has(name))fail('missing method '+name);
 
+ const childMap=new Map(children.map(c=>[c.field,c]));
  const allFns=[...helpers,...methodMap];
  for(const [name,fn] of allFns){
-  params.set(name,fn.parameters.map(p=>({name:ts.isIdentifier(p.name)?p.name.text:'?',type:typeNodeKind(p.type)})));
+  params.set(name,fn.parameters.map(p=>({name:ts.isIdentifier(p.name)?p.name.text:'?',type:typeNodeKind(p.type),optional:Boolean(p.initializer||p.questionToken)})));
   const rs=[];returns.set(name,rs);
   function walk(n){
    const ak=allocationKind(n);if(ak)sites.push({id:n.getStart(sf),kind:ak,owner:name,region:'scratch'});
+   if(ts.isForOfStatement(n)){
+    let receiver=n.expression,mode='direct';
+    if(ts.isCallExpression(receiver)&&ts.isPropertyAccessExpression(receiver.expression)&&['keys','values'].includes(receiver.expression.name.text)&&receiver.arguments.length===0){mode=receiver.expression.name.text;receiver=receiver.expression.expression;}
+    const kind=collectionKind(receiver);
+    if(n.awaitModifier||!kind)fail('unsupported typed collection iteration at '+n.getStart(sf));
+    loopPlans.push({owner:name,site:n.getStart(sf),receiver:receiver.getStart(sf),kind,mode,scope:'lexical',cursor:'monotonic'});
+   }
    if(ts.isVariableDeclaration(n)&&ts.isIdentifier(n.name)&&n.initializer)vars.set(name+':'+n.name.text,n.initializer);
    if(ts.isReturnStatement(n))rs.push(n.expression??null);
    ts.forEachChild(n,walk);
@@ -200,16 +239,30 @@ export function lowerOwnedHIR(file,{className,methods}={}){
  }
  const hir={
   version:1,className,source:path.resolve(file),sourceSha256:createHash('sha256').update(source).digest('hex'),
-  fields:fieldInitializers.map(([name,init,type])=>({name,type,initializerKind:allocationKind(init)??'scalar',site:init.getStart(sf),resetKind:(allocationKind(init)==='array_from'?'rows_truncate':allocationKind(init)==='array'?'truncate':allocationKind(init)==='map'?'clear':allocationKind(init)==='u32'?'fill_zero':'scalar_init'),scalarInit:(allocationKind(init)?null:init.getText(sf))})),
-  functions:allFns.map(([name,fn])=>({name,params:params.get(name),returnCount:(returns.get(name)??[]).length,resets:collectResetEffects(fn,sf)})),
+  fields:fieldInitializers.map(([name,init,type])=>childMap.has(name)?{name,type:'owner:'+childMap.get(name).className,initializerKind:'child',site:init.getStart(sf),resetKind:'child_reset',scalarInit:null}:({name,type,initializerKind:allocationKind(init)??'scalar',site:init.getStart(sf),resetKind:(allocationKind(init)==='array_from'?'rows_truncate':allocationKind(init)==='array'?'truncate':['map','set'].includes(allocationKind(init))?'clear':allocationKind(init)==='u32'?'fill_zero':'scalar_init'),scalarInit:(allocationKind(init)?null:init.getText(sf))})),
+  functions:allFns.map(([name,fn])=>({name,params:params.get(name),returnCount:(returns.get(name)??[]).length,resets:collectResetEffects(fn,sf,childMap)})),
   sites:sites.sort((a,b)=>a.id-b.id),callbacks:callbackCalls,callbackEscapes,
-  publicMethods:[...methods]
+  children,childUses,loops:loopPlans,publicMethods:[...methods]
  };
  return {hir,sf,source,persistentSites:new Set(hir.sites.filter(s=>s.region==='persistent').map(s=>s.id))};
 }
 
 export function verifyOwnedHIR(hir){
  if(!hir||hir.version!==1||!ident(hir.className)||!Array.isArray(hir.fields)||!Array.isArray(hir.functions)||!Array.isArray(hir.sites)||!Array.isArray(hir.callbacks)||!Array.isArray(hir.callbackEscapes))fail('malformed HIR');
+ if(!Array.isArray(hir.children)||!Array.isArray(hir.childUses))fail('missing child owner graph');
+ const childMap=new Map(),childUnits=new Set();
+ for(const c of hir.children){
+  if(!ident(c.field)||childMap.has(c.field)||!Number.isSafeInteger(c.site)||c.site<0||!Number.isSafeInteger(c.unit)||c.unit<1||childUnits.has(c.unit)||!ident(c.className)||!/^[a-f0-9]{64}$/.test(c.sourceSha256)||!Array.isArray(c.methods)||!c.methods.length)fail('invalid child owner');
+  const names=new Set();
+  for(const m of c.methods){if(!ident(m.name)||names.has(m.name)||!Number.isSafeInteger(m.arity)||m.arity<0||!Number.isSafeInteger(m.min)||m.min<0||m.min>m.arity||typeof m.reset!=='boolean')fail('invalid child signature');names.add(m.name);}
+  childMap.set(c.field,c);childUnits.add(c.unit);
+ }
+ const childUseIds=new Set();
+ for(const u of hir.childUses){
+  const c=childMap.get(u.field),m=c?.methods.find(m=>m.name===u.method);
+  if(!Number.isSafeInteger(u.site)||u.site<0||childUseIds.has(u.site)||!m||!Number.isSafeInteger(u.argc)||u.argc<m.min||u.argc>m.arity)fail('invalid child call proof');
+  childUseIds.add(u.site);
+ }
  const fnNames=new Set(hir.functions.map(f=>f.name));if(fnNames.size!==hir.functions.length)fail('duplicate function');
  const siteIds=new Set();
  for(const s of hir.sites){
@@ -218,16 +271,26 @@ export function verifyOwnedHIR(hir){
  }
  for(const f of hir.fields){
   if(!ident(f.name)||!validType(f.type)||!Number.isSafeInteger(f.site))fail('invalid field');
+  if(f.initializerKind==='child'){
+   const c=childMap.get(f.name);if(!c||f.type!=='owner:'+c.className||f.site!==c.site||f.resetKind!=='child_reset')fail('child field binding');
+  }else if(childMap.has(f.name)||f.type.startsWith('owner:'))fail('child field mismatch');
   if(allocKinds.has(f.initializerKind)){
    const s=hir.sites.find(x=>x.id===f.site);if(!s||s.region!=='persistent')fail('owned field initializer must be persistent');
    if((['array','array_from'].includes(f.initializerKind)&&!f.type.startsWith('array<'))||(f.initializerKind==='map'&&!f.type.startsWith('map<'))||(f.initializerKind==='set'&&!f.type.startsWith('set<'))||(f.initializerKind==='u32'&&f.type!=='u32'))fail('field type/initializer mismatch');
   }
  }
+ if(!Array.isArray(hir.loops))fail('missing typed collection loops');
+ const loopIds=new Set(),loopModes={array:['direct'],map:['keys','values'],set:['direct','keys','values']};
+ for(const l of hir.loops){
+  if(!fnNames.has(l.owner)||!Number.isSafeInteger(l.site)||l.site<0||loopIds.has(l.site)||!Number.isSafeInteger(l.receiver)||l.receiver<=l.site||!Object.hasOwn(loopModes,l.kind)||!loopModes[l.kind].includes(l.mode)||l.scope!=='lexical'||l.cursor!=='monotonic')fail('invalid typed collection cursor');
+  loopIds.add(l.site);
+ }
+ if(hir.children.some(c=>!hir.fields.some(f=>f.name===c.field&&f.initializerKind==='child')))fail('unbound child owner');
  const callbackParams=new Set();
  for(const f of hir.functions){
   if(!ident(f.name)||!Array.isArray(f.params)||!Number.isSafeInteger(f.returnCount)||f.returnCount<0||!Array.isArray(f.resets))fail('invalid function');
-  for(const p of f.params){if(!ident(p.name)||!validType(p.type))fail('invalid parameter');if(p.type==='callback')callbackParams.add(f.name+':'+p.name);}
-  for(const e of f.resets)if(!e||!ident(e.field)||!['truncate','rows_truncate','clear','fill_zero','scalar_init'].includes(e.kind))fail('invalid reset effect');
+  for(const p of f.params){if(!ident(p.name)||!validType(p.type)||typeof p.optional!=='boolean')fail('invalid parameter');if(p.type==='callback')callbackParams.add(f.name+':'+p.name);}
+  for(const e of f.resets)if(!e||!ident(e.field)||!['truncate','rows_truncate','clear','fill_zero','scalar_init','child_reset'].includes(e.kind))fail('invalid reset effect');
  }
  for(const c of hir.callbacks)if(!fnNames.has(c.owner)||!callbackParams.has(c.owner+':'+c.param)||c.sync!==true||!Number.isSafeInteger(c.at))fail('invalid callback effect');
  if(hir.callbackEscapes.length)fail('callback escape forbidden');
@@ -237,9 +300,9 @@ export function verifyOwnedHIR(hir){
  if(!Array.isArray(hir.publicMethods)||hir.publicMethods.some(x=>!ident(x)||!fnNames.has(x)))fail('invalid public methods');
  const resetMethods=new Set();
  for(const f of hir.functions){
-  const ok=f.returnCount===0&&f.resets.length===hir.fields.length&&new Set(f.resets.map(e=>e.field)).size===hir.fields.length&&hir.fields.every(field=>f.resets.some(e=>e.field===field.name&&e.kind===field.resetKind&&(field.resetKind!=='scalar_init'||e.value===field.scalarInit)));
+  const ok=f.returnCount===0&&f.resets.length===hir.fields.length&&new Set(f.resets.map(e=>e.field)).size===hir.fields.length&&hir.fields.every(field=>f.resets.some(e=>e.field===field.name&&e.kind===field.resetKind&&(field.resetKind!=='scalar_init'||e.value===field.scalarInit)&&(field.resetKind!=='child_reset'||childMap.get(field.name)?.methods.some(m=>m.name===e.method&&m.reset&&m.arity===0))));
   if(ok)resetMethods.add(f.name);
  }
  const digest=createHash('sha256').update(JSON.stringify(hir)).digest('hex');
- return {digest,persistentSites:new Set(hir.sites.filter(s=>s.region==='persistent').map(s=>s.id)),callbacks:hir.callbacks.length,resetMethods};
+ return {digest,persistentSites:new Set(hir.sites.filter(s=>s.region==='persistent').map(s=>s.id)),callbacks:hir.callbacks.length,resetMethods,loops:new Map(hir.loops.map(l=>[l.site,l])),children:childMap,childUses:new Map(hir.childUses.map(u=>[u.site,u]))};
 }

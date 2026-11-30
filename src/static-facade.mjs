@@ -39,10 +39,17 @@ export function emitSnapshot(p,v,prefix,{lookup=false}={}){
 export function emitValueFunction(f,i,{reuseResultBuffer=false,wasm=false,dynamicResult=false,lookup=false,recordArray=false}={}){
  if(f.output?.kind==='numeric_array'&&!wasm&&!dynamicResult)return null;
  if((wasm||f.output?.kind==='numeric_array')&&f.params.some(p=>p.kind==='buffer')||f.params.some(p=>p.kind==='record_array')&&(!recordArray||f.output))return null;
- const params=f.params.map((_,j)=>'a'+j),lines=[],args=[];
+ const params=f.params.map((_,j)=>'a'+j),decls=f.params.map((p,j)=>(p.kind==='rest_num'?'...':'')+'a'+j),lines=[],args=[];
  const o=f.output,name='fn'+i,call='native'+i,prefix=['const '+call+'=raw['+JSON.stringify(f.name)+'];'];
  for(const [j,p] of f.params.entries()){
   const v=params[j];
+  if(p.kind==='rest_num'){
+   if(j!==f.params.length-1)return null;
+   const pack='restPack'+j,len='restLen'+j;
+   lines.push('const '+len+'='+v+'.length;if('+len+'>10000000)throw new RangeError("AXS numeric rest capacity");','const '+pack+'=new Float64Array('+len+');for(let k=0;k<'+len+';k++){const x='+v+'[k];if(typeof x!=="number")throw new TypeError("AXS numeric rest element");'+pack+'[k]=x;}');
+   if(wasm){const cap='restCap'+i+'_'+j,scratch='restScratch'+i+'_'+j;prefix.push('let '+cap+'=128,'+scratch+'=reserve('+cap+');');lines.push('if('+len+'>'+cap+'){'+scratch+'=resize('+scratch+','+len+');'+cap+'='+len+';}view('+scratch+','+cap+').set('+pack+');');args.push(scratch,len);}else args.push(pack);
+   continue;
+  }
   if(p.kind==='typed_snapshot'){
    const pack='typedPack'+j;lines.push('const '+pack+'='+(p.borrowBytes?'typedBorrow':'typedSnapshot')+'('+v+','+JSON.stringify(p.type)+');');
    if(wasm){const cap='typedCap'+i+'_'+j,scratch='typedScratch'+i+'_'+j;prefix.push('let '+cap+'=128,'+scratch+'=reserve('+cap+');');if(p.borrowBytes){lines.push('const need'+j+'=Math.ceil('+pack+'.length/8);if(need'+j+'>'+cap+'){'+scratch+'=resize('+scratch+',need'+j+');'+cap+'=need'+j+';}new Uint8Array(raw.memory.buffer,'+scratch+','+pack+'.length).set('+pack+');');}else lines.push('if('+pack+'.length>'+cap+'){'+scratch+'=resize('+scratch+','+pack+'.length);'+cap+'='+pack+'.length;}view('+scratch+','+cap+').set('+pack+');');args.push(scratch,pack+'.length');}else args.push(pack);
@@ -101,7 +108,8 @@ export function emitValueFunction(f,i,{reuseResultBuffer=false,wasm=false,dynami
   const values=o.fields.map((f,j)=>'b['+j+']'+(f.kind==='bool'?'!==0':''));
   lines.push('return '+(o.kind==='tuple'?'['+values.join(',')+']':'{'+o.fields.map((f,j)=>JSON.stringify(f.name)+':'+values[j]).join(',')+'}')+';');
  }
- return [...prefix,'function '+name+'('+params.join(',')+'){if(arguments.length!=='+params.length+')throw new TypeError("AXS argument count mismatch");',...lines,'}','export {'+name+' as '+f.name+'};'].join('\n');
+ const rest=f.params.findIndex(p=>p.kind==='rest_num'),arity=rest>=0?'if(arguments.length<'+rest+')throw new TypeError("AXS argument count mismatch");':'if(arguments.length!=='+params.length+')throw new TypeError("AXS argument count mismatch");';
+ return [...prefix,'function '+name+'('+decls.join(',')+'){'+arity,...lines,'}','export {'+name+' as '+f.name+'};'].join('\n');
 }
 export function emitPersistentMethod(m,i,{wasm=false,lookup=false,fastReserve=false,nativeStateHandle=false}={}){
  const params=m.params.map((_,j)=>'a'+j),lines=[],args=[];

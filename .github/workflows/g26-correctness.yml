@@ -75,7 +75,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p build/g26
-          for t in tests/g26-*.mjs; do case "$t" in tests/g26-render-original.mjs|tests/g26-render-host-verify.mjs|tests/g26-render-hardening.mjs|tests/g26-spatial-owned.mjs|tests/g26-spatial-wasm-owned.mjs|tests/g26-owned-lifetime.mjs|tests/g26-owned-wasm-adversarial.mjs|tests/g26-owned-transfer.mjs) continue;; esac; node "$t" || exit $?; done | tee build/g26/semantic.log
+          for t in tests/g26-*.mjs; do case "$t" in tests/g26-render-original.mjs|tests/g26-render-host-verify.mjs|tests/g26-render-hardening.mjs|tests/g26-spatial-owned.mjs|tests/g26-spatial-wasm-owned.mjs|tests/g26-owned-lifetime.mjs|tests/g26-owned-wasm-adversarial.mjs|tests/g26-owned-transfer.mjs|tests/g26-owned-collections.mjs|tests/g26-owned-module-graph.mjs|tests/g26-scene-stroke-projection.mjs) continue;; esac; node "$t" || exit $?; done | tee build/g26/semantic.log
           node benchmarks/aevia/scene-sequence/run.test.mjs | tee build/g26/oracle.log
       - uses: actions/upload-artifact@v4
         if: always()
@@ -146,6 +146,9 @@ jobs:
           node tests/g26-owned-lifetime.mjs
           node tests/g26-owned-wasm-adversarial.mjs
           node tests/g26-owned-transfer.mjs
+          node tests/g26-owned-collections.mjs
+          node tests/g26-owned-module-graph.mjs
+          for opt in 0 3; do AXS_OWNED_OPT=$opt node tests/g26-scene-stroke-projection.mjs; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:

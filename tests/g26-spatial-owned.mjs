@@ -7,7 +7,7 @@ const manifest=verifyFrozenProvenance(),workload=verifyFrozenWorkload(manifest),
 const file=path.resolve("build/aevia-project/apps/frontend/src/scene/spatialGridIndex.ts");
 const frozen=path.resolve("benchmarks/aevia/scene-sequence/upstream/spatialGridIndex.ts");
 assert.deepEqual(fs.readFileSync(file),fs.readFileSync(frozen));
-const out=path.resolve("build/spatial.node");compileOwnedClass(file,{className:"SpatialGridIndex",methods:["clear","addAtom","query","getElementAtomRefs","reindexElement","stats"],out,opt:process.env.AXS_OWNED_OPT??"0"});
+const out=path.resolve("build/spatial.node");compileOwnedClass(file,{className:"SpatialGridIndex",methods:["clear","addAtom","query","getElementAtomRefs","reindexElement","stats"],out,opt:process.env.AXS_OWNED_OPT??"0",sanitize:process.env.AXS_OWNED_SANITIZE==="1"});
 const {SpatialGridIndex}=await import(pathToFileURL(out+".mjs").href+"?v="+Date.now());
 const oracle=runSpatialTrace(v8.createSpatialGridIndex,workload.spatialTrace,true);
 let got;try{got=runSpatialTrace(()=>new SpatialGridIndex(),workload.spatialTrace,true);}catch(e){console.error("NATIVE_THROW",e.stack||e);throw e;}

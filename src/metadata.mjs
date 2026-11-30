@@ -9,7 +9,7 @@ import {writeWasmValueFacade,writeWasmPersistentFacade} from './wasm-value.mjs';
 const aggregateDecl=f=>'export function '+f.name+'_aggregate_batch(input: Float64Array, output: Float64Array, tags: Float64Array): void;';
 const batchDecl=f=>'export function '+f.name+'_batch(input: Float64Array, output: Float64Array'+Array.from({length:f.buffers||0},(_,i)=>', shared'+i+': Float64Array').join('')+'): void;';
 const type=k=>k==='num'?'number':k==='bool'?'boolean':k==='byte_buffer'?'Uint8Array':'Float64Array';
-const paramType=p=>p.kind==='typed_snapshot'?p.type:p.kind==='tuple'?'readonly ['+p.fields.map(f=>type(f.kind)).join(', ')+']':p.kind==='record_array'?'ReadonlyArray<'+paramType({...p,kind:'record'})+'>':p.kind==='nullable_record'?paramType({...p,kind:'record'})+' | null':p.kind==='record'?'{ '+p.fields.map(f=>'readonly '+JSON.stringify(f.name)+': '+type(f.kind)).join('; ')+' }':type(p.kind);
+const paramType=p=>p.kind==='rest_num'?'number':p.kind==='typed_snapshot'?p.type:p.kind==='tuple'?'readonly ['+p.fields.map(f=>type(f.kind)).join(', ')+']':p.kind==='record_array'?'ReadonlyArray<'+paramType({...p,kind:'record'})+'>':p.kind==='nullable_record'?paramType({...p,kind:'record'})+' | null':p.kind==='record'?'{ '+p.fields.map(f=>'readonly '+JSON.stringify(f.name)+': '+type(f.kind)).join('; ')+' }':type(p.kind);
 function writeValueFacade(result,out,valueABI,specializedFacade=false,reuseResultBuffer=false,dynamicResult=false,lookup=false,recordArray=false){
   if(!valueABI.length)return;
   const logical=new Map(valueABI.map(f=>[f.name,f]));
@@ -33,10 +33,12 @@ function writeValueFacade(result,out,valueABI,specializedFacade=false,reuseResul
     "  });",
     "}",
     "function flatten(spec,args){",
-    "  if(args.length!==spec.params.length)throw new TypeError('AXS argument count mismatch');",
+    "  const rest=spec.params.findIndex(p=>p.kind==='rest_num');",
+    "  if(rest>=0?(rest!==spec.params.length-1||args.length<rest):args.length!==spec.params.length)throw new TypeError('AXS argument count mismatch');",
     "  const values=[];",
-    "  for(let i=0;i<args.length;i++){",
+    "  for(let i=0;i<spec.params.length;i++){",
     "    const p=spec.params[i],v=args[i];",
+    "    if(p.kind==='rest_num'){const n=args.length-i;if(n>10000000)throw new RangeError('AXS numeric rest capacity');const packed=new Float64Array(n);for(let j=0;j<n;j++){const x=args[i+j];if(typeof x!=='number')throw new TypeError('AXS numeric rest element');packed[j]=x;}values.push(packed);break;}",
     "    if(p.kind==='typed_snapshot'){values.push(p.borrowBytes?typedBorrow(v,p.type):typedSnapshot(v,p.type));continue;}",
     "    if(p.kind==='tuple'){",
     "      if(!v||types.isProxy(v)||!Array.isArray(v)||Object.getPrototypeOf(v)!==Array.prototype||v.length!==p.fields.length||Object.hasOwn(v,Symbol.iterator))throw new TypeError('AXS tuple requires a fixed dense plain array');",
@@ -72,7 +74,7 @@ function writeValueFacade(result,out,valueABI,specializedFacade=false,reuseResul
   const aggregateBatches=aggregateBatchSpecs(result.exports,valueABI);
   for(const [i,f] of aggregateBatches.entries())source.push('const agg'+i+'=raw['+JSON.stringify(f.name+'_aggregate_batch')+'];','export {agg'+i+' as '+f.name+'_aggregate_batch};');
   fs.writeFileSync(out+'.mjs',source.join('\n')+'\n');
-  fs.writeFileSync(out+'.d.mts',specs.map(f=>'export function '+f.name+'('+f.params.map((p,i)=>'arg'+i+': '+paramType(p)).join(', ')+'): '+(f.output?(f.output.kind==='numeric_array'?'number[]':f.output.kind==='tuple'?'['+f.output.fields.map(f=>type(f.kind)).join(', ')+']':'{ '+f.output.fields.map(f=>JSON.stringify(f.name)+': '+type(f.kind)).join('; ')+' }')+(f.output.nullable?' | null':''):type(f.ret))+';').concat((result.batch_exports||[]).filter(f=>!logical.has(f.name)).map(batchDecl)).concat(aggregateBatches.map(aggregateDecl)).join('\n')+'\n');
+  fs.writeFileSync(out+'.d.mts',specs.map(f=>'export function '+f.name+'('+f.params.map((p,i)=>(p.kind==='rest_num'?'...':'')+'arg'+i+': '+paramType(p)+(p.kind==='rest_num'?'[]':'')).join(', ')+'): '+(f.output?(f.output.kind==='numeric_array'?'number[]':f.output.kind==='tuple'?'['+f.output.fields.map(f=>type(f.kind)).join(', ')+']':'{ '+f.output.fields.map(f=>JSON.stringify(f.name)+': '+type(f.kind)).join('; ')+' }')+(f.output.nullable?' | null':''):type(f.ret))+';').concat((result.batch_exports||[]).filter(f=>!logical.has(f.name)).map(batchDecl)).concat(aggregateBatches.map(aggregateDecl)).join('\n')+'\n');
 }
 export function writeMetadata(result,out,target,{lto=false,specializedFacade=false,reuseResultBuffer=false,dynamicResult=false,lookup=false,fastReserve=false,wasmLookup=false,recordArray=false,nativeStateHandle=false,wasmPersistentOwner=false}={}){
   const hash=s=>createHash('sha256').update(s).digest('hex');
