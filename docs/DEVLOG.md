@@ -269,3 +269,44 @@ AMD 同 runner 数组消融：AXS 原始 3.504940 ms，实验性移除 owned zer
 同 runner 数组消融再次成功：AXS 原始 3.501762 ms，移除 volatile 3.688570，C heap 1.011316，C stack zero .932449，C stack overwrite .828431。单独移除 volatile 仍无收益。
 
 相关工作修正：scriptc 官方 https://scriptc.dev/docs/how-it-works 明确描述运行时 RC + cycle collector，且可在编译器证明对象共同释放时执行 arena 分配。因此区域化本身不是 AXS 的独有贡献。https://scriptc.dev/docs/cli 描述 speed、PGO 和静态 tier 策略。后续 G1/G2 必须加入 scriptc 静态模式及其实际支持范围，在动态引用/跨区别名/共享根/循环对象图和真实应用下比较可证明的内存操作消除、运行时间、峰值 RSS、代码大小、编译时间与源码改动量。scriptc 数值、记录性能及更广语义/API 覆盖均是有力竞争证据；保留其胜出用例，禁止选择性报告。尚未检查 scriptc 机器码、引用计数事件或回收器执行轨迹，不将性能差距直接归因为 RC/GC。尚未验证长期服务、一般动态堆、端到端形式化及论文原创性。
+
+## 13. DEVLOG-005：G1 证明驱动数组优化（2026-11-30）
+
+### 13.1 任务与实际实现
+
+用户要求继续性能优先研究。PR #3 / feat/verified-ir 保持未合并，不恢复常规 P0/P1 功能扩张。本轮将 G1 的三项假设进入真实生产编译链，而非手写 C 替身。
+
+- ef0338e、a4afbf8、91615fa：memory.rs 对 verified CIR 中常量、Select、SlotLoad 及全槽位定义做保守容量推导，循环依赖、参数或未知值退回 4096 元素既有契约；Native auto/stack/scalar 在 frame budget 内使用逐站点复用空间，heap 或预算不足保留 malloc/free。WASM 仍保留每站点 4096 元素原有预算契约。FunctionPlan 增 owned_stack，验证时重算容量与 placement，包含混合堆/栈 accounting；错误清理不 free 栈，checked native 状态保留。103b018 测试 14 组差分、56 字节容量、伪造欠容量计划拒绝、heap/预算回退。[CI 46336206351](https://github.com/aquaori/AxiomScript/actions/runs/46336206351) 全绿。每函数逻辑预算非整个调用栈上界。
+- 875ba35、fdf7c95：induction.rs 基于已验证 CIR 识别 canonical 正向 i=0;i<L;i++ 与反向 i=L-1;i>=0;i--；要求同一活跃 owned array、稳定长度、无目标释放/重分配、唯一槽位写入、精确单位步长、纯 header、无分支/嵌套循环/提前退出的候选 body。LLVM 使用 i32 槽、整数步进/比较；仅对匹配 object 和受 guard 支配的 header SSA index 消除检查，其他数值用途精确转回 double。未知、分数、偏移索引或不同步长保持检查。没有 fast-math 或 JIT。[CI 46336421747](https://github.com/aquaori/AxiomScript/actions/runs/46336421747) 全绿。
+- e147728、7031521、ae579c0：induction 开关。fe34d46、eaf3078、5264ef9、cbc5cb0：独立 zero-elision 开关及 full overwrite 识别，要求同块分配与首次完整写循环之间无读、释放、调用或分支，填充循环无对目标读取且每次写入当前索引。逻辑长度为零时证明空真；错误退出不暴露私有数组。默认两项启用。CLI --induction on|off、--zero-elision on|off；JS API induction、zeroElision，--memory heap 用于关闭 native frame reuse。4000eb7 增 2x2x2 消融；43c3a0b 66 组 canonical/非 canonical 反例，完整 CI 46336807578 通过。c71a64c 增 JS 源语义 oracle、先读后写与重复分配别名反例，共预期 88 组；独立验收 CI 46337098244。
+- 2d7e233：formal/Frontier.lean 增 forward/reverse integer invariants 与 full overwrite 后初始内容不可观察定理。[CI 46336928141](https://github.com/aquaori/AxiomScript/actions/runs/46336928141) 全绿。Lean 证明抽象整数和填充函数，尚未证明 IEEE-754/CIR recognizer/LLVM 的精化。识别器属于可信计算基。README/STATUS 已同步。
+
+### 13.2 科学实验与证伪
+
+同一代表性 TS 数组程序（12000 次创建长度 64/96 的 Float64Array，正向写满、反向累加），独立 ELF，严格 FP、3 进程 x 12 预热 + 40 样本，全部 checksum 对照 JS。benchmarks/feasibility/ablation.mjs 从原始 heap/no induction/no zero-elision 构建全部八种组合；验证生成 IR 的两处整数比较、零动态 load/store 检查、零初始化 store 与 768 字节容量，另有文本 nonvolatile 对照及手工 C heap/stack/overwrite。scriptc 固定 0.4.17。
+
+前置验证：仅栈复用（CI 46336206323 AMD 9V74）auto 3.538509 vs heap 3.506315 ms，基本持平。整数化后（CI 46336421807 AMD 7763）AXS 1.239829、C 1.390245、Bun AOT 1.8823485、scriptc 6.403421、V8 10.747737 ms。2x2 同机实验 [46336590004](https://github.com/aquaori/AxiomScript/actions/runs/46336590004) AMD 9V45：原始 2.969465、stack 2.851556、integer 0.6796615、combined 0.595719、C heap 0.598723、C stack overwrite 0.498897 ms；组合约 4.98x，主要收益来自整数化与检查消除。
+
+最终三因素消融中位数 ms：
+
+| AXS 配置 | Intel Xeon 6975P-C | AMD EPYC 9V74 |
+|---|---:|---:|
+| 原始 heap | 2.7125225 | 3.5057595 |
+| 仅 stack | 2.626196 | 3.5406415 |
+| 仅 integer | .7160965 | 1.124355 |
+| stack + integer | .6734035 | 1.0813905 |
+| 仅 zero elision | 2.596288 | 3.376209 |
+| stack + zero | 2.5385115 | 3.4777275 |
+| integer + zero | .546842 | .8583395 |
+| 全部 | .5236795 | .8287105 |
+| C heap calloc | .9097505 | 1.0149455 |
+| C stack zero | .8088985 | .933403 |
+| C stack overwrite | .5316045 | .831239 |
+
+[46336807588](https://github.com/aquaori/AxiomScript/actions/runs/46336807588) Intel 与 [46336928038](https://github.com/aquaori/AxiomScript/actions/runs/46336928038) AMD 两个 workflow 均成功；完整 AXS 相对原始约 5.18x/4.23x。独立 13 配置 suite 数组中位 ms：Intel V8 8.0238495 / Bun AOT 1.270999 / scriptc 5.0279945 / C .910156 / Rust 1.07482 / AXS .5277095；AMD 9V74 V8 9.433905 / Bun AOT 1.6073915 / scriptc 4.854672 / C 1.008061 / Rust 1.354881 / AXS .830633。所有计时结果一致；原始样本、IR、计划、二进制由 axs-feasibility 制品保存。AXS 最终两台均达到 G1 代表性负载 C >=80% 吞吐、快于 Bun AOT；与手写 C stack overwrite 接近。不能据此声称普遍快于 C、scriptc 或 V8，且 C/Rust 是人工等价实现，非完全同 pipeline。只改 volatile 的实验仍不稳定，不能把性能差异拆成独立可加成本。
+
+### 13.3 研究推导和后续
+
+将此前资源组研究具体化为证据联合优化：生命周期证据决定物理分配，整数范围证据决定数值表示与访存检查，首次写覆盖证据决定初始化需求。对于 length L∈[0,4096]，正向头部 i∈[0,L]，进入体时 i∈[0,L)，下一头部 i+1≤L；反向初值 L−1，头部 i∈[-1,L−1]，进入体时 0≤i<L，下一头部 i−1≥−1。所有此范围整数可精确表示于 double/i32，且 8i+8≤8L≤32768。全覆盖填充在无先行读取条件下使每个合法元素只依赖写入序列，与初始存储内容无关。证明要求同一分配实例、无未知副作用破坏长度/身份、不逃逸和失败清理；本轮 recognizer 保守匹配 verified CIR，不接受用户/模型声称的范围。
+
+当前 G1 代表性性能关卡已通过，通用性仍受 canonical owned array 限制；非标准循环、任意索引、借用/packed record 及 Aevia 全路径未享受全部新优化。未完成一般 dynamic heap instances、区域跨对象身份、真实服务、完整 TS 语义与精化证明；不提高虚构成熟度百分比。下一轮按 G2 推进有限资源组的动态实例和容量/逃逸证明，保留 scriptc 与最强 C/JS 对照；扩展 held-out 数组、借用/packed record 索引证明，谨慎处理 shape/cap guards；固定原始四个负载和反例，不能为了通过 benchmark 更改语义。仍无 GC/RC，不使用应用特判。维护增量日志并保留历史。
