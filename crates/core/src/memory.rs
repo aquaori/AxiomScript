@@ -374,6 +374,34 @@ mod tests{
         assert_eq!(select_groups(&groups,&facts,16),BTreeSet::from([1]));
         assert_eq!(select_groups(&groups,&facts,24),BTreeSet::from([1,2]));
     }
+    fn owned_module(overlap:bool)->cir::Module{
+        let v=Scalar{reg:0,kind:Kind::Num};
+        let mut body=vec![Inst::OwnedAlloc{object:0,length:v}];
+        if !overlap{body.push(Inst::Release{roots:vec![],drop:vec![0]});}
+        body.push(Inst::OwnedAlloc{object:1,length:v});
+        body.push(Inst::Release{roots:vec![],drop:if overlap{vec![0,1]}else{vec![1]}});
+        body.push(Inst::Return{value:v});
+        cir::Module{version:1,functions:vec![cir::Function{name:"f".into(),exported:true,params:vec![v],ret:Kind::Num,body}]}
+    }
+    #[test]fn owned_region_reuse_and_overlap_rejection(){
+        let m=owned_module(false);let v=cir_verify::verify(&m).unwrap();
+        for target in [Target::Native,Target::Wasm]{
+            let p=synthesize(&v,target,Mode::Auto,cir::OWNED_CAP*8).unwrap();
+            let f=&p.functions[0];assert_eq!(f.owned_regions.len(),1);
+            assert_eq!(f.owned_regions[0].members.len(),2);
+            assert_eq!(f.frame_bytes,cir::OWNED_CAP*8);assert_eq!(f.heap_sites,0);
+        }
+        let m=owned_module(true);let v=cir_verify::verify(&m).unwrap();
+        let mut p=synthesize(&v,Target::Native,Mode::Auto,cir::OWNED_CAP*16).unwrap();
+        assert_eq!(p.functions[0].owned_regions.len(),2);
+        let f=&mut p.functions[0];
+        f.owned_regions=vec![Region{members:vec![0,1],bytes:cir::OWNED_CAP*8}];
+        f.owned_frame_bytes=cir::OWNED_CAP*8;calculate(f);
+        assert!(verify(&v,Target::Native,Mode::Auto,cir::OWNED_CAP*16,&p).unwrap_err().contains("overlapping live owned arrays"));
+        let p=synthesize(&v,Target::Native,Mode::Auto,cir::OWNED_CAP*8).unwrap();
+        assert_eq!(p.functions[0].heap_sites,1);
+        assert!(synthesize(&v,Target::Wasm,Mode::Auto,cir::OWNED_CAP*8).is_err());
+    }
     #[test]fn frame_budget_fallback(){
         let m=module();let v=cir_verify::verify(&m).unwrap();
         let p=synthesize(&v,Target::Native,Mode::Auto,0).unwrap();assert_eq!(p.functions[0].heap_sites,3);
