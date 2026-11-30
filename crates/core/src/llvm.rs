@@ -18,7 +18,7 @@ fn scan(xs:&[Inst],fields:&mut BTreeSet<(String,Kind)>,objects:&mut BTreeSet<usi
         _=>{}
     }}
 }
-struct Emitter<'a>{out:String,target:Target,plan:Option<&'a FunctionPlan>,seq:usize,checked:bool,fallible:BTreeSet<String>,induction:crate::induction::Proofs,use_induction:bool}
+struct Emitter<'a>{out:String,target:Target,plan:Option<&'a FunctionPlan>,seq:usize,checked:bool,fallible:BTreeSet<String>,induction:crate::induction::Proofs,use_induction:bool,zero_elision:bool}
 impl<'a> Emitter<'a>{
     fn fresh(&mut self)->usize{let x=self.seq;self.seq+=1;x}
     fn line(&mut self,s:impl AsRef<str>){self.out.push_str("  ");self.out.push_str(s.as_ref());self.out.push('\n');}
@@ -175,6 +175,7 @@ impl<'a> Emitter<'a>{
                     init_pred=self.checked_alloc(&name,&format!("%t{size}"),&format!("%owned_p{object}"));name
                 }else{format!("%owned_data{object}")};
                 self.line(format!("store ptr {ptr}, ptr %owned_p{object}, align 8"));
+                if self.induction.zero_elided.contains(object){continue;}
                 self.line(format!("br label %owned_zero{id}"));self.label(&format!("owned_zero{id}"));
                 let i=self.fresh();let next=self.fresh();let more=self.fresh();let p=self.fresh();
                 self.line(format!("%t{i} = phi i32 [ 0, %{init_pred} ], [ %t{next}, %owned_body{id} ]"));
@@ -353,7 +354,9 @@ impl<'a> Emitter<'a>{
         }}
     }
     fn function(&mut self,f:&Function,p:&'a FunctionPlan,attr:Option<usize>){
-        self.plan=Some(p);self.induction=if self.use_induction{crate::induction::derive(f)}else{crate::induction::Proofs::default()};
+        self.plan=Some(p);self.induction=if self.use_induction||self.zero_elision{crate::induction::derive(f)}else{crate::induction::Proofs::default()};
+        if !self.use_induction{self.induction.slots.clear();self.induction.safe.clear();self.induction.steps.clear();self.induction.compares.clear();}
+        if !self.zero_elision{self.induction.zero_elided.clear();}
         let params=f.params.iter().map(|v|if v.kind==Kind::Buffer{format!("ptr %p{}, i32 %n{}",v.reg,v.reg)}else{format!("{} %{}{}",abi(v.kind),if v.kind==Kind::Num{"r"}else{"a"},v.reg)}).collect::<Vec<_>>().join(", ");
         let linkage=if f.exported{""}else{"internal "};
         let attr=attr.map_or(String::new(),|a|format!(" #{a}"));
@@ -441,13 +444,13 @@ fn failure_closure(m:&crate::cir::Module,p:&ModulePlan)->BTreeSet<String>{
 }
 pub fn checked_native(target:Target,p:&ModulePlan,m:&crate::cir::Module)->bool{target==Target::Native&&(p.functions.iter().any(|f|f.heap_sites>0||!f.owned_sites.is_empty())||m.functions.iter().any(|f|has_checked_read(&f.body)))}
 pub fn emit(m:Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan)->Result<String,String>{
-    emit_config(m,target,mode,budget,p,true)
+    emit_config(m,target,mode,budget,p,true,true)
 }
-pub fn emit_config(m:Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan,use_induction:bool)->Result<String,String>{
+pub fn emit_config(m:Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan,use_induction:bool,zero_elision:bool)->Result<String,String>{
     memory::verify(&m,target,mode,budget,p)?;
     let m=m.module();
     let checked=checked_native(target,p,m);
-    let mut e=Emitter{out:String::new(),target,plan:None,seq:0,checked,fallible:failure_closure(m,p),induction:crate::induction::Proofs::default(),use_induction};
+    let mut e=Emitter{out:String::new(),target,plan:None,seq:0,checked,fallible:failure_closure(m,p),induction:crate::induction::Proofs::default(),use_induction,zero_elision};
     if checked||p.functions.iter().any(|f|!f.owned_sites.is_empty())||m.functions.iter().any(|f|has_checked_read(&f.body)){e.out.push_str("declare void @llvm.trap()\n");}
     if checked{e.out.push_str("declare ptr @malloc(i64)\ndeclare void @free(ptr)\n\n");}
     let mut attrs=Vec::new();
