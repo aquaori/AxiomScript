@@ -109,6 +109,68 @@ function infer(f){
  }
  return {kinds,bindings,schema,marks};
 }
+// The resolved type certificate is replayed without union-find or shape
+// discovery. The verifier checks every operation against its final kinds
+// and independently audits region marks using lexical entry bindings.
+function audit(f,a){
+ const defs=new Set();
+ const kind=t=>primitive(t)||t==='null'||(/^r\d+$/.test(t)&&a.schema[Number(t.slice(1))]?.id===Number(t.slice(1)));
+ const same=(x,y)=>{if(x!==y)fail('resolved kind mismatch '+x+' / '+y);};
+ const field=(t,k)=>{if(!/^r\d+$/.test(t))fail('audit: field base is not a concrete shape');const d=a.schema[Number(t.slice(1))]?.fields.find(f=>f.name===k);if(!d)fail('audit: absent field');return d.kind;};
+ function e(x,env,forbidden){
+  const t=a.kinds.get(x);if(!kind(t))fail('audit: invalid resolved kind');
+  const sub=v=>e(v,env,forbidden);
+  switch(x.op){
+   case 'num':same(t,'num');break;
+   case 'bool':same(t,'bool');break;
+   case 'null':if(!isRef(t))fail('audit: null kind');break;
+   case 'var':if(!env.has(x.id)||forbidden.has(x.id))fail('audit: invalid reference scope');same(t,env.get(x.id));break;
+   case 'object':{
+    if(!/^r\d+$/.test(t))fail('audit: invalid object kind');
+    const fields=a.schema[Number(t.slice(1))].fields;
+    if(x.fields.length!==fields.length||new Set(x.fields.map(f=>f.name)).size!==fields.length)fail('audit: incomplete initializer');
+    for(const f of x.fields)same(sub(f.value),field(t,f.name));break;}
+   case 'get':same(t,field(sub(x.object),x.field));break;
+   case 'unary':same(t,x.operator==='-'?'num':'bool');same(sub(x.value),t);break;
+   case 'binary':{
+    const l=sub(x.left),r=sub(x.right);same(l,r);
+    if(['===','!=='].includes(x.operator))same(t,'bool');
+    else if(['&&','||'].includes(x.operator)){same(l,'bool');same(t,'bool');}
+    else if(['<','>','<=','>='].includes(x.operator)){same(l,'num');same(t,'bool');}
+    else{if(!['+','-','*','/','**','min','max'].includes(x.operator))fail('audit: unknown binary');same(l,'num');same(t,'num');}
+    break;}
+   case 'conditional':same(sub(x.cond),'bool');same(sub(x.yes),t);same(sub(x.no),t);break;
+   default:fail('audit: unsupported expression');
+  }return t;
+ }
+ function decl(id,t,env){
+  if(defs.has(id)||!a.bindings.has(id))fail('audit: duplicate or missing binding');
+  same(t,a.bindings.get(id).kind);defs.add(id);env.set(id,t);
+ }
+ function block(xs,outer,forbidden,depth){
+  const env=new Map(outer);
+  for(const x of xs){
+   const sub=v=>e(v,env,forbidden);
+   switch(x.op){
+    case 'let':decl(x.id,sub(x.value),env);break;
+    case 'assign':if(!env.has(x.id)||forbidden.has(x.id)||!a.bindings.get(x.id).mutable)fail('audit: invalid assignment');same(env.get(x.id),sub(x.value));break;
+    case 'set':case 'update_field':{
+     const t=field(sub(x.object),x.field);same(t,sub(x.value));if(x.op==='update_field')same(t,'num');break;}
+    case 'if':same(sub(x.cond),'bool');block(x.yes,env,forbidden,depth);block(x.no,env,forbidden,depth);break;
+    case 'block':block(x.body,env,forbidden,depth);break;
+    case 'while':{
+     const ban=new Set(forbidden);
+     if(a.marks.has(x))for(const [id,t] of env)if(isRef(t))ban.add(id);
+     same(e(x.cond,env,ban),'bool');block(x.body,env,ban,depth+1);break;}
+    case 'break':case 'continue':if(!depth)fail('audit: invalid loop exit');break;
+    case 'return':same(sub(x.value),f.ret);if(!primitive(f.ret))fail('audit: escaping reference');break;
+    default:fail('audit: unsupported statement');
+   }
+  }
+ }
+ const env=new Map();for(const p of f.params)decl(p.id,p.kind,env);block(f.body,env,new Set(),0);
+ if(defs.size!==a.bindings.size)fail('audit: incomplete binding certificate');
+}
 function planFor(a,mode){
  if(!['auto','aos','soa'].includes(mode))fail('invalid layout');
  return a.schema.map(s=>{
@@ -130,7 +192,7 @@ function verifyPlan(a,p){
 // Separate checked emitter: all handles are one-based, zero is null,
 // accesses are guarded against the current region extent, all rows fully
 // initialized before publication. No raw addresses cross allocation calls.
-function emitFunction(f,a,p){
+function emitFunction(f,a,p,instrument){
  const lines=[],line=s=>lines.push(s);let seq=0;
  const temp=(k,s)=>{const v='t'+seq++;line(ct(k)+' '+v+' = '+s+';');return v;};
  const field=(e,k)=>{const t=a.kinds.get(e);if(!t?.startsWith('r'))fail('invalid field base');const i=Number(t.slice(1)),j=p[i].fields.findIndex(f=>f.name===k);if(j<0)fail('unknown field');return [i,j];};
@@ -148,6 +210,7 @@ function emitFunction(f,a,p){
       for(const f of e.fields)v.set(f.name,expr(f.value));
       line('if(!grow'+i+'(&r'+i+')){*status=2;goto done;}');
       const h=temp(k,'++r'+i+'.len');
+      if(instrument){line('stats->objects++;');line('axs_graph_peak(stats,'+p.map(s=>'r'+s.id+'.len').join('+')+','+p.map(s=>'r'+s.id+'.cap*'+(s.layout==='aos'?'sizeof(Row'+s.id+')':s.fields.map(f=>'sizeof('+ct(f.kind)+')').join('+')).replace(/^/,'(')+')').join('+')+');');}
       for(let j=0;j<s.fields.length;j++)line(cell(i,j,h)+' = '+v.get(s.fields[j].name)+';');
       return h;
     }
@@ -165,7 +228,7 @@ function emitFunction(f,a,p){
     default:fail('unsupported codegen expression');
    }
  };
- const restore=mark=>{if(mark!==null)for(const s of p)line('r'+s.id+'.len = m'+mark+'_'+s.id+';');};
+ const restore=mark=>{if(mark!==null){for(const s of p)line('r'+s.id+'.len = m'+mark+'_'+s.id+';');if(instrument)line('stats->resets++;');}};
  const block=(xs,mark=null)=>{
   for(const x of xs)switch(x.op){
    case 'let':{const v=expr(x.value);line(ct(a.bindings.get(x.id).kind)+' v'+x.id+' = '+v+';');break;}
@@ -186,13 +249,13 @@ function emitFunction(f,a,p){
  };
  const name=f.name;if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)||name.startsWith('axs_'))fail('invalid function name');
  const ret=ct(f.ret),params=f.params.map(x=>ct(x.kind)+' v'+x.id);
- line(ret+' axs_graph_checked_'+name+'(int *status'+(params.length?', '+params.join(', '):'')+'){');
- line('*status=0; '+ret+' result=0;');
+ line(ret+' axs_graph_checked_'+name+'(int *status'+(instrument?', AXSGraphStats *stats':'')+(params.length?', '+params.join(', '):'')+'){');
+ line('*status=0; '+ret+' result=0;');if(instrument)line('*stats=(AXSGraphStats){0};');
  for(const s of p)line('Region'+s.id+' r'+s.id+'={0};');
  block(f.body);line('*status=4;');line('done:');
  for(const s of p){if(s.layout==='aos')line('free(r'+s.id+'.rows);');else for(let j=0;j<s.fields.length;j++)line('free(r'+s.id+'.f'+j+');');}
  line('return result; }');
- line(ret+' axs_graph_'+name+'('+ (params.join(', ')||'void') +'){int status=0; '+ret+' v=axs_graph_checked_'+name+'(&status'+(params.length?', '+f.params.map(x=>'v'+x.id).join(', '):'')+');if(status)abort();return v;}');
+ line(ret+' axs_graph_'+name+'('+ (params.join(', ')||'void') +'){int status=0; '+(instrument?'AXSGraphStats stats; ':'')+ret+' v=axs_graph_checked_'+name+'(&status'+(instrument?', &stats':'')+(params.length?', '+f.params.map(x=>'v'+x.id).join(', '):'')+');if(status)abort();return v;}');
  return lines.join('\n');
 }
 function declarations(p){
@@ -207,26 +270,27 @@ function declarations(p){
  }
  return l.join('\n');
 }
-export function compileGraphHIR(hir,{layout='auto',plan}={}){
+export function compileGraphHIR(hir,{layout='auto',plan,instrument=false}={}){
  if(hir.version!==1||hir.inline_functions?.length||!Array.isArray(hir.functions)||!hir.functions.length)fail('unsupported HIR module or reference-valued call');
  if(hir.value_abi?.length)fail('value ABI is not supported by graph backend');
  const functions=[],chunks=[];
  for(const f of hir.functions){
-  const a=infer(f),p=plan?plan.find(x=>x.name===f.name)?.schemas:planFor(a,layout);
+  const a=infer(f);audit(f,a);const p=plan?plan.find(x=>x.name===f.name)?.schemas:planFor(a,layout);
   verifyPlan(a,p);
   functions.push({name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size});
   // Different functions may use different schemas; scope generated helpers
   // via deterministic function prefix, not user-controlled identifiers.
   const prefix='g'+functions.length+'_';
-  const text=declarations(p)+'\n'+emitFunction(f,a,p);
+  const text=declarations(p)+'\n'+emitFunction(f,a,p,instrument);
   chunks.push(text.replace(/\b(Region\d+|Row\d+|grow\d+)\b/g,prefix+'$1'));
  }
  if(new Set(functions.map(f=>f.name)).size!==functions.length||!functions.some(f=>f.exported))fail('invalid exports');
  const pre='#include <stdint.h>\n#include <stddef.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\nstatic double axs_bits(uint64_t u){double d;memcpy(&d,&u,8);return d;}\nstatic double axs_min(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)||signbit(b)?-0.0:0.0;return a<b?a:b;}\nstatic double axs_max(double a,double b){if(isnan(a)||isnan(b))return NAN;if(a==0&&b==0)return signbit(a)&&signbit(b)?-0.0:0.0;return a>b?a:b;}\n';
- return {version:1,backend:'region-graph-c',hir,functions,c:pre+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; no calls or external references; checked handles; function/iteration region lifetime; not end-to-end formally verified'};
+ return {version:1,backend:'region-graph-c',instrument,hir,functions,c:pre+(instrument?'typedef struct {size_t objects,resets,peakLive,peakBytes;} AXSGraphStats;\nstatic void axs_graph_peak(AXSGraphStats *s,size_t live,size_t bytes){if(live>s->peakLive)s->peakLive=live;if(bytes>s->peakBytes)s->peakBytes=bytes;}\n':'')+chunks.join('\n'),proofBoundary:'fixed-shape typed HIR; scalar ABI; no calls or external references; checked handles; function/iteration region lifetime; not end-to-end formally verified'};
 }
 export function compileRegionGraph(file,{entries,...opts}={}){return compileGraphHIR(extractHIR(file,{entries}),opts);}
 export function linkRegionGraph(result,out,{entry,opt='3'}={}){
+ if(result.instrument)fail('instrumented graph requires explicit stats driver');
  if(!/^[0-3]$/.test(String(opt)))fail('invalid optimization level');
  const f=result.functions.find(f=>f.exported&&(!entry||f.name===entry));if(!f)fail('unknown entry');
  out=path.resolve(out);fs.mkdirSync(path.dirname(out),{recursive:true});
