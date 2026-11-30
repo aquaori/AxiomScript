@@ -59,6 +59,7 @@ jobs:
           node tests/edge-domains.mjs
           node tests/owned.mjs
           node tests/region-graph.mjs
+          node tests/g3.mjs
           node tests/effects.mjs
           node tests/nullable.mjs
           node tests/reuse.mjs
