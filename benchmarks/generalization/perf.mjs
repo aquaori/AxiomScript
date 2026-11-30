@@ -11,8 +11,37 @@ const batches=[
  ['batch-same-shape',200000,()=> 'interface A{x:number;next:A|null} export function run(n:number):number{let h:A|null=null;let s=0;for(let i=0;i<n;i++){const a:A={x:i,next:null};const b:A={x:i+2,next:a};a.next=b;if(h!==null&&h.next!==null){s+=h.x+h.next.x;if(h!==a&&h.next!==b)s+=1;}if(a!==b)s+=1;h=a;}return s;}'],
  ['batch-interleaved',200000,()=> 'interface A{x:number;b:B|null} interface B{y:number;a:A|null} export function run(n:number):number{let h:A|null=null;let s=0;for(let i=0;i<n;i++){const a:A={x:i,b:null};const b:B={y:i+2,a:a};const c:A={x:i+3,b:b};a.b=b;b.a=c;if(h!==null&&h.b!==null){s+=h.x+h.b.y;if(h.b.a!==null)s+=h.b.a.x;}if(a!==c&&c!==h)s+=1;h=a;}return s;}']
 ];
+// Hand-written C with the same two-generation storage discipline and
+// observable scalar/identity operations. This is a native reference
+// implementation, not a general C allocator or JS runtime comparison.
+const cBatch={
+ 'batch-same-shape':`#include <stddef.h>
+typedef struct A { double x; struct A *next; } A;
+double run(double n){
+ A rows[2][2]; A *h=NULL; double s=0; unsigned g=0;
+ for(double i=0;i<n;i++){
+  A *a=&rows[g][0],*b=&rows[g][1]; *a=(A){i,NULL}; *b=(A){i+2,a}; a->next=b;
+  if(h&&h->next){s+=h->x+h->next->x;if(h!=a&&h->next!=b)s+=1;}
+  if(a!=b)s+=1;h=a;g^=1;
+ }return s;
+}`,
+ 'batch-interleaved':`#include <stddef.h>
+typedef struct A A;typedef struct B B;
+struct A {double x; B *b;};struct B {double y; A *a;};
+double run(double n){
+ A as[2][2]; B bs[2]; A *h=NULL;double s=0;unsigned g=0;
+ for(double i=0;i<n;i++){
+  A *a=&as[g][0],*c=&as[g][1]; B *b=&bs[g];
+  *a=(A){i,NULL};*b=(B){i+2,a};*c=(A){i+3,b};a->b=b;b->a=c;
+  if(h&&h->b){s+=h->x+h->b->y;if(h->b->a)s+=h->b->a->x;}
+  if(a!=c&&c!=h)s+=1;h=a;g^=1;
+ }return s;
+}`
+};
 const cases=[
  ...batches,
+ ['provenance-fresh-cycle',200000,()=> 'interface A{x:number;b:B|null} interface B{y:number;a:A|null} export function run(n:number):number{const root:A={x:7,b:null};let s=0;for(let i=0;i<n;i++){const a:A={x:i,b:null};const b:B={y:i+1,a:a};a.b=b;if(a.b!==null)s+=a.b.y+root.x;}return s;}'],
+ ['provenance-branch-alias',200000,()=> 'interface A{x:number;b:B|null} interface B{y:number;a:A|null} export function run(n:number):number{const root:A={x:7,b:null};let s=0;for(let i=0;i<n;i++){const a:A={x:i,b:null};const c:A={x:i+2,b:null};const b:B={y:i+1,a:a};let q=a;if(i%2===0){q=c;}q.b=b;if(q.b!==null)s+=q.b.y+root.x;}return s;}'],
  ['rolling-two',200000,()=>fs.readFileSync(path.join(dir,'generated/rolling-two.ts'),'utf8')],
  ['rolling-three',200000,()=>fs.readFileSync(path.join(dir,'generated/rolling-three.ts'),'utf8')],
  ['retained-root',200000,()=>fs.readFileSync(path.join(dir,'generated/retained-root.ts'),'utf8')],
@@ -38,11 +67,14 @@ for(const [name,n,getSource] of cases){
   engines.v8=[process.execPath,app];
   const configs=[['axs-old-region',{ringReuse:false,extentChecks:true}],['axs-ring-checked',{ringReuse:true,extentChecks:true,ringStack:false}],['axs-ring-heap',{ringReuse:true,ringStack:false}],['axs-auto',{}]];
   if(name.startsWith('batch-'))configs.push(['axs-no-generation',{generationRing:false}]);
+  if(name.startsWith('provenance-'))configs.push(['axs-no-provenance',{provenanceMarks:false}]);
+  if(cBatch[name])attempt('c-fixed-region',()=>{const bin=path.join(perf,name+'-c'),p=write(name+'-reference.c',cBatch[name]);cmd(clang,['-O3','-fno-fast-math','-ffp-contract=off',p,driver,'-o',bin]);return [bin];});
   if(name.startsWith('pixi-'))configs.push(['axs-compute-base',{integerFacts:false,inlineScalar:false}],['axs-range-only',{inlineScalar:false}],['axs-inline-only',{integerFacts:false}],['axs-legacy-u32',{bitwiseBits:false}]);
   for(const [label,opts] of configs){
    attempt(label,()=>{
     const t=performance.now(),r=compileRegionGraph(src,{entries:['run'],...opts});
     if(name.startsWith('batch-')&&label==='axs-auto')assert(r.functions.find(f=>f.name==='run').generationRing,'expected fixed allocation batch');
+    if(name.startsWith('provenance-')&&label==='axs-auto')assert(r.functions.find(f=>f.name==='run').provenanceMarks===1,'expected provenance rollback');
     row.plans[label]={functions:r.functions,compileMs:performance.now()-t};
     const bin=path.join(perf,name+'-'+label),p=write(name+'-'+label+'.c',r.c+'\ndouble run(double n){return axs_graph_run(n);}');
     cmd(clang,['-O3','-fno-fast-math','-ffp-contract=off',p,driver,'-lm','-o',bin]);return [bin];
@@ -70,4 +102,4 @@ for(const [name,n,getSource] of cases){
 }
 write('report.json',JSON.stringify({cpu:os.cpus()[0]?.model,versions,method:'3 fresh processes x 8 warmups and 12 timed calls; rotated order; exact scalar results each sample; old-region toggle is current backend with ring and extent optimizations disabled, not original commit; compute-base disables integer certificates and scalar inlining; legacy-u32 isolates conversion implementation; ring-heap versus auto isolates stack backing for certified rings; external functions unchanged with appended driver; no fast-math; process RSS measured separately',rows},null,2)+'\n');
 console.log('G3_PERF_DONE '+JSON.stringify({cpu:os.cpus()[0]?.model,versions,missing:rows.map(r=>({name:r.name,missing:r.missing,setup:r.setupFailure}))}));
-assert(rows.every(r=>r.results.v8&&r.results['axs-auto']&&(!r.name.startsWith('batch-')||r.results['axs-no-generation'])),'required G3 performance case did not validate');
+assert(rows.every(r=>r.results.v8&&r.results['axs-auto']&&(!r.name.startsWith('batch-')||r.results['axs-no-generation']&&r.results['c-fixed-region'])&&(!r.name.startsWith('provenance-')||r.results['axs-no-provenance'])),'required G3 performance case did not validate');
