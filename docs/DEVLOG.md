@@ -500,3 +500,6 @@ G3 已建立可复现的公开开发语料和失败分母，并揭示真实源�
 
 ### 18.4 局部长度别名证明（待验收）
 0c907bf：主 CIR induction 增加 exact length definitions，所有达到定义均须是 [0,4096] 的整数常量/Select/slot load，循环依赖和未知值保守拒绝；在分配时读取的长度 slot 与循环界限来自同一未改动 slot，检查中间 slot 写、对象释放/重分配及循环内写；前向证明 bound load 可 fptosi 为 i32，反向复用已有初始化/步进规则。仅适用同一结构块可证明情形。增 45 组 JS/优化 Native/基线 Native/WASM/CIR 对照，分数、修改、未知参数和循环内修改必须保留检查。CI 46350178311、G3 46350178339、feasibility 46350178370 已启动，截至本节撰写尚未全部完成；不声称此次长度优化全绿或加速。最后完整验收代码基线 a7965a4。未合并 PR #3、未发 release。下一轮先核对这些 run，再扩展真实源覆盖（依赖/语义分开）、通用跨形状生命周期、图后端与 Rust CIR 集成以及数值热点；冻结集后续结果只用于复测。
+
+### 18.5 长度证明首轮失败与修正
+0c907bf 的 CI 46350178311：Windows/Lean 成功，Linux 在新增 branch 用例预期整数比较的 IR 断言失败（未触发优化，并非已观察到语义错误）。分析实际 LLVM 发现 join/loop lowering 将逻辑长度跨多个 slot 复制，不能以物理 slot 相同作为充分识别条件。58c3eea 改用 LengthFlow must-equality：从同一 OwnedAlloc 的已证精确整数长度 SSA 建立 token，SlotInit/Store/Load 传播，Select/Join 取交，Loop 从入口状态下降求不动点，未知定义删除事实，复杂控制退出或超过预算拒绝。分配点重新分配/释放仍拒绝，正向 guard 的长度 token 必须在所有迭代有效，反向初始化的 SSA 必须与该 live allocation 对应。不是基于 profile/猜测的等值，也未建立机械精化证明。最新 CI 46350558459、G3 46350558482、feasibility 46350558492 已启动，尚未验收；最后全绿仍为 a7965a4。此前 18.4 的 0c907bf 待验收状态由本节取代。
