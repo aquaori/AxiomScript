@@ -8,7 +8,7 @@ const require=createRequire(path.join(root,'package.json')),esbuild=require('esb
 const git=args=>{const p=spawnSync('git',['-C',root,...args],{encoding:'utf8'});assert.equal(p.status,0,p.stderr);return p.stdout.trim();};
 assert.equal(git(['rev-parse','HEAD']),manifest.commit);assert.equal(git(['status','--porcelain','--untracked-files=no']),'');
 const opts={projectRoot:root,projectConfig:path.join(root,manifest.tsconfig),semanticAudit:true,scalarInline:true,joint:true,boundedMaps:true,narrowArrays:true};
-const variants={baseline:{},static:{specializedFacade:true},lto:{lto:true},combined:{lto:true,specializedFacade:true},scratch:{specializedFacade:true,reuseResultBuffer:true},scratchLto:{specializedFacade:true,reuseResultBuffer:true,lto:true},dynamic:{specializedFacade:true,reuseResultBuffer:true,dynamicResult:true}};
+const variants={baseline:{},static:{specializedFacade:true},lto:{lto:true},combined:{lto:true,specializedFacade:true},scratch:{specializedFacade:true,reuseResultBuffer:true},scratchLto:{specializedFacade:true,reuseResultBuffer:true,lto:true},dynamic:{specializedFacade:true,reuseResultBuffer:true,dynamicResult:true},lookup:{specializedFacade:true,reuseResultBuffer:true,dynamicResult:true,lookup:true,fastReserve:true}};
 const modules=new Map(),rows=[];
 async function oracle(name,privateNames=[]){
  if(modules.has(name))return modules.get(name);
@@ -29,9 +29,10 @@ function measure(name,scope,engines,verify,repeat=8){
  for(const k of keys)verify(k);
  const ratios=Object.fromEntries(keys.filter(k=>k!=='v8').map(k=>[k,med(samples.v8)/med(samples[k])]));
  const paired=Object.fromEntries(keys.filter(k=>!['v8','baseline'].includes(k)).map(k=>[k,{delta:ratios[k]-ratios.baseline,medianPairedDelta:med(samples.v8.map((v,i)=>v/samples[k][i]-v/samples.baseline[i])),wins:samples[k].filter((v,i)=>v<samples.baseline[i]).length}]));
- const previous=keys.filter(k=>!['v8','wasm','dynamic'].includes(k)).sort((a,b)=>med(samples[a])-med(samples[b]))[0];const wasmVsPrevious=keys.includes('wasm')?{previous,ratio:med(samples[previous])/med(samples.wasm),wins:samples.wasm.filter((v,i)=>v<samples[previous][i]).length}:null;
+ const previous=keys.filter(k=>['baseline','static','lto','combined','scratch','scratchLto','row','rowCombined'].includes(k)).sort((a,b)=>med(samples[a])-med(samples[b]))[0];const wasmVsPrevious=keys.includes('wasm')?{previous,ratio:med(samples[previous])/med(samples.wasm),wins:samples.wasm.filter((v,i)=>v<samples[previous][i]).length}:null;
  const dynamicVsPrevious=keys.includes('dynamic')?{previous,ratio:med(samples[previous])/med(samples.dynamic),wins:samples.dynamic.filter((v,i)=>v<samples[previous][i]).length}:null;
- const row={name,scope,repeat,samples,ratios,paired,wasmVsPrevious,dynamicVsPrevious};rows.push(row);console.log('ABI_PERF '+JSON.stringify({...row,samples:undefined}));return row;
+ const candidates=Object.fromEntries(keys.filter(k=>!['v8','baseline','static','lto','combined','scratch','scratchLto','row','rowCombined'].includes(k)).map(k=>[k,{previous,ratio:med(samples[previous])/med(samples[k]),wins:samples[k].filter((v,i)=>v<samples[previous][i]).length}]));
+ const row={name,scope,repeat,samples,ratios,paired,wasmVsPrevious,dynamicVsPrevious,candidates};rows.push(row);console.log('ABI_PERF '+JSON.stringify({...row,samples:undefined}));return row;
 }
 let seed=0x2617a2a9;const rand=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)/4294967296;};
 const m=()=>Array.from({length:6},()=>rand()*20-10),identity=[1,0,0,1,0,0],zero=[0,0,0,0,0,0],singular=[1,2,2,4,3,9],edges=[-0,0,NaN,Infinity,-Infinity,Number.MIN_VALUE,Number.MAX_VALUE,1e-12,.49999999999999994,-.5];
@@ -56,8 +57,8 @@ for(const f of fixtures){
  const file=path.join(root,manifest.directory,f.file),js=(await oracle(f.file,fixtures.filter(x=>x.file===f.file&&x.private).map(x=>x.name)))[f.name],cases=f.cases(),expected=cases.map(a=>js(...a));
  const c=compileIR(file,{...opts,entries:[f.name],valueEntries:[f.name]}),sdks=await build(c,f.name),funcs={v8:js,...Object.fromEntries(Object.entries(sdks).map(([k,v])=>[k,v[f.name]]))};
  const w=compileIR(file,{...opts,entries:[f.name],valueEntries:[f.name],target:'wasm'});assert.deepEqual(w.cir,c.cir);
- const wp=linkIR(w,path.join(out,f.name+'.wasm'),{target:'wasm',opt:'3'});
- if(fs.existsSync(wp+'.mjs')){const sdk=await import(pathToFileURL(wp+'.mjs').href);if(sdk[f.name])funcs.wasm=sdk[f.name];}
+ const wp=linkIR(w,path.join(out,f.name+'.wasm'),{target:'wasm',opt:'3',wasmLookup:true});
+ if(fs.existsSync(wp+'.mjs')){const sdk=await import(pathToFileURL(wp+'.mjs').href);if(sdk[f.name])funcs.wasm=sdk[f.name];const l=await import(pathToFileURL(wp+'.lookup.mjs').href);if(l[f.name])funcs.wasmLookup=l[f.name];}
  for(const [k,fn] of Object.entries(funcs))for(let i=0;i<cases.length;i++){const a=cases[i],got=fn(...a);assert.deepEqual(got,expected[i],k+' '+f.name+' '+i);if(f.alias)assert.equal(got===a[1],expected[i]===a[1]);checks++;}
  const run=fn=>{let checksum=0;for(const a of cases){const v=fn(...a);checksum+=v===null?0:typeof v==='object'?Object.values(v).reduce((n,x)=>n+Number(x),0):Number(v);}return checksum;};
  const want=run(js),engines=Object.fromEntries(Object.entries(funcs).map(([k,fn])=>[k,()=>run(fn)]));
@@ -77,8 +78,11 @@ const name='DirtyRegionSet',file=path.join(root,manifest.directory,'dirtyRegionS
 seed=0x3f2e9c71;const ops=Array.from({length:4096},(_,i)=>{const minX=rand()*2000,minY=rand()*1000,width=rand()*80,height=rand()*80;return {clear:i%97===0,box:{minX,minY,maxX:minX+width,maxY:minY+height,width,height},candidates:Math.floor(rand()*100),visible:Math.floor(rand()*100)};});
 const coalesced=compilePersistentClass(file,{...opts,className:name,methods:['add','clear','toArray','shouldRenderFull'],persistentRowCoalesce:true});
 for(const [k,v] of Object.entries({row:{},rowCombined:{lto:true,specializedFacade:true}})){const f=linkAddon(coalesced,path.join(out,name+'-'+k+'.node'),{opt:'3',...v});sdks[k]=await import(pathToFileURL(f+'.class.mjs').href);}
-const pw=compilePersistentClass(file,{...opts,className:name,methods:['add','clear','toArray','shouldRenderFull'],persistentRowCoalesce:true,target:'wasm'}),pwp=linkIR(pw,path.join(out,name+'.wasm'),{target:'wasm',opt:'3'});
-sdks.wasm=await import(pathToFileURL(pwp+'.class.mjs').href);
+const cached=compilePersistentClass(file,{...opts,className:name,methods:['add','clear','toArray','shouldRenderFull'],persistentRowCoalesce:true,persistentHeaderCache:true});
+const cp=linkAddon(cached,path.join(out,name+'-header.node'),{opt:'3',specializedFacade:true,lookup:true,fastReserve:true,lto:true});sdks.header=await import(pathToFileURL(cp+'.class.mjs').href);
+const pw=compilePersistentClass(file,{...opts,className:name,methods:['add','clear','toArray','shouldRenderFull'],persistentRowCoalesce:true,target:'wasm'}),pwp=linkIR(pw,path.join(out,name+'.wasm'),{target:'wasm',opt:'3',wasmLookup:true});
+sdks.wasm=await import(pathToFileURL(pwp+'.class.mjs').href);sdks.wasmLookup=await import(pathToFileURL(pwp+'.lookup.class.mjs').href);
+const cw=compilePersistentClass(file,{...opts,className:name,methods:['add','clear','toArray','shouldRenderFull'],persistentRowCoalesce:true,persistentHeaderCache:true,target:'wasm'}),cwp=linkIR(cw,path.join(out,name+'-header.wasm'),{target:'wasm',opt:'3',wasmLookup:true});sdks.headerWasm=await import(pathToFileURL(cwp+'.lookup.class.mjs').href);
 const classes={v8:JS,...Object.fromEntries(Object.entries(sdks).map(([k,v])=>[k,v[name]]))};
 for(const [k,C] of Object.entries(classes)){const ax=new C(),js=new JS();for(const x of ops){if(x.clear){ax.clear();js.clear();}else{ax.add(x.box);js.add(x.box);}assert.deepEqual(ax.toArray(),js.toArray(),k);assert.equal(ax.shouldRenderFull(1920,1080,x.candidates,x.visible),js.shouldRenderFull(1920,1080,x.candidates,x.visible));assert.equal(ax.shouldRenderFull(1920,1080,x.candidates,x.visible,true),js.shouldRenderFull(1920,1080,x.candidates,x.visible,true));checks+=3;}ax.dispose?.();}
 function workload(C){const x=new C();let s=0;for(const op of ops){if(op.clear)x.clear();else x.add(op.box);s+=Number(x.shouldRenderFull(1920,1080,op.candidates,op.visible));}const rows=x.toArray();x.dispose?.();return [s,rows];}

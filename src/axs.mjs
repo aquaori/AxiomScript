@@ -15,7 +15,7 @@ export function invoke(args,input){
   if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'AXS compiler failed');
   return r.stdout;
 }
-export function compileIR(file,{entries,valueEntries,boundedMaps=false,narrowArrays=false,inferJS=false,projectRoot,projectConfig,persistentClass,persistentRowCoalesce=false,...options}={}){return compileHIR(extractHIR(file,{entries,valueEntries,boundedMaps,narrowArrays,inferJS,projectRoot,projectConfig,persistentClass,persistentRowCoalesce}),options);}
+export function compileIR(file,{entries,valueEntries,boundedMaps=false,narrowArrays=false,inferJS=false,projectRoot,projectConfig,persistentClass,persistentRowCoalesce=false,persistentHeaderCache=false,...options}={}){return compileHIR(extractHIR(file,{entries,valueEntries,boundedMaps,narrowArrays,inferJS,projectRoot,projectConfig,persistentClass,persistentRowCoalesce,persistentHeaderCache}),options);}
 export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',frameBudget=65536,plan,batch=false,joint=false,induction=true,zeroElision=true,remSpecialization='proven',scalarInline=false,semanticAudit=false,residueStrength=false}={}){
   if(batch&&hir.persistent_abi)throw Error('persistent state methods do not support independent row batching');
   if(batch&&hir.value_abi?.some(f=>f.output))throw Error('aggregate output ABI does not support batch');
@@ -55,7 +55,7 @@ export function nativeDispatch(exports,entry,checked=false){
   });
   return '#include <stdio.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n'+prototypes.join('\n')+'\nint main(int argc,char **argv){if(argc<'+(entry?1:2)+')return 2;\n'+cases.join('\n')+'\nreturn 2;}\n';
 }
-export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false,pgoTrain}={}){
+export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false,pgoTrain,wasmLookup=false}={}){
   if(!/^[0-3]$/.test(String(opt)))throw Error('invalid optimization level');
   if(pgoTrain&&target!=='native')throw Error('PGO currently requires native standalone');
   if(target==='native'&&!['x64','arm64'].includes(process.arch))throw Error('native backend requires a 64-bit host');
@@ -71,7 +71,7 @@ export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false,
     flags.push(out+'.ll',wrapper);
   }
   linkNative(flags,out,{pgoTrain});
-  writeMetadata(result,out,target);
+  writeMetadata(result,out,target,{wasmLookup});
   return out;
 }
 async function main(){

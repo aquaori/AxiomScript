@@ -1,9 +1,16 @@
 // Source generation for a checked, static logical ABI. No user-supplied
 // code executes during packing; own descriptors are read exactly once.
 // All field names go through JSON string quoting.
-export function emitSnapshot(p,v,prefix){
+export function emitSnapshot(p,v,prefix,{lookup=false}={}){
  const lines=[],args=[],field=(name,kind,exact)=>{
   const t=prefix+'_'+args.length,key=JSON.stringify(name);
+  if(lookup){
+   // Proxy was rejected and the prototype is plain. An own accessor
+   // with a defined getter is rejected before property access; one
+   // with an undefined getter reads undefined, then fails the scalar
+   // check. No getter/setter invocation or inherited-property read.
+   lines.push('if(!'+(exact?'enumerable':'own')+'('+v+','+key+')||getter('+v+','+key+')!==undefined)throw new TypeError("AXS snapshot field");','const '+t+'='+v+'['+key+'];if(typeof '+t+'!=='+JSON.stringify(kind==='num'?'number':'boolean')+')throw new TypeError("AXS snapshot field");');args.push(t);return;
+  }
   lines.push('const '+t+'=Object.getOwnPropertyDescriptor('+v+','+key+');',
    'if(!'+t+'||!Object.hasOwn('+t+',"value")||'+(exact?'!'+t+'.enumerable||':'')+'typeof '+t+'.value!=='+JSON.stringify(kind==='num'?'number':'boolean')+')throw new TypeError("AXS snapshot field");');
   args.push(t+'.value');
@@ -12,7 +19,7 @@ export function emitSnapshot(p,v,prefix){
  if(!['record','nullable_record','tuple'].includes(p.kind))return null;
  if(p.kind==='nullable_record'){
   const present=prefix+'_present';lines.push('const '+present+'='+v+'!==null;');
-  const record=emitSnapshot({...p,kind:'record'},v,prefix+'_rec');
+  const record=emitSnapshot({...p,kind:'record'},v,prefix+'_rec',{lookup});
   const slots=p.fields.map((f,i)=>prefix+'_slot'+i);
   lines.push(...slots.map((s,i)=>'let '+s+'='+(p.fields[i].kind==='num'?'0':'false')+';'),
    'if('+present+'){',...record.lines,...slots.map((s,i)=>s+'='+record.args[i]+';'),'}');
@@ -29,11 +36,11 @@ export function emitSnapshot(p,v,prefix){
  for(const f of p.fields)field(f.name,f.kind,p.kind==='record'&&p.exactOwn);
  return {lines,args};
 }
-export function emitValueFunction(f,i,{reuseResultBuffer=false,wasm=false,dynamicResult=false}={}){
+export function emitValueFunction(f,i,{reuseResultBuffer=false,wasm=false,dynamicResult=false,lookup=false}={}){
  if(f.output?.kind==='numeric_array'&&!wasm&&!dynamicResult)return null;
  if((wasm||f.output?.kind==='numeric_array')&&f.params.some(p=>p.kind==='buffer'||p.kind==='record_array'))return null;
  const params=f.params.map((_,j)=>'a'+j),lines=[],args=[];
- for(const [j,p] of f.params.entries()){const s=emitSnapshot(p,params[j],'p'+j);if(!s)return null;if(wasm&&['num','bool'].includes(p.kind))lines.push('if(typeof '+params[j]+'!=='+JSON.stringify(p.kind==='num'?'number':'boolean')+')throw new TypeError("AXS scalar argument");');lines.push(...s.lines);args.push(...s.args);}
+ for(const [j,p] of f.params.entries()){const s=emitSnapshot(p,params[j],'p'+j,{lookup});if(!s)return null;if(wasm&&['num','bool'].includes(p.kind))lines.push('if(typeof '+params[j]+'!=='+JSON.stringify(p.kind==='num'?'number':'boolean')+')throw new TypeError("AXS scalar argument");');lines.push(...s.lines);args.push(...s.args);}
  const o=f.output,name='fn'+i,call='native'+i,prefix=['const '+call+'=raw['+JSON.stringify(f.name)+'];'];
  if(!o)lines.push('return '+call+'('+args.join(',')+')'+(wasm&&f.ret==='bool'?'!==0':'')+';');
  else if(o.kind==='numeric_array'){
@@ -64,16 +71,16 @@ export function emitValueFunction(f,i,{reuseResultBuffer=false,wasm=false,dynami
  }
  return [...prefix,'function '+name+'('+params.join(',')+'){if(arguments.length!=='+params.length+')throw new TypeError("AXS argument count mismatch");',...lines,'}','export {'+name+' as '+f.name+'};'].join('\n');
 }
-export function emitPersistentMethod(m,i,{wasm=false}={}){
+export function emitPersistentMethod(m,i,{wasm=false,lookup=false,fastReserve=false}={}){
  const params=m.params.map((_,j)=>'a'+j),lines=[],args=[];
  for(const [j,p] of m.params.entries()){
   const v=params[j];
   if(Object.hasOwn(p,'default'))lines.push('if('+v+'===undefined)'+v+'='+JSON.stringify(p.default)+';');
   if(p.kind==='num'||p.kind==='bool')lines.push('if(typeof '+v+'!=='+JSON.stringify(p.kind==='num'?'number':'boolean')+')throw new TypeError("AXS persistent scalar argument");');
-  const s=emitSnapshot(p,v,'p'+j);if(!s)throw Error('unsupported persistent facade parameter');lines.push(...s.lines);args.push(...s.args);
+  const s=emitSnapshot(p,v,'p'+j,{lookup});if(!s)throw Error('unsupported persistent facade parameter');lines.push(...s.lines);args.push(...s.args);
  }
  const call=(wasm?'this.#raw':'raw')+'['+JSON.stringify(m.exportName)+']',a=wasm?['this.#base','spec.headerLength','this.#dataOffset','this.#capacity*spec.vector.width',...args]:['this.#header','this.#data',...args];
- lines.push('const len=this.#reserve('+m.appendBound+');');
+ if(!fastReserve||m.appendBound>0)lines.push('const len=this.#reserve('+m.appendBound+');');else if(m.kind==='records')lines.push('const len=this.#header[spec.countOffset];');
  if(m.kind==='records'){if(wasm){lines.push('const offset=this.#dataOffset+this.#capacity*spec.vector.width*8;this.#ensure(offset+len*spec.vector.width*8);const out=new Float64Array(this.#raw.memory.buffer,offset,len*spec.vector.width);');a.push('offset','len*spec.vector.width');}else{lines.push('const out=new Float64Array(len*spec.vector.width);');a.push('out');}}
  lines.push('let status;try{status='+call+'('+a.join(',')+');if('+ (m.kind==='void'?'status!==1':m.kind==='bool'?'status!==0&&status!==1':'status!==len')+')throw new Error("AXS persistent state contract violation");}catch(e){this.dispose();throw e;}');
  if(m.kind==='bool')lines.push('return status===1;');

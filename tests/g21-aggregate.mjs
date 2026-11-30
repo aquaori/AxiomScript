@@ -7,7 +7,7 @@ try{
  const c=compileIR(file,options),w=compileIR(file,{...options,target:'wasm'});assert.deepEqual(c.cir,w.cir);
  const binary=linkAddon(c,path.join(dir,'a.node'),{opt:'3'}),raw=require(binary),sdk=await import(pathToFileURL(binary+'.mjs').href);
  const wasm=(await WebAssembly.instantiate(fs.readFileSync(linkIR(w,path.join(dir,'a.wasm'),{target:'wasm'})))).instance.exports,base=Number(wasm.__heap_base.value);
- const wxp=path.join(dir,'logical.wasm');linkIR(w,wxp,{target:'wasm',opt:'3'});const logicalWasm=await import(pathToFileURL(wxp+'.mjs').href);
+ const wxp=path.join(dir,'logical.wasm');linkIR(w,wxp,{target:'wasm',opt:'3',wasmLookup:true});const wasmLookup=await import(pathToFileURL(wxp+'.lookup.mjs').href);const logicalWasm=await import(pathToFileURL(wxp+'.mjs').href);
  const x=new Float64Array(wasm.memory.buffer,base,2);
  for(const a of [-0,0,1,-1,.5,NaN,Infinity,-Infinity,Number.MAX_VALUE])for(const b of [-0,0,1,-1,.5,NaN,Infinity,-Infinity]){
   assert.deepEqual(logicalWasm.pair(a,b),[a+b,a-b]);assert.deepEqual(logicalWasm.copy([a,b]),[a,b]);assert(Object.is(logicalWasm.dot([a,b],[b,a]),a*b+b*a));assert.deepEqual(logicalWasm.point(a),{x:a*2,ok:a>0});assert.deepEqual(logicalWasm.maybe([a,b]),a===0?null:[1/a,b]);checks+=5;
@@ -20,7 +20,8 @@ try{
  const packed=new Float64Array([1,2,-0,0,NaN,4]),result=new Float64Array(6),tags=new Float64Array(3);sdk.pair_aggregate_batch(packed,result,tags);assert.deepEqual([...result],[3,-1,0,-0,NaN,NaN]);assert.deepEqual([...tags],[1,1,1]);assert.throws(()=>sdk.pair_aggregate_batch(packed,packed,tags));assert.throws(()=>sdk.pair_aggregate_batch(packed,result,new Float64Array(2)));checks+=4;
  const obj={x:7,y:8};assert.equal(sdk.bounds([1,2],obj,true),obj);assert.deepEqual(sdk.bounds([-2,-3],obj,false),{x:-2,y:1});checks+=2;
  const b0={x:2,y:5};const u0=sdk.union(null,b0);assert.deepEqual(u0,b0);assert.notEqual(u0,b0);assert.deepEqual(sdk.union({x:3,y:6},b0),{x:2,y:6});assert.throws(()=>sdk.union(null,{x:2,y:5,z:8}));assert.throws(()=>sdk.union(null,{y:5,x:2}));checks+=5;
- for(const n of [0,1,127,128,129,4096,1,0,NaN,-1]){assert.deepEqual(logicalWasm.seq(n),sdk.seq(n));checks++;}
+ for(const n of [0,1,127,128,129,4096,1,0,NaN,-1]){assert.deepEqual(logicalWasm.seq(n),sdk.seq(n));assert.deepEqual(wasmLookup.seq(n),sdk.seq(n));checks+=2;}
+ assert.deepEqual(wasmLookup.bounds([-2,-3],obj,false),sdk.bounds([-2,-3],obj,false));assert.throws(()=>wasmLookup.union(null,{get x(){throw Error('getter executed');},y:5}),TypeError);assert.throws(()=>wasmLookup.union(null,Object.defineProperty({x:2,y:5},'x',{get:undefined,set:undefined})),TypeError);assert.throws(()=>wasmLookup.copy([1,,]),TypeError);checks+=4;
  assert.equal(logicalWasm.bounds([1,2],obj,true),obj);assert.deepEqual(logicalWasm.bounds([-2,-3],obj,false),sdk.bounds([-2,-3],obj,false));assert.deepEqual(logicalWasm.union(null,b0),b0);assert.throws(()=>logicalWasm.pair('1',2),TypeError);assert.throws(()=>logicalWasm.copy([1,,]),TypeError);assert.throws(()=>logicalWasm.union(null,{y:5,x:2}),TypeError);checks+=6;
  const arg=[1,2];const got=sdk.copy(arg);assert.notEqual(got,arg);got[0]=9;assert.deepEqual(arg,[1,2]);checks+=2;
  const out=new Float64Array([12]);assert.equal(raw.pair(1,2,out),false);assert.deepEqual([...out],[12]);checks+=2;
@@ -28,7 +29,7 @@ try{
  assert.throws(()=>compileIR(file,{...options,batch:true}),/aggregate output ABI/);checks++;
  // Static facade and LTO candidates: positive, identity and negative parity.
  if(process.platform==='linux'){
-  for(const [name,options] of [['static',{specializedFacade:true}],['lto',{lto:true}],['combined',{specializedFacade:true,lto:true}],['scratch',{specializedFacade:true,reuseResultBuffer:true}],['scratchLto',{specializedFacade:true,reuseResultBuffer:true,lto:true}],['dynamic',{specializedFacade:true,reuseResultBuffer:true,dynamicResult:true}]]){
+  for(const [name,options] of [['static',{specializedFacade:true}],['lto',{lto:true}],['combined',{specializedFacade:true,lto:true}],['scratch',{specializedFacade:true,reuseResultBuffer:true}],['scratchLto',{specializedFacade:true,reuseResultBuffer:true,lto:true}],['dynamic',{specializedFacade:true,reuseResultBuffer:true,dynamicResult:true}],['lookup',{specializedFacade:true,reuseResultBuffer:true,dynamicResult:true,lookup:true}]]){
    const f=linkAddon(c,path.join(dir,name+'.node'),{opt:'3',...options}),v=await import(pathToFileURL(f+'.mjs').href);
    for(const a of [-0,NaN,Infinity,-Infinity,1,2])for(const b of [-0,0,NaN,3]){assert.deepEqual(v.pair(a,b),sdk.pair(a,b));assert.deepEqual(v.point(a),sdk.point(a));assert.deepEqual(v.maybe([a,b]),sdk.maybe([a,b]));assert(Object.is(v.dot([a,b],[b,a]),sdk.dot([a,b],[b,a])));checks+=4;}
    const keep=v.pair(3,4),next=v.pair(5,6);assert.deepEqual(keep,[7,-1]);assert.deepEqual(next,[11,-1]);assert.notEqual(keep,next);keep[0]=99;assert.deepEqual(v.pair(3,4),[7,-1]);checks+=4;

@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import {ts} from './compiler.mjs';
 import {inferCheckedJS} from './js-inference.mjs';
 import {projectScope,staticInitializer} from './project-modules.mjs';
-export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false,dynamicMaps=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false,narrowArrays=false,nativeVectors=false,inferJS=false,denseArrays=false,projectRoot,projectConfig,persistentClass,persistentRowCoalesce=false}={}) {
+export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false,dynamicMaps=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false,narrowArrays=false,nativeVectors=false,inferJS=false,denseArrays=false,projectRoot,projectConfig,persistentClass,persistentRowCoalesce=false,persistentHeaderCache=false}={}) {
   if(!Array.isArray(valueEntries)||new Set(valueEntries).size!==valueEntries.length||valueEntries.some(x=>typeof x!=='string'))throw Error('invalid value entries');
   if(entries!==undefined&&(!Array.isArray(entries)||!entries.length||new Set(entries).size!==entries.length||entries.some(x=>typeof x!=='string'||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(x))))throw Error('invalid selected entries');
   file=path.resolve(file);
@@ -889,9 +889,12 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   function pCall(n){return activePersistent&&ts.isCallExpression(n)&&!n.questionDotToken&&!n.typeArguments&&ts.isPropertyAccessExpression(n.expression)&&!n.expression.questionDotToken&&pVector(n.expression.expression)?n.expression.name.text:null;}
   const pHeader=()=>variable(activePersistent.header),pData=()=>variable(activePersistent.data);
   const pHeaderRead=i=>({op:'record_load',buffer:pHeader(),index:num(i),stride:1,field:0});
-  const pCount=()=>pHeaderRead(activePersistent.spec.countOffset);
+  const pCount=()=>activePersistent.countId===null?pHeaderRead(activePersistent.spec.countOffset):variable(activePersistent.countId);
   const pCapacity=()=>arith('/',{op:'get',object:pData(),field:'length'},num(activePersistent.spec.vector.width));
-  const pCountSet=(n,value)=>node(n,{op:'set_dynamic_index',object:pHeader(),index:num(activePersistent.spec.countOffset),value});
+  const pCountSet=(n,value)=>{
+    const id=activePersistent.countId,write=v=>node(n,{op:'set_dynamic_index',object:pHeader(),index:num(activePersistent.spec.countOffset),value:v});
+    return id===null?write(value):node(n,{op:'block',body:[node(n,{op:'assign',id,value}),write(variable(id))]});
+  };
   const pAsNumber=v=>({op:'conditional',cond:v,yes:num(1),no:num(0)});
   const pRowIndex=i=>({op:'conditional',cond:arith('&&',arith('>=',structuredClone(i),num(0)),arith('<',structuredClone(i),pCount())),yes:structuredClone(i),no:num(-1)});
   const pReadAt=(i,k)=>({op:'record_load',buffer:pData(),index:i,stride:activePersistent.spec.vector.width,field:k});
@@ -1007,7 +1010,12 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     }
     if(method==='splice'){
       if(n.arguments.length!==2||!ts.isNumericLiteral(n.arguments[1])||Number(n.arguments[1].text)!==1)fail(n,'persistent splice requires one valid index and delete count one');
-      const arg=next++,i=next++,j=next++,end=next++,from=arith('+',variable(j),num(1)),body=shape.map((_,k)=>pWrite(n,variable(j),k,pRead(from,k)));
+      const arg=next++,i=next++,j=next++,end=next++,from=arith('+',variable(j),num(1));
+      let body;
+      if(persistentHeaderCache){
+        const reads=pRowReads(n,from,shape),temps=reads.values.map(value=>({id:next++,value}));
+        body=[...reads.prefix,...temps.map(t=>node(n,{op:'let',id:t.id,mutable:false,value:t.value})),...temps.map((t,k)=>pWrite(n,variable(j),k,variable(t.id)))];
+      }else body=shape.map((_,k)=>pWrite(n,variable(j),k,pRead(from,k)));
       body.push(node(n,{op:'assign',id:j,value:arith('+',variable(j),num(1))}));
       const v=variable(arg),integer={op:'conditional',cond:arith('===',v,structuredClone(v)),yes:{op:'unary',operator:'trunc',value:v},no:num(0)},idx=variable(i);
       // splice(start,1): truncate, normalize negative indices, clamp;
@@ -1029,7 +1037,10 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     const body=unassert(cb.body);
     if(!ts.isObjectLiteralExpression(body)||body.properties.length!==1||!ts.isSpreadAssignment(body.properties[0])||!ts.isIdentifier(body.properties[0].expression)||resolve(body.properties[0].expression)!==resolve(cb.parameters[0].name))fail(cb,'persistent copy callback must clone record');
     const i=next++,w=p.spec.vector.width;
-    const writes=p.spec.vector.fields.map((_,k)=>node(n,{op:'set_dynamic_index',object:variable(p.output),index:arith('+',arith('*',variable(i),num(w)),num(k)),value:pRead(variable(i),k)}));
+    let writes;
+    const put=(v,k)=>node(n,{op:'set_dynamic_index',object:variable(p.output),index:arith('+',arith('*',variable(i),num(w)),num(k)),value:v});
+    if(persistentHeaderCache){const reads=pRowReads(n,variable(i),p.spec.vector.fields),temps=reads.values.map(value=>({id:next++,value}));writes=[...reads.prefix,...temps.map(t=>node(n,{op:'let',id:t.id,mutable:false,value:t.value})),...temps.map((t,k)=>put(variable(t.id),k))];}
+    else writes=p.spec.vector.fields.map((_,k)=>put(pRead(variable(i),k),k));
     writes.push(node(n,{op:'assign',id:i,value:arith('+',variable(i),num(1))}));
     return [node(n,{op:'if',cond:arith('!==',{op:'get',object:variable(p.output),field:'length'},arith('*',pCount(),num(w))),yes:[node(n,{op:'return',value:num(-1)})],no:[]}),node(n,{op:'let',id:i,mutable:true,value:num(0)}),node(n,{op:'while',cond:arith('<',variable(i),pCount()),body:writes}),node(n,{op:'return',value:pCount()})];
   }
@@ -1043,13 +1054,14 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       const nextDepth=depth+(ts.isForStatement(x)||ts.isForOfStatement(x)||ts.isForInStatement(x)||ts.isWhileStatement(x)||ts.isDoStatement(x)||ts.isFunctionLike(x)?1:0);
       ts.forEachChild(x,c=>scan(c,nextDepth));
     }
-    const state={spec,method,kind,header:next++,data:next++,output:kind==='records'?next++:null,paramSymbols:new Map(n.parameters.map((p,i)=>[resolve(p.name),i]))};
+    const state={spec,method,kind,header:next++,data:next++,countId:persistentHeaderCache?next++:null,output:kind==='records'?next++:null,paramSymbols:new Map(n.parameters.map((p,i)=>[resolve(p.name),i]))};
     activePersistent=state;scan(n.body);state.appendBound=appendBound;return state;
   }
   function pGuards(n,p){
     const bad=value=>node(n,{op:'if',cond:value,yes:[node(n,{op:'return',value:num(-1)})],no:[]});
     const size={op:'get',object:pData(),field:'length'},count=pCount(),w=num(p.spec.vector.width);
     return [bad(arith('!==',{op:'get',object:pHeader(),field:'length'},num(p.spec.headerLength))),
+      ...(p.countId===null?[]:[node(n,{op:'let',id:p.countId,mutable:true,value:pHeaderRead(p.spec.countOffset)})]),
       bad(arith('!==',arith('%',size,w),num(0))),
       bad({op:'unary',operator:'!',value:arith('&&',arith('>=',count,num(0)),arith('&&',arith('===',count,{op:'unary',operator:'trunc',value:count}),arith('<=',arith('+',count,num(p.appendBound)),pCapacity())))}),
       ...p.spec.fields.filter(f=>f.kind==='bool').map(f=>{const v=pHeaderRead(f.offset);return bad(arith('&&',arith('!==',v,num(0)),arith('!==',v,num(1))));})];

@@ -3,12 +3,13 @@
 // Heap scratch is private, monotonically assigned, and disjoint from stack.
 import fs from 'node:fs';import path from 'node:path';
 import {emitValueFunction,emitPersistentMethod} from './static-facade.mjs';
-export function writeWasmValueFacade(result,out){
+export function writeWasmValueFacade(result,out,{lookup=false,suffix=''}={}){
  const specs=result.hir?.value_abi??[];if(!specs.length)return;
  const module=new WebAssembly.Module(fs.readFileSync(out));
  if(WebAssembly.Module.imports(module).length)throw Error('logical WASM facade requires freestanding module');
  const src=[
  "import fs from 'node:fs';import {types} from 'node:util';",
+ ...(lookup?["const own=Object.hasOwn,enumerable=Function.call.bind(Object.prototype.propertyIsEnumerable),getter=Function.call.bind(Object.prototype.__lookupGetter__);"]:[]),
  "const module=new WebAssembly.Module(fs.readFileSync(new URL("+JSON.stringify('./'+path.basename(out))+",import.meta.url)));",
  "if(WebAssembly.Module.imports(module).length)throw new Error('AXS WASM imports forbidden');",
  "const raw=new WebAssembly.Instance(module).exports;",
@@ -19,18 +20,19 @@ export function writeWasmValueFacade(result,out){
  ];
  let count=0;
  for(const [i,f] of specs.entries()){
-  const code=emitValueFunction(f,i,{wasm:true});if(code){src.push(code);count++;continue;}
+  const code=emitValueFunction(f,i,{wasm:true,lookup});if(code){src.push(code);count++;continue;}
   // Unsupported logical ABI remains available only through the raw checked host.
  }
- if(count)fs.writeFileSync(out+'.mjs',src.join('\n')+'\n');
+ if(count)fs.writeFileSync(out+suffix+'.mjs',src.join('\n')+'\n');
 }
 
-export function writeWasmPersistentFacade(result,out){
+export function writeWasmPersistentFacade(result,out,{lookup=false,fastReserve=false,suffix=''}={}){
  const p=result.hir?.persistent_abi;if(!p)return;
  const module=new WebAssembly.Module(fs.readFileSync(out));
  if(WebAssembly.Module.imports(module).length)throw Error('persistent WASM facade requires freestanding module');
  const src=[
  "import fs from 'node:fs';import {types} from 'node:util';",
+ ...(lookup?["const own=Object.hasOwn,enumerable=Function.call.bind(Object.prototype.propertyIsEnumerable),getter=Function.call.bind(Object.prototype.__lookupGetter__);"]:[]),
  "const module=new WebAssembly.Module(fs.readFileSync(new URL("+JSON.stringify('./'+path.basename(out))+",import.meta.url)));",
  "if(WebAssembly.Module.imports(module).length)throw new Error('AXS WASM imports forbidden');",
  "const spec="+JSON.stringify(p)+";",
@@ -41,6 +43,6 @@ export function writeWasmPersistentFacade(result,out){
  " dispose(){this.#header=null;this.#raw=null;}",
  " #reserve(bound){const len=this.#header[spec.countOffset],need=len+bound;if(need>spec.vector.maxElements)throw new RangeError('AXS persistent vector capacity');if(need>this.#capacity){const next=Math.min(spec.vector.maxElements,Math.max(need,this.#capacity*2));this.#ensure(this.#dataOffset+next*spec.vector.width*8);this.#capacity=next;}return len;}"
  ];
- for(const [i,m] of p.methods.entries())src.push(emitPersistentMethod({...m,recordFields:p.vector.fields},i,{wasm:true}));
- src.push("}");fs.writeFileSync(out+'.class.mjs',src.join('\n')+'\n');
+ for(const [i,m] of p.methods.entries())src.push(emitPersistentMethod({...m,recordFields:p.vector.fields},i,{wasm:true,lookup,fastReserve}));
+ src.push("}");fs.writeFileSync(out+suffix+'.class.mjs',src.join('\n')+'\n');
 }
