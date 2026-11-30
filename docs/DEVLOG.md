@@ -594,3 +594,5 @@ G11-D：partition CLI O0–O4，O2 默认有效 Profile 复用，O4 明确训练
 - 46379616258 / 141715301550 已通过：43 项检查、6 个非法 HIR 负例，CIR/Graph 原生结果对照、CLI、递归 effects 和既有 npm run test:ir。仅针对上述检查点。
 - 625ed14：冻结 benchmarks/native-kernel/shard-01.json，24 定向 authored + 3 独立上游源码驱动（d3-polygon、robust-predicates、d3-quadtree，均 commit 固定），6 输入；CIR-first / Graph fallback 是原生后端选择，不是 JS 回退。全部失败保留分母。不是 230 项完整语料、不是上游全套测试，也不宣称有代表性。run 46379909907 新 corpus 与语义复测已启动，记录时未完成。
 - 下一步 G18.2：扩展 SIR 值/引用/类型契约与可重放的独立语义校验，再逐步实现跨函数对象 identity/alias/escape 的 HTE 摘要；以真实失败类别推动 G19–G21。没有新增 AI/QuickJS 依赖、没有为 Aevia 特化、未合并 main。
+
+首轮 corpus 46379909907：27 个单位，26 oracleReady、10 native/strictCorrect（24 authored 中 10，3 real 中 0），CI 因 robust-predicates 缺少其官方生成的 esm 文件而失败；另 tagged-union fixture 缺少类型别名分号，前端报 TS1005。保留 v1 commit 625ed14 和原始日志，v2 仅修分号及运行 pinned upstream compile.js，不更换/删除样本、不修改业务算法、不调整输入。复测未完成前不得把 10/27 当作已校准基线。

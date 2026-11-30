@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "baseline": "612486ea8af57549ac1abd8b81d990ebea00aa73",
   "scope": "Initial frozen shard only; 24 targeted authored units + 3 pinned real-source driver units. Not the proposed 230-unit independent corpus, no representative coverage claim. Real drivers exercise library functions, not full upstream package test suites.",
   "inputs": [
@@ -49,7 +49,7 @@
     {
       "id": "tagged-union",
       "family": "object",
-      "source": "type U={kind:'a';x:number}|{kind:'b';y:number} export function run(n:number):number{const x:U=n>3?{kind:'a',x:n}:{kind:'b',y:n+1};return x.kind==='a'?x.x:x.y;}"
+      "source": "type U={kind:'a';x:number}|{kind:'b';y:number}; export function run(n:number):number{const x:U=n>3?{kind:'a',x:n}:{kind:'b',y:n+1};return x.kind==='a'?x.x:x.y;}"
     },
     {
       "id": "map-number",
@@ -145,7 +145,8 @@
       "family": "real-geometry",
       "repo": "mourner/robust-predicates",
       "commit": "4b3c7422fd0ba299e0cff05e81374c211a746932",
-      "driver": "import {orient2d} from \"./upstream/index.js\";export function run(n:number):number{return orient2d(0,0,n+1,1,1,2);}"
+      "driver": "import {orient2d} from \"./upstream/index.js\";export function run(n:number):number{return orient2d(0,0,n+1,1,1,2);}",
+      "prepare": "upstream-macro-build"
     },
     {
       "id": "d3-quadtree",
@@ -154,5 +155,9 @@
       "commit": "3dcc6fa10198186ad60e7460c56190c37b45863d",
       "driver": "import {quadtree} from \"./upstream/src/index.js\";export function run(n:number):number{const t=quadtree([[0,0],[n+1,1],[2,3]]);t.add([n+2,4]);const p=t.find(n+1,1);return t.size()+p[0]+p[1];}"
     }
+  ],
+  "corrections": [
+    "v1 had a missing semicolon after tagged-union type alias; syntax-only correction",
+    "robust-predicates upstream requires its pinned macro expansion (compile.js) before importing index.js; no source algorithm change"
   ]
 }
