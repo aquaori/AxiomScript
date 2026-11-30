@@ -67,5 +67,15 @@ try{
  console.log('selected record-array module, native/WASM shared batch, boolean output, bounds/alias and forged IR checks passed');
 
 
+ // Reuse one dominating range/shape check for multiple fields of the same SSA index.
+ fs.writeFileSync(p,'interface P{x:number;y:number} function twice(x:number):number{return x+x;} /** @axsValue */\nexport function sum(points:P[],i:number):number{const q=points[i]!;return twice(q.x)+q.y;}');
+ const opt=compileIR(p,{entries:['sum'],valueEntries:['sum']});
+ assert.equal((opt.llvm.match(/^record_bad\\d+:/gm)||[]).length,1);
+ assert.equal((opt.llvm.match(/^call_ok\\d+:/gm)||[]).length,0);
+ const fast=createRequire(import.meta.url)(linkAddon(opt,path.join(dir,'guard-reuse.node')));
+ assert.equal(fast.sum(new Float64Array([2,3]),0),7);
+ for(const i of [-1,0.5,1,NaN,Infinity])assert.throws(()=>fast.sum(new Float64Array([2,3]),i),TypeError);
+ assert.throws(()=>fast.sum(new Float64Array([2,3,4]),0),TypeError);
+ console.log('dominating record guard reuse and pure-call status elision: 1 guard, 6 invalid input rejections');
  console.log('three-module resolution, aliases, dependency hashes, native type declarations and checked WASM handles passed');
 }finally{fs.rmSync(dir,{recursive:true,force:true});}
