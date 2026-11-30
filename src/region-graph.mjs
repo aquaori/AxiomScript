@@ -15,7 +15,7 @@ const primitive=t=>t==='num'||t==='bool';
 const bitOps={'&':'and','|':'or','^':'xor','<<':'shl','>>':'shr','>>>':'ushr'};
 // Region-preserving specialization of internal reference helpers. This is
 // bounded HIR inlining, not a reference ABI across separately compiled code.
-function expandReferenceHelpers(hir,inlineScalar){
+function expandReferenceHelpers(hir,inlineScalar,hotCalls=null){
  const helpers=new Map(),ordinary=new Set(hir.functions.map(f=>f.name));
  let next=0,fuel=100000;
  const walk=(x,fn)=>{if(!x||typeof x!=='object')return;fn(x);for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(z=>walk(z,fn)):walk(v,fn);};
@@ -29,6 +29,7 @@ function expandReferenceHelpers(hir,inlineScalar){
  // original exported definitions intact. Allocation-bearing functions
  // are excluded so inlining cannot silently extend region lifetimes.
  if(inlineScalar)for(const f of hir.functions){
+  if(hotCalls&&!hotCalls.has(f.name))continue;
   if(!primitive(f.ret)||!f.params.every(p=>primitive(p.kind))||f.body.at(-1)?.op!=='return')continue;
   let count=0,eligible=true;
   walk(f.body,x=>{count++;if(['while','break','continue','object','owned_array','typed_array','array','inline'].includes(x.op)||x.op==='return'&&x!==f.body.at(-1))eligible=false;});
@@ -50,7 +51,7 @@ function expandReferenceHelpers(hir,inlineScalar){
     if(z.op==='let'||z.op==='declare')fresh(z.id);
    });
    const scope=[...stack,h.name],expanded=clone(body,locals,scope),result=clone(h.body.at(-1).value,locals,scope);
-   return {op:'inline',params:h.params.map(id=>locals.get(id)),args,body:expanded,result,paramKinds:h.paramKinds,retKind:h.retKind};
+   return {op:'inline',callee:h.name,params:h.params.map(id=>locals.get(id)),args,body:expanded,result,paramKinds:h.paramKinds,retKind:h.retKind};
   }
   const y=Object.fromEntries(Object.entries(x).map(([k,v])=>[k,clone(v,map,stack)]));
   if(map&&['let','declare','assign','var'].includes(x.op)){
@@ -616,6 +617,7 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
       const l=expr(e.left),op=e.operator;
       if(op==='&&'||op==='||'){const v=temp(k,l);line('if('+ (op==='&&'?v:'!'+v)+'){');const r=expr(e.right);line(v+' = '+r+';');line('}');return v;}
       const r=expr(e.right);
+      if(trace&&['===','!=='].includes(op)&&isRef(a.kinds.get(e.left))&&isRef(a.kinds.get(e.right))){line('if('+l+'=='+r+'){');event('aliasEqual');line('}else{');event('aliasDistinct');line('}');}
       if(op==='min'||op==='max')return temp(k,'axs_'+op+'('+l+','+r+')');
       if(op==='%'){
        const a=integers?.fact(e.left),b=integers?.fact(e.right);
@@ -633,7 +635,7 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers,stackRing,grou
       if(exact(e)&&['+','-','*'].includes(op)&&exact(e.left)&&exact(e.right))return temp(k,l+' '+op+' '+r,true);
       return temp(k,nv(e.left,l)+' '+({'===':'==','!==':'!='}[op]||op)+' '+nv(e.right,r));
     }
-    case 'inline':{const args=e.args.map(expr),v=temp(k,'0',exact(e));line('{');for(let i=0;i<args.length;i++)line((a.bindings.get(e.params[i]).kind==='num'&&intBinding(e.params[i])?'int64_t':ct(a.bindings.get(e.params[i]).kind))+' v'+e.params[i]+' = '+args[i]+';');block(e.body,null);line(v+' = '+expr(e.result)+';');line('}');return v;}
+    case 'inline':{const args=e.args.map(expr),v=temp(k,'0',exact(e));event('inlineCall',null,e.callee);line('{');for(let i=0;i<args.length;i++)line((a.bindings.get(e.params[i]).kind==='num'&&intBinding(e.params[i])?'int64_t':ct(a.bindings.get(e.params[i]).kind))+' v'+e.params[i]+' = '+args[i]+';');block(e.body,null);line(v+' = '+expr(e.result)+';');line('}');return v;}
     case 'call':{if(instrument)fail('instrumented scalar calls require a separate accounting protocol');const args=e.args.map(expr);event('call',null,e.function);const v=temp(k,'axs_graph_checked_'+e.function+'(status'+(args.length?', '+args.join(', '):'')+')');line('if(*status)goto done;');return v;}
     case 'conditional':{const c=expr(e.cond),v=temp(k,'0',exact(e));line('if('+c+'){');const y=expr(e.yes);line(v+' = '+y+';');line('}else{');const n=expr(e.no);line(v+' = '+n+';');line('}');return v;}
     default:fail('unsupported codegen expression');
@@ -716,10 +718,14 @@ function declarations(p,ring,group,initialCapacity=new Map(),gc=false){
 export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=true,ringReuse=true,extentChecks=false,integerFacts=true,inlineScalar=true,ringStack=true,bitwiseBits=true,readOnlyMarks=true,generationRing=true,provenanceMarks=true,integerStorage=false,guardedIntegers=false,feedback=false,semanticProfile=null,localGC=false}={}){
  if(hir.version!==1||!Array.isArray(hir.functions)||!hir.functions.length)fail('unsupported HIR module or reference-valued call');
  if(hir.value_abi?.length)fail('value ABI is not supported by graph backend');
- const functions=[],chunks=[],signatures=new Map(),edges=new Map(),expanded=expandReferenceHelpers(hir,inlineScalar),trace=[];
+ const functions=[],chunks=[],signatures=new Map(),edges=new Map(),trace=[];
  if(localGC&&(instrument||feedback||guardedIntegers||semanticProfile))fail('localGC ablation must use generic graph backend');
  if(feedback&&(instrument||guardedIntegers||semanticProfile))fail('feedback collection requires generic uninstrumented baseline');
  if(semanticProfile&&(semanticProfile.version!==1||semanticProfile.hir!==hirDigest(hir)||!Array.isArray(semanticProfile.functions)||!Array.isArray(semanticProfile.events)))fail('semantic profile mismatch');
+ const callEvents=semanticProfile?.events.filter(e=>['call','inlineCall'].includes(e.kind))??[];
+ const callCounts=new Map();for(const e of callEvents)if(typeof e.field==='string'&&Number.isSafeInteger(e.count)&&e.count>=0)callCounts.set(e.field,(callCounts.get(e.field)||0)+e.count);
+ const hotCalls=callEvents.length?new Set([...callCounts].filter(([,n])=>n>=64).map(([name])=>name)):null;
+ const expanded=expandReferenceHelpers(hir,inlineScalar,hotCalls);
  if(guardedIntegers&&(!integerStorage||!integerFacts||instrument))fail('guarded integers require integerStorage, integerFacts and no instrumentation');
  if(expanded.some(f=>f.name.startsWith('__axs_guard_fast_')||f.name.startsWith('__axs_guard_generic_')))fail('reserved guard symbol');
  for(const f of expanded){
@@ -756,7 +762,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
   }
   const guarded=guardedIntegers&&ranges.size>0;
   if(guarded&&feedback)fail('feedback and guards cannot combine');
-  functions.push({localGC:!!gc,feedbackRanges:[...ranges],profileCapacity:[...initialCapacity],guardedIntegers:!!guarded,generationRing:group?{capacities:group.regions.map(r=>({shape:r.id,capacity:r.capacity})),roots:group.roots}:null,ringStorage:rings.length?(stackRing?'stack':'heap'):null,integerCounters:integers?.counters??0,boundedIntegerCounters:integers?.boundedCounters??0,integerStorage:!!(integerStorage&&integers),ringCapacity:ring?.capacity??null,pinnedSlots:ring?.pinnedSlots??0,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size,provenanceMarks:a.provenance.size});
+  functions.push({profileHotCalls:hotCalls?[...hotCalls]:null,localGC:!!gc,feedbackRanges:[...ranges],profileCapacity:[...initialCapacity],guardedIntegers:!!guarded,generationRing:group?{capacities:group.regions.map(r=>({shape:r.id,capacity:r.capacity})),roots:group.roots}:null,ringStorage:rings.length?(stackRing?'stack':'heap'):null,integerCounters:integers?.counters??0,boundedIntegerCounters:integers?.boundedCounters??0,integerStorage:!!(integerStorage&&integers),ringCapacity:ring?.capacity??null,pinnedSlots:ring?.pinnedSlots??0,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size,provenanceMarks:a.provenance.size});
   // Different functions may use different schemas; scope generated helpers
   // via deterministic function prefix, not user-controlled identifiers.
   const prefix='g'+functions.length+'_';
