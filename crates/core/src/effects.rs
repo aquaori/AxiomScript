@@ -23,6 +23,7 @@ fn expr(x:&Expr,e:&mut Effect){
         Expr::OwnedArray{length}=>{e.allocates=true;expr(length,e);}
         Expr::Get{object,field}=>{e.reads.insert(field.clone());expr(object,e);}
         Expr::GetIndex{object,index}=>{e.indexed_read=true;e.reads.insert(format!("{}{}", "$axs$",index));expr(object,e);}
+        Expr::RecordLoad{buffer,index,..}=>{e.indexed_read=true;expr(buffer,e);expr(index,e);}
         Expr::IndexOr{object,index,fallback}=>{e.indexed_read=true;expr(object,e);expr(index,e);expr(fallback,e);}
         Expr::Unary{value,..}=>expr(value,e),
         Expr::Binary{left,right,..}=>{expr(left,e);expr(right,e);}
@@ -131,6 +132,7 @@ fn targeted_expr(x:&Expr,env:&Env,sums:&BTreeMap<String,Effect>,reads:&mut Targe
     match x{
         Expr::Get{object,field}=>{access(reads,field,object,env);targeted_expr(object,env,sums,reads,writes);}
         Expr::GetIndex{object,index}=>{access(reads,&format!("{}{}", "$axs$",index),object,env);targeted_expr(object,env,sums,reads,writes);}
+        Expr::RecordLoad{buffer,index,..}=>for a in [buffer,index]{targeted_expr(a,env,sums,reads,writes);},
         Expr::IndexOr{object,index,fallback}=>for a in [object,index,fallback]{targeted_expr(a,env,sums,reads,writes);},
         Expr::Object{fields}=>for f in fields{targeted_expr(&f.value,env,sums,reads,writes);},
         Expr::Array{items}|Expr::TypedArray{items,..}=>for a in items{targeted_expr(a,env,sums,reads,writes);},
