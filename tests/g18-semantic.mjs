@@ -18,5 +18,24 @@ try{
  for(const mutate of malformed){const bad=structuredClone(hir);mutate(bad);assert.throws(()=>analyzeSemanticHIR(bad),/semantic/);checks++;}
  const rec={version:1,functions:[{name:'a',exported:true,params:[],ret:'num',body:[{op:'return',value:{op:'call',function:'b',args:[]}}]},{name:'b',exported:false,params:[],ret:'num',body:[{op:'let',id:1,mutable:false,value:{op:'object',fields:[]}},{op:'return',value:{op:'call',function:'a',args:[]}}]}]};
  const rr=analyzeSemanticHIR(rec);for(const f of rr.functions){assert(f.effects.mayAllocate);assert(f.effects.mayLoop);assert(f.effects.calls.includes('a')&&f.effects.calls.includes('b'));checks+=3;}
- console.log('G18_SEMANTIC '+JSON.stringify({checks,negative:malformed.length,cir:true,graph:true,cli:true,recursiveEffects:true,scope:'statement CFG and may-effects, not a memory certificate'}));
+ // Checked implementation resolution and re-export barrels: declarations
+ // must not hide executable source or introduce an unchecked implementation.
+ const write=(name,body)=>fs.writeFileSync(path.join(dir,name),body);
+ write('package.json','{"type":"module"}');
+ write('leaf.js','/** @param {number} x */\nexport default function(x){return x*x+1;}');
+ write('leaf.d.ts','declare const misleading: (x: string)=>string; export default misleading;');
+ write('barrel.js','export {default as square} from "./leaf.js";');
+ write('more.mjs','/** @param {number} x */\nexport function twice(x){return x*2;}');
+ fs.writeFileSync(file,'import {square} from "./barrel.js";import {twice} from "./more.mjs";export function run(n:number):number{return twice(square(n));}');
+ const moduleHIR=extractHIR(file,{entries:['run']});
+ assert(moduleHIR.dependencies.sources.some(x=>x.path.endsWith('leaf.js')));assert(!moduleHIR.dependencies.sources.some(x=>x.path.endsWith('leaf.d.ts')));assert(moduleHIR.dependencies.imports.length===3);checks+=3;
+ const moduleCIR=linkIR(compileIR(file,{entries:['run'],semanticAudit:true}),path.join(dir,'module-cir'),{entry:'run'});
+ const moduleGraph=linkRegionGraph(compileRegionGraph(file,{entries:['run'],semanticAudit:true}),path.join(dir,'module-graph'),{entry:'run'});
+ const oracle=(await import('node:url')).pathToFileURL(path.join(dir,'barrel.js')).href;
+ const square=(await import(oracle)).square;
+ for(const n of [0,1,-4,7,0.5]){assert.equal(Number(run(moduleCIR,[n])),2*square(n));assert.equal(Number(run(moduleGraph,[n])),2*square(n));checks+=2;}
+ write('leaf.js','export default function(x){return x+1;}');assert.throws(()=>extractHIR(file,{entries:['run']}),/TS7006|implicitly has an/);checks++;
+ write('leaf.js','/** @param {number} x */\nexport default function(x){return x+1;}\nconsole.log("side effect");');assert.throws(()=>extractHIR(file,{entries:['run']}),/only plain/);checks++;
+ write('only.d.ts','export function f(x:number):number;');fs.writeFileSync(file,'import {f} from "./only.js";export function run(n:number):number{return f(n);}');assert.throws(()=>extractHIR(file,{entries:['run']}),/checked JS\/TS source module/);checks++;
+ console.log('G18_SEMANTIC '+JSON.stringify({checks,negative:malformed.length+3,checkedModuleResolution:true,cir:true,graph:true,cli:true,recursiveEffects:true,scope:'statement CFG and may-effects, not a memory certificate'}));
 }finally{fs.rmSync(dir,{recursive:true,force:true});}

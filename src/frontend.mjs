@@ -7,7 +7,20 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   if(!Array.isArray(valueEntries)||new Set(valueEntries).size!==valueEntries.length||valueEntries.some(x=>typeof x!=='string'))throw Error('invalid value entries');
   if(entries!==undefined&&(!Array.isArray(entries)||!entries.length||new Set(entries).size!==entries.length||entries.some(x=>typeof x!=='string'||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(x))))throw Error('invalid selected entries');
   file=path.resolve(file);
-  const program=ts.createProgram([file],{strict:true,noEmit:true,allowImportingTsExtensions:true,allowJs:true,checkJs:true,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,moduleResolution:ts.ModuleResolutionKind.Node10,types:[],skipLibCheck:true});
+  const options={strict:true,noEmit:true,allowImportingTsExtensions:true,allowJs:true,checkJs:true,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,moduleResolution:ts.ModuleResolutionKind.Node10,types:[],skipLibCheck:true};
+  const host=ts.createCompilerHost(options);
+  // Explicit relative JS imports refer to the actual runtime implementation
+  // when it exists. Do not let an adjacent declaration file substitute for
+  // executable source. All selected JS bodies remain subject to checkJs.
+  const cache=ts.createModuleResolutionCache(process.cwd(),host.getCanonicalFileName,options);
+  host.resolveModuleNames=(names,containingFile)=>names.map(spec=>{
+    if(/^\.\.?\//.test(spec)&&/\.(?:js|mjs|cjs)$/.test(spec)){
+      const actual=path.resolve(path.dirname(containingFile),spec);
+      if(host.fileExists(actual))return {resolvedFileName:actual,extension:actual.endsWith('.mjs')?ts.Extension.Mjs:actual.endsWith('.cjs')?ts.Extension.Cjs:ts.Extension.Js,isExternalLibraryImport:false};
+    }
+    return ts.resolveModuleName(spec,containingFile,options,host,cache).resolvedModule;
+  });
+  const program=ts.createProgram([file],options,host);
   const entry=program.getSourceFile(file);
   let sf=entry;
   if(!sf)throw Error('AXS frontend: file not found');
@@ -47,14 +60,27 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   let recordBindings=new Map(),recordArrays=new Map(),recordViews=new Map(),closures=new Map(),maps=new Map(),narrow=new Map(),views=new Map(),vectors=new Map(),vectorCallbacks=[];
   function visit(src){
     if(seen.has(src))return;seen.add(src);modules.push(src);
-    for(const n of src.statements)if(ts.isImportDeclaration(n)){
-      if(n.importClause?.isTypeOnly)continue;
-      if(!ts.isStringLiteral(n.moduleSpecifier)||!/^\.\.?\//.test(n.moduleSpecifier.text)||!n.importClause||(!n.importClause.name&&!n.importClause.namedBindings)||(n.importClause.namedBindings&&!ts.isNamedImports(n.importClause.namedBindings))||n.attributes)fail(n,'only named/default relative source imports are supported');
-      if(n.importClause.namedBindings&&ts.isNamedImports(n.importClause.namedBindings)&&!n.importClause.name&&n.importClause.namedBindings.elements.length&&n.importClause.namedBindings.elements.every(e=>e.isTypeOnly))continue;
-      const target=checker.getSymbolAtLocation(n.moduleSpecifier)?.declarations?.find(ts.isSourceFile);
-      if(!target||target.isDeclarationFile||!/\.(?:ts|js)$/.test(target.fileName))fail(n,'relative import must resolve to a checked JS/TS source module');
+    const dependency=(n,spec)=>{
+      if(!spec||!ts.isStringLiteral(spec)||!/^\.\.?\//.test(spec.text)||n.attributes)fail(n,'only checked relative source modules are supported');
+      const target=checker.getSymbolAtLocation(spec)?.declarations?.find(ts.isSourceFile);
+      if(!target||target.isDeclarationFile||!/\.(?:ts|js|mjs|cjs)$/.test(target.fileName))fail(n,'relative import must resolve to a checked JS/TS source module');
       imports.push({from:path.relative(process.cwd(),src.fileName),to:path.relative(process.cwd(),target.fileName)});
       visit(target);
+    };
+    for(const n of src.statements){
+      if(ts.isImportDeclaration(n)){
+        if(n.importClause?.isTypeOnly)continue;
+        if(!n.importClause||(!n.importClause.name&&!n.importClause.namedBindings)||(n.importClause.namedBindings&&!ts.isNamedImports(n.importClause.namedBindings)))fail(n,'only named/default relative source imports are supported');
+        if(n.importClause.namedBindings&&ts.isNamedImports(n.importClause.namedBindings)&&!n.importClause.name&&n.importClause.namedBindings.elements.length&&n.importClause.namedBindings.elements.every(e=>e.isTypeOnly))continue;
+        dependency(n,n.moduleSpecifier);
+      }else if(ts.isExportDeclaration(n)){
+        if(n.isTypeOnly||n.exportClause&&ts.isNamedExports(n.exportClause)&&n.exportClause.elements.length&&n.exportClause.elements.every(e=>e.isTypeOnly))continue;
+        // Re-export barrels do not bypass source checking; every runtime
+        // dependency is visited and its top-level initialization audited.
+        if(src===entry)fail(n,'entry re-export ABI is not supported');
+        if(n.exportClause&&!ts.isNamedExports(n.exportClause))fail(n,'namespace export unsupported');
+        if(n.moduleSpecifier)dependency(n,n.moduleSpecifier);
+      }
     }
   }
   visit(entry);
@@ -67,11 +93,13 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     return null;
   }
   function register(n,nameNode,owner,source,moduleId){
-    if(!nameNode||!ts.isIdentifier(nameNode)||!n.body||n.typeParameters||n.asteriskToken||n.modifiers?.some(m=>![ts.SyntaxKind.ExportKeyword,ts.SyntaxKind.DefaultKeyword].includes(m.kind)))fail(n,'only plain synchronous functions are supported');
-    const sym=checker.getSymbolAtLocation(nameNode);
+    const anonymous=!nameNode&&source!==entry&&ts.isFunctionDeclaration(n)&&n.modifiers?.some(m=>m.kind===ts.SyntaxKind.DefaultKeyword);
+    if(!anonymous&&(!nameNode||!ts.isIdentifier(nameNode))||!n.body||n.typeParameters||n.asteriskToken||n.modifiers?.some(m=>![ts.SyntaxKind.ExportKeyword,ts.SyntaxKind.DefaultKeyword].includes(m.kind)))fail(n,'only plain synchronous functions are supported');
+    const sym=anonymous?checker.getExportsOfModule(checker.getSymbolAtLocation(source)).find(x=>x.getName()==='default'):checker.getSymbolAtLocation(nameNode);
     if(!sym||funcs.has(sym)||constants.has(sym))fail(n,'duplicate or unresolved function');
-    if(nameNode.text.startsWith('__axs_mod_')||nameNode.text.startsWith('__axs_closure_'))fail(n,'reserved function name');
-    const functionName=moduleId===0?nameNode.text:'__axs_mod_'+moduleId+'_'+nameNode.text;
+    const localName=anonymous?'__default_'+next++:nameNode.text;
+    if(localName.startsWith('__axs_mod_')||localName.startsWith('__axs_closure_'))fail(n,'reserved function name');
+    const functionName=moduleId===0?localName:'__axs_mod_'+moduleId+'_'+localName;
     funcs.set(sym,functionName);
     const exported=source===entry&&(entries?entries.includes(nameNode.text):!!owner.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword));
     const valueABI=exported&&(valueEntries.includes(nameNode.text)||ts.getJSDocTags(owner).some(t=>t.tagName.text==='axsValue'))&&n.parameters.some(p=>!scalarParam(p));
@@ -128,7 +156,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   for(const [moduleId,source] of modules.entries()){
    sf=source;
    for(const n of sf.statements) {
-    if(ts.isInterfaceDeclaration(n)||ts.isTypeAliasDeclaration(n)||ts.isImportDeclaration(n))continue;
+    if(ts.isInterfaceDeclaration(n)||ts.isTypeAliasDeclaration(n)||ts.isImportDeclaration(n)||ts.isExportDeclaration(n))continue;
     if(ts.isFunctionDeclaration(n)){register(n,n.name,n,source,moduleId);continue;}
     if(nativeClasses&&ts.isClassDeclaration(n)){registerClass(n,source,moduleId);continue;}
     if(ts.isVariableStatement(n)&&(n.declarationList.flags&ts.NodeFlags.Const)&&!n.modifiers?.some(m=>m.kind!==ts.SyntaxKind.ExportKeyword)){
