@@ -30,8 +30,8 @@ for(const [name,n,getSource] of cases){
   const oracle=(await import('data:text/javascript;base64,'+Buffer.from(transpile(text)).toString('base64'))).run;
   const expected=Array.from({length:7},(_,i)=>oracle(n+i));
   engines.v8=[process.execPath,app];
-  const configs=[['axs-old-region',{ringReuse:false,extentChecks:true}],['axs-ring-checked',{ringReuse:true,extentChecks:true}],['axs-auto',{}]];
-  if(name.startsWith('pixi-'))configs.push(['axs-compute-base',{integerFacts:false,inlineScalar:false}],['axs-range-only',{inlineScalar:false}],['axs-inline-only',{integerFacts:false}]);
+  const configs=[['axs-old-region',{ringReuse:false,extentChecks:true}],['axs-ring-checked',{ringReuse:true,extentChecks:true,ringStack:false}],['axs-ring-heap',{ringReuse:true,ringStack:false}],['axs-auto',{}]];
+  if(name.startsWith('pixi-'))configs.push(['axs-compute-base',{integerFacts:false,inlineScalar:false}],['axs-range-only',{inlineScalar:false}],['axs-inline-only',{integerFacts:false}],['axs-legacy-u32',{bitwiseBits:false}]);
   for(const [label,opts] of configs){
    attempt(label,()=>{
     const t=performance.now(),r=compileRegionGraph(src,{entries:['run'],...opts});
@@ -50,13 +50,16 @@ for(const [name,n,getSource] of cases){
   const names=Object.keys(raw);
   for(let round=0;round<3;round++)for(let j=0;j<names.length;j++){
    const name=names[(round+j)%names.length],[bin,...args]=engines[name];
-   const out=cmd(bin,[...args,n,8,12]).split('\n').map(l=>l.split(/\s+/).map(Number));assert.equal(out.length,20);for(let k=0;k<out.length;k++){assert.equal(out[k][0],expected[k%7]);assert(Number.isFinite(out[k][1])&&out[k][1]>=0);}
-   raw[name].push(...out.slice(8).map(x=>x[1]));
+   if(row.missing[name])continue;
+   try{
+    const out=cmd(bin,[...args,n,8,12]).split('\n').map(l=>l.split(/\s+/).map(Number));assert.equal(out.length,20);for(let k=0;k<out.length;k++){assert.equal(out[k][0],expected[k%7]);assert(Number.isFinite(out[k][1])&&out[k][1]>=0);}
+    raw[name].push(...out.slice(8).map(x=>x[1]));
+   }catch(e){row.missing[name]='timing: '+String(e.message||e).slice(0,1000);}
   }
-  for(const [label,x] of Object.entries(raw)){const [bin,...args]=engines[label];const a=stat(x);try{const f=path.join(perf,'rss.txt');cmd('/usr/bin/time',['-f','%M','-o',f,bin,...args,n,8,12]);a.rssKiB=Number(fs.readFileSync(f,'utf8'));}catch{}row.results[label]=a;}
+  for(const [label,x] of Object.entries(raw)){if(row.missing[label]||x.length!==36)continue;const [bin,...args]=engines[label];const a=stat(x);try{const f=path.join(perf,'rss.txt');cmd('/usr/bin/time',['-f','%M','-o',f,bin,...args,n,8,12]);a.rssKiB=Number(fs.readFileSync(f,'utf8'));}catch{}row.results[label]=a;}
  }catch(e){row.setupFailure=String(e.message||e).slice(0,1200);}
  console.log('G3_PERF '+JSON.stringify({...row,results:Object.fromEntries(Object.entries(row.results).map(([k,{samples,...v}])=>[k,v]))}));
 }
-write('report.json',JSON.stringify({cpu:os.cpus()[0]?.model,versions,method:'3 fresh processes x 8 warmups and 12 timed calls; rotated order; exact scalar results each sample; old-region toggle is current backend with ring and extent optimizations disabled, not original commit; compute-base disables integer certificates and scalar inlining but keeps the bounded conversion helper; external functions unchanged with appended driver; no fast-math; process RSS measured separately',rows},null,2)+'\n');
+write('report.json',JSON.stringify({cpu:os.cpus()[0]?.model,versions,method:'3 fresh processes x 8 warmups and 12 timed calls; rotated order; exact scalar results each sample; old-region toggle is current backend with ring and extent optimizations disabled, not original commit; compute-base disables integer certificates and scalar inlining; legacy-u32 isolates conversion implementation; ring-heap versus auto isolates stack backing for certified rings; external functions unchanged with appended driver; no fast-math; process RSS measured separately',rows},null,2)+'\n');
 console.log('G3_PERF_DONE '+JSON.stringify({cpu:os.cpus()[0]?.model,versions,missing:rows.map(r=>({name:r.name,missing:r.missing,setup:r.setupFailure}))}));
 assert(rows.every(r=>r.results.v8&&r.results['axs-auto']),'required G3 performance case did not validate');
