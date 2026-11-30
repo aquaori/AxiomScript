@@ -34,10 +34,11 @@ export function extractHIR(file) {
   const builtin=n=>checker.getSymbolAtLocation(n)?.declarations?.every(d=>program.isSourceFileDefaultLibrary(d.getSourceFile()));
   const bufferType=n=>!!n&&ts.isTypeReferenceNode(n)&&ts.isIdentifier(n.typeName)&&n.typeName.text==='Float64Array'&&!n.typeArguments&&builtin(n.typeName);
   const primitive=n=>[ts.SyntaxKind.NumberKeyword,ts.SyntaxKind.BooleanKeyword].includes(n?.kind)||bufferType(n);
-  const modules=[],seen=new Set(),imports=[];
+  const modules=[],seen=new Set(),imports=[],rows=[],constants=new Map();
   function visit(src){
     if(seen.has(src))return;seen.add(src);modules.push(src);
     for(const n of src.statements)if(ts.isImportDeclaration(n)){
+      if(n.importClause?.isTypeOnly)continue;
       if(!ts.isStringLiteral(n.moduleSpecifier)||!/^\.\.?\//.test(n.moduleSpecifier.text)||!n.importClause||n.importClause.name||!n.importClause.namedBindings||!ts.isNamedImports(n.importClause.namedBindings)||n.attributes)fail(n,'only named relative TS imports are supported');
       const target=checker.getSymbolAtLocation(n.moduleSpecifier)?.declarations?.find(ts.isSourceFile);
       if(!target||target.isDeclarationFile||!target.fileName.endsWith('.ts'))fail(n,'relative import must resolve to a TS source module');
@@ -47,23 +48,55 @@ export function extractHIR(file) {
   }
   visit(entry);
   const resolve=n=>{const sym=checker.getSymbolAtLocation(n);return sym&&(sym.flags&ts.SymbolFlags.Alias)?checker.getAliasedSymbol(sym):sym;};
+  function literal(n){
+    if(ts.isParenthesizedExpression(n))return literal(n.expression);
+    if(ts.isNumericLiteral(n))return num(Number(n.text.replaceAll('_','')));
+    if(n.kind===ts.SyntaxKind.TrueKeyword||n.kind===ts.SyntaxKind.FalseKeyword)return {op:'bool',value:n.kind===ts.SyntaxKind.TrueKeyword};
+    if(ts.isPrefixUnaryExpression(n)&&n.operator===ts.SyntaxKind.MinusToken&&ts.isNumericLiteral(n.operand))return num(-Number(n.operand.text.replaceAll('_','')));
+    return null;
+  }
+  function register(n,nameNode,owner,source,moduleId){
+    if(!nameNode||!ts.isIdentifier(nameNode)||!n.body||n.typeParameters||n.asteriskToken||n.modifiers?.some(m=>m.kind!==ts.SyntaxKind.ExportKeyword))fail(n,'only plain synchronous functions are supported');
+    const sym=checker.getSymbolAtLocation(nameNode);
+    if(!sym||funcs.has(sym)||constants.has(sym))fail(n,'duplicate or unresolved function');
+    if(nameNode.text.startsWith('__axs_mod_'))fail(n,'reserved function name');
+    const functionName=moduleId===0?nameNode.text:'__axs_mod_'+moduleId+'_'+nameNode.text;
+    funcs.set(sym,functionName);
+    rows.push({n,source,functionName,exported:source===entry&&!!owner.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword)});
+  }
   for(const [moduleId,source] of modules.entries()){
    sf=source;
    for(const n of sf.statements) {
     if(ts.isInterfaceDeclaration(n)||ts.isTypeAliasDeclaration(n)||ts.isImportDeclaration(n))continue;
-    if(!ts.isFunctionDeclaration(n)||!n.name||!n.body||n.typeParameters||n.asteriskToken||n.modifiers?.some(m=>m.kind!==ts.SyntaxKind.ExportKeyword))fail(n,'only plain synchronous functions and type declarations are supported');
-    const sym=checker.getSymbolAtLocation(n.name);
-    if(!sym||funcs.has(sym))fail(n,'duplicate or unresolved function');
-    if(n.name.text.startsWith('__axs_mod_'))fail(n,'reserved function name');
-    funcs.set(sym,moduleId===0?n.name.text:'__axs_mod_'+moduleId+'_'+n.name.text);
+    if(ts.isFunctionDeclaration(n)){register(n,n.name,n,source,moduleId);continue;}
+    if(ts.isVariableStatement(n)&&(n.declarationList.flags&ts.NodeFlags.Const)&&!n.modifiers?.some(m=>m.kind!==ts.SyntaxKind.ExportKeyword)){
+      for(const d of n.declarationList.declarations){
+        if(!ts.isIdentifier(d.name)||!d.initializer)fail(d,'top-level const requires an identifier and initializer');
+        if(ts.isArrowFunction(d.initializer)){register(d.initializer,d.name,n,source,moduleId);continue;}
+        const v=literal(d.initializer),sym=checker.getSymbolAtLocation(d.name);
+        if(!v||!sym||constants.has(sym)||funcs.has(sym))fail(d,'top-level constants require immutable numeric or boolean literals');
+        constants.set(sym,v);
+      }
+      continue;
+    }
+    fail(n,'only plain synchronous functions, literal constants and type declarations are supported');
    }
+  }
+  function returnKind(n){
+    if(n.type)return primitive(n.type)?kind(n.type):null;
+    const sig=checker.getSignatureFromDeclaration(n);
+    if(!sig)return null;
+    const t=checker.getReturnTypeOfSignature(sig);
+    if(t.flags&ts.TypeFlags.NumberLike)return 'num';
+    if(t.flags&ts.TypeFlags.BooleanLike)return 'bool';
+    return null;
   }
   function expr(n){
     if(ts.isParenthesizedExpression(n))return expr(n.expression);
     if(ts.isNumericLiteral(n))return num(Number(n.text.replaceAll('_','')));
     if(n.kind===ts.SyntaxKind.TrueKeyword||n.kind===ts.SyntaxKind.FalseKeyword)return {op:'bool',value:n.kind===ts.SyntaxKind.TrueKeyword};
     if(n.kind===ts.SyntaxKind.NullKeyword)return {op:'null'};
-    if(ts.isIdentifier(n))return {op:'var',id:id(n)};
+    if(ts.isIdentifier(n)){const c=constants.get(resolve(n));return c?structuredClone(c):{op:'var',id:id(n)};}
     if(ts.isNewExpression(n)&&ts.isIdentifier(n.expression)&&n.expression.text==='Float64Array'&&builtin(n.expression)&&!n.typeArguments&&n.arguments?.length===1){
       const arg=n.arguments[0];
       if(fixedIndex(arg))return {op:'typed_array',items:[],length:Number(arg.text)};
@@ -177,27 +210,24 @@ export function extractHIR(file) {
     fail(n,'unsupported statement '+ts.SyntaxKind[n.kind]);
   }
   const functions=[],inline_functions=[];
-  for(const source of modules){
-   sf=source;
-   for(const n of sf.statements){
-    if(!ts.isFunctionDeclaration(n))continue;
-    const exported=source===entry&&!!n.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword);
-    const functionName=funcs.get(checker.getSymbolAtLocation(n.name));
-    if(!exported&&(!primitive(n.type)||n.parameters.some(p=>!primitive(p.type)))){
+  const body=n=>ts.isBlock(n.body)?stmts(n.body):[node(n.body,{op:'return',value:expr(n.body)})];
+  for(const {n,source,functionName,exported} of rows){
+    sf=source;
+    const ret=returnKind(n);
+    if(!exported&&(!ret||n.parameters.some(p=>!primitive(p.type)))){
       const params=n.parameters.map(p=>{if(!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken)fail(p,'unsupported inline parameter');return id(p.name);});
-      inline_functions.push({name:functionName,params,body:stmts(n.body)});continue;
+      inline_functions.push({name:functionName,params,body:body(n)});continue;
     }
     const params=n.parameters.map(p=>{
       if(!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken)fail(p,'unsupported parameter');
       return {id:id(p.name),kind:kind(p.type)};
     });
-    const ret=kind(n.type);
+    if(!ret)fail(n,'exported functions require number or boolean return');
     if(loopReturn(n.body)&&(ret==='num'||ret==='bool')){
       early={flag:next++,result:next++};
       const prefix=[node(n,{op:'let',id:early.flag,mutable:true,value:{op:'bool',value:false}}),node(n,{op:'let',id:early.result,mutable:true,value:ret==='num'?num(0):{op:'bool',value:false}})];
-      try{functions.push({name:functionName,exported,params,ret,body:[...prefix,...stmts(n.body)]});}finally{early=null;}
-    }else functions.push({name:functionName,exported,params,ret,body:stmts(n.body)});
-  }
+      try{functions.push({name:functionName,exported,params,ret,body:[...prefix,...body(n)]});}finally{early=null;}
+    }else functions.push({name:functionName,exported,params,ret,body:body(n)});
   }
   const sources=modules.map(src=>({path:path.relative(process.cwd(),src.fileName),sha256:createHash('sha256').update(src.text).digest('hex')}));
   return {version:1,functions,inline_functions,dependencies:{sources,imports}};
