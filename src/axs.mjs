@@ -11,9 +11,9 @@ export function invoke(args,input){
   if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'AXS compiler failed');
   return r.stdout;
 }
-export function compileIR(file,{target='native',budget=256,cache,memory='auto',frameBudget=65536,plan,batch=false,joint=false}={}){
+export function compileIR(file,options={}){return compileHIR(extractHIR(file),options);}
+export function compileHIR(hir,{target='native',budget=256,cache,memory='auto',frameBudget=65536,plan,batch=false,joint=false}={}){
   if(!['native','wasm'].includes(target)||!Number.isSafeInteger(budget)||budget<1||budget>4096)throw Error('invalid target or budget');
-  const hir=extractHIR(file);
   const args=['--target',target,'--budget',String(budget)];
   if(cache)args.push('--proof-cache',path.resolve(cache));
   args.push('--memory',memory,'--frame-budget',String(frameBudget));
