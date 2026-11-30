@@ -94,11 +94,12 @@ try{
  // Closed project source, ordered pure initialization and dead declarations.
  const projectRoot=path.join(dir,'project'),pkg=path.join(projectRoot,'pkg');
  fs.mkdirSync(pkg,{recursive:true});
+ const ambient=path.join(projectRoot,'node_modules','fixture-ambient');fs.mkdirSync(ambient,{recursive:true});fs.writeFileSync(path.join(ambient,'index.d.ts'),'declare type AmbientN=number;');
  const pf=path.join(projectRoot,'run.ts'),pc=path.join(projectRoot,'tsconfig.json');
- fs.writeFileSync(pc,JSON.stringify({compilerOptions:{module:'ESNext',moduleResolution:'Bundler',baseUrl:'.',paths:{'@fixture/pkg':['pkg/index.ts']}},include:['**/*.ts']}));
+ fs.writeFileSync(pc,JSON.stringify({compilerOptions:{module:'ESNext',moduleResolution:'Bundler',baseUrl:'.',types:['fixture-ambient'],paths:{'@fixture/pkg':['pkg/index.ts']}},include:['**/*.ts']}));
  fs.writeFileSync(path.join(pkg,'leaf.ts'),'export const factor=2 as const; export const inert={keys:["x",1]}; export const set=new Set(["x","y"]); export function* gen(){yield 1;} export const generic=<T>(x:T):T=>x; export class Dead{private a=[1]; m(){return this.a;}} export type N=number;');
  fs.writeFileSync(path.join(pkg,'index.ts'),'export * from "./leaf";');
- fs.writeFileSync(pf,'import {factor,type N} from "@fixture/pkg"; const scale=factor*3+1; export function run(n:N):N{return n*scale;}');
+ fs.writeFileSync(pf,'import {factor,type N} from "@fixture/pkg"; const scale=factor*3+1; export function run(n:AmbientN):N{return n*scale;}');
  const project={entries:['run'],projectRoot,projectConfig:pc,semanticAudit:true};
  const pcir=compileIR(pf,project),pgraph=compileRegionGraph(pf,project);
  assert.equal(pcir.hir.dependencies.project.initializationOrder.length,3);assert(pcir.hir.dependencies.project.discardedStaticValues>=2);checks+=2;

@@ -7,17 +7,21 @@ import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {ts} from '../../src/compiler.mjs';
 import {compileIR,linkIR} from '../../src/axs.mjs';
+import {linkAddon} from '../../src/addon.mjs';
 import {compileRegionGraph,linkRegionGraph} from '../../src/region-graph.mjs';
 const graph={dynamicMaps:true,optionalRecords:true,nativeClasses:true,finiteStringKeys:true,nativeVectors:true,inferJS:true,denseArrays:true,referenceLoops:true,integerStorage:true,guardedIntegers:true,semanticAudit:true};
 const cir={boundedMaps:true,narrowArrays:true,inferJS:true,scalarInline:true,joint:true,semanticAudit:true};
 if(process.argv[2]==='--worker'){
  const [backend,file,entry,abi,out,projectRoot,projectConfig]=process.argv.slice(3);
+ let compiled=false;
  try{
   const options={entries:[entry],projectRoot,projectConfig};
   const c=backend==='graph'?compileRegionGraph(file,{...graph,...options}):compileIR(file,{...cir,...options,...(abi==='record'?{valueEntries:[entry]}:{})});
-  const exe=backend==='graph'?linkRegionGraph(c,out,{entry}):linkIR(c,out,{entry});
-  console.log('PROJECT_WORKER '+JSON.stringify({ok:true,backend,abi,exe,functions:(c.hir?.functions??[]).map(f=>f.name),dependencies:c.hir?.dependencies??null}));
- }catch(e){console.log('PROJECT_WORKER '+JSON.stringify({ok:false,backend,abi,error:String(e.message??e).slice(0,6000)}));}
+  compiled=true;
+  const needsAddon=backend==='cir'&&c.hir?.value_abi?.some(f=>f.params?.some(p=>p.kind==='record_array'||p.kind==='buffer'));
+  const exe=backend==='graph'?linkRegionGraph(c,out,{entry}):needsAddon?linkAddon(c,out+'.node',{opt:'3'}):linkIR(c,out,{entry});
+  console.log('PROJECT_WORKER '+JSON.stringify({ok:true,compiled,backend,abi,exe,functions:(c.hir?.functions??[]).map(f=>f.name),dependencies:c.hir?.dependencies??null}));
+ }catch(e){console.log('PROJECT_WORKER '+JSON.stringify({ok:false,compiled,backend,abi,error:String(e.message??e).slice(0,6000)}));}
 }else{
  const [manifestArg,rootArg,outArg]=process.argv.slice(2);
  if(!manifestArg||!rootArg||!outArg)throw Error('usage: run.mjs manifest.json checkout output');
@@ -88,10 +92,10 @@ if(process.argv[2]==='--worker'){
   const attempts=[probe(u,'cir','scalar')];
   if(!attempts[0].ok)attempts.push(probe(u,'cir','record'));
   if(!attempts.some(x=>x.ok))attempts.push(probe(u,'graph','scalar'));
-  const result={id:u.id,path:u.path,name:u.name,exported:u.exported??false,linked:attempts.some(x=>x.ok),validated:false,attempts};
-  results.push(result);console.log('PROJECT_ENTRY '+JSON.stringify({...result,attempts:attempts.map(({backend,abi,ok,error})=>({backend,abi,ok,error:error?.slice(0,400)}))}));
+  const result={id:u.id,path:u.path,name:u.name,exported:u.exported??false,compiled:attempts.some(x=>x.compiled),linked:attempts.some(x=>x.ok),validated:false,attempts};
+  results.push(result);console.log('PROJECT_ENTRY '+JSON.stringify({...result,attempts:attempts.map(({backend,abi,ok,compiled,error})=>({backend,abi,ok,compiled,error:error?.slice(0,400)}))}));
  }
- const summary={checkpoint:manifest.commit,modules:manifest.files.length,primaryCallables:inventory.primaryCallables,entryProbes:entries.length,linked:results.filter(x=>x.linked).length,unprobedCallables:inventory.primaryCallables-entries.length,validated:0,restoration:null,performance:null,scope:'compile/link only; methods, nested callables, module initialization, object ABI, host and native behavior not validated'};
+ const summary={checkpoint:manifest.commit,modules:manifest.files.length,primaryCallables:inventory.primaryCallables,entryProbes:entries.length,compiled:results.filter(x=>x.compiled).length,linked:results.filter(x=>x.linked).length,unprobedCallables:inventory.primaryCallables-entries.length,validated:0,restoration:null,performance:null,scope:'compile/link only; methods, nested callables, module initialization, object ABI, host and native behavior not validated'};
  fs.writeFileSync(path.join(out,'report.json'),JSON.stringify({summary,results},null,2)+'\n');
  assert.equal(git(['status','--porcelain','--untracked-files=no']),'','upstream tracked files changed during audit');
  console.log('PROJECT_SUMMARY '+JSON.stringify(summary));

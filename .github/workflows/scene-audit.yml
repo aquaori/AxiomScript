@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'benchmarks/project-audit/**'
+      - 'src/**'
+      - 'crates/**'
       - 'benchmarks/aevia/scene-manifest.json'
       - '.github/workflows/scene-audit.yml'
   workflow_dispatch:
@@ -54,7 +56,9 @@ jobs:
           npm ci --prefix build/aevia-project --ignore-scripts --no-audit --no-fund
       - name: Run unmodified Scene tests on V8
         working-directory: build/aevia-project
-        run: npx --no-install vitest run --project frontend-unit apps/frontend/src/scene --reporter=json --outputFile=scene-oracle.json
+        run: |
+          npx --no-install vitest run --project frontend-unit apps/frontend/src/scene --reporter=json --outputFile=scene-oracle.json
+          node -e 'const r=require("./scene-oracle.json"); console.log("SCENE_ORACLE_SUMMARY "+JSON.stringify({total:r.numTotalTests,passed:r.numPassedTests,failed:r.numFailedTests,pending:r.numPendingTests,files:r.testResults?.length})); if(!r.numTotalTests||r.numFailedTests)process.exit(1)'
       - uses: actions/upload-artifact@v4
         if: always()
         with:

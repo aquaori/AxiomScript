@@ -12,10 +12,11 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   const project=projectScope(ts,file,projectRoot,projectConfig,entries);
   const options={strict:true,noEmit:true,allowImportingTsExtensions:true,allowJs:true,checkJs:true,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,moduleResolution:ts.ModuleResolutionKind.Node10,types:[],skipLibCheck:true,...project?.options};
   const host=ts.createCompilerHost(options);
+  if(project)host.getCurrentDirectory=()=>project.config?path.dirname(project.config):project.root;
   // Explicit relative JS imports refer to the actual runtime implementation
   // when it exists. Do not let an adjacent declaration file substitute for
   // executable source. All selected JS bodies remain subject to checkJs.
-  const cache=ts.createModuleResolutionCache(process.cwd(),host.getCanonicalFileName,options);
+  const cache=ts.createModuleResolutionCache(host.getCurrentDirectory(),host.getCanonicalFileName,options);
   host.resolveModuleNames=(names,containingFile)=>names.map(spec=>{
     // Declaration modules must retain TypeScript's declaration-to-declaration
     // resolution. Their .js specifiers describe types, not executable imports.
