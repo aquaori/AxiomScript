@@ -3,6 +3,7 @@ import fs from 'node:fs';import path from 'node:path';import os from 'node:os';i
 import {compileIR,linkIR} from '../src/axs.mjs';import {compileRegionGraph,linkRegionGraph} from '../src/region-graph.mjs';
 import {collectFeedback,parameterProfile,arg,number} from '../src/feedback.mjs';import {buildHybridKernel,bindHybridKernel} from '../src/hybrid.mjs';
 import {ts} from '../src/compiler.mjs';
+import {feedbackBuild} from '../src/feedback-build.mjs';
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'axs-g10-')),file=path.join(dir,'source.ts');
 const write=s=>fs.writeFileSync(file,s);
 const oracle=async s=>(await import('data:text/javascript;base64,'+Buffer.from(ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText).toString('base64'))).run;
@@ -35,6 +36,7 @@ try{
   if(i===2){const cir=compileIR(file,{entries:['run'],scalarInline:true});assert(cir.scalarInlined>0);check(linkIR(cir,path.join(dir,'closure'),{entry:'run',opt:'3'}),ref,inputs);}
  }
  assert.equal(parameterProfile([[NaN],[1],[2],[-0]])[0].i32,2);
+ write(cases[0]);const fb=feedbackBuild(file,path.join(dir,'feedback-build'),{entry:'run',training});assert(fb.report.profile);assert(fb.report.trials.some(x=>x.validated));check(fb.out,await oracle(cases[0]),inputs);
  // Dynamic JS is executed by the real host, with an explicit pure numeric
  // kernel boundary. Host type mismatch, closures, eval, Map and cyclic
  // references preserve ordinary JS semantics; no native coverage claim.
