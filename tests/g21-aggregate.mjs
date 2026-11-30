@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {pathToFileURL} from 'node:url';import {createRequire} from 'node:module';
-import {compileIR,linkIR} from '../src/axs.mjs';import {linkAddon} from '../src/addon.mjs';
+import {compileIR,linkIR} from '../src/axs.mjs';import {linkAddon} from '../src/addon.mjs';import {buildSDK} from '../src/sdk.mjs';import {spawnSync} from 'node:child_process';
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'axs-aggregate-')),require=createRequire(import.meta.url);let checks=0;
 try{
  const file=path.join(dir,'a.ts'),source='type Pair=[number,number]; export function pair(x:number,y:number):Pair{return [x+y,x-y];} export function copy(x:Pair):Pair{return [...x];} export function dot(x:Pair,y:Pair):number{const [a,b]=x;const [c,d]=y;return a*c+b*d;} export function point(x:number):{x:number;ok:boolean}{const y=x*2;const ok=x>0;return {x:y,ok};} export function maybe(x:Pair):Pair|null{if(x[0]===0)return null;return [1/x[0],x[1]];} export function seq(n:number):number[]{const out:number[]=[];for(let i=0;i<n;i++)out.push(i,out.length);return out;} function helper(x:Pair):{x:number;y:number}{const [a,b]=x;const x0=a,y=b;return {x:x0,y};} export function bounds(x:Pair,b:{x:number;y:number},same:boolean):{x:number;y:number}{if(same)return b;const pts=[helper(x),{x:0,y:1}];return {x:Math.min(...pts.map(p=>p.x)),y:Math.max(...pts.map(p=>p.y))};}';
@@ -13,12 +13,18 @@ try{
   assert.equal(wasm.pair(a,b,base,2),1);assert.deepEqual([...x],[a+b,a-b]);checks+=7;
  }
  for(const n of [0,1,2,127,128,129,1000,3.5,-1,NaN]){const expected=[];for(let i=0;i<n;i++)expected.push(i,expected.length);assert.deepEqual(sdk.seq(n),expected);checks++;}
+ const wx=new Float64Array(wasm.memory.buffer,base,3);assert.equal(wasm.seq(3,base,3),6);assert.deepEqual([...wx],[0,0,1]);checks+=2;
  const prefix=new Float64Array(3);assert.equal(raw.seq(3,prefix),6);assert.deepEqual([...prefix],[0,0,1]);checks+=2;
  const obj={x:7,y:8};assert.equal(sdk.bounds([1,2],obj,true),obj);assert.deepEqual(sdk.bounds([-2,-3],obj,false),{x:-2,y:1});checks+=2;
  const arg=[1,2];const got=sdk.copy(arg);assert.notEqual(got,arg);got[0]=9;assert.deepEqual(arg,[1,2]);checks+=2;
  const out=new Float64Array([12]);assert.equal(raw.pair(1,2,out),false);assert.deepEqual([...out],[12]);checks+=2;
  for(const v of [[1],[1,2,3],[1,,],new Proxy([1,2],{}),Object.assign([1,2],{[Symbol.iterator]:function*(){yield 4;yield 5;}}),[1,'2']]){assert.throws(()=>sdk.copy(v));checks++;}
  assert.throws(()=>compileIR(file,{...options,batch:true}),/aggregate output ABI/);checks++;
+ const sdkDir=path.join(dir,'c-sdk'),meta=buildSDK(file,sdkDir,{entries:['pair','seq'],valueEntries:['pair','seq'],projectRoot:dir,wasm:true});assert.equal(meta.batches.length,0);assert.equal(meta.valueABI.length,2);
+ const consumer=path.join(dir,'consumer.c'),exe=path.join(dir,'consumer'+(process.platform==='win32'?'.exe':''));
+ fs.writeFileSync(consumer,'#include "axs_sdk.h"\n#include <assert.h>\nint main(void){double b[3]={0,0,7},n=0;int32_t ok=0;assert(axs_sdk_pair(4,2,b,2,&ok)==0&&ok==1&&b[0]==6&&b[1]==2&&b[2]==7);assert(axs_sdk_pair(4,2,b,1,&ok)==AXS_BAD_ARGUMENT);assert(axs_sdk_seq(3,b,3,&n)==0&&n==6&&b[0]==0&&b[1]==0&&b[2]==1);assert(axs_sdk_seq(3,b,3,b)==AXS_BAD_ARGUMENT);return 0;}');
+ const run=(cmd,args)=>{const p=spawnSync(cmd,args,{encoding:'utf8',timeout:120000});assert.equal(p.status,0,p.stderr||String(p.error));};
+ run(process.env.CLANG||'clang',['-I',sdkDir,consumer,path.join(sdkDir,'libaxs.a'),...(process.platform==='win32'?[]:['-lm']),'-o',exe]);run(exe,[]);checks+=6;
  for(const source of ['export function run(x:[number,number]):[number,number]{const y=x;return y;}','export function run(x:[number,number]):number{x[0]=1;return x[0];}','export function run(x:number):{a:number;b:number}{return {b:x,a:x};}','export function run(x:[number,...number[]]):number{return x[0];}','export function run(n:number):number[]{const a:number[]=[];a.push(n);a[0]=2;return a;}','export function run(n:number):number[]{const a:number[]=[];const b=a;b.push(n);return a;}','export function run(b:Float64Array):number[]{const a:number[]=[];a.push(b[0]!);return a;}','function mutate(a:[number,number]):number{a[0]=3;return a[0];} export function run(a:[number,number]):number{return mutate(a);}']){
   fs.writeFileSync(file,source);assert.throws(()=>compileIR(file,{...options,entries:['run'],valueEntries:['run']}));checks++;
  }

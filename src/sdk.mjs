@@ -1,7 +1,7 @@
 // Stable checked C ABI. No JS engine is linked into these SDKs.
 // Static cross-target builds are freestanding scalar CIR only.
 import fs from 'node:fs';import path from 'node:path';import {spawnSync} from 'node:child_process';import {createHash} from 'node:crypto';
-import {compileIR,invoke,linkIR} from './axs.mjs';import {compileRegionGraph} from './region-graph.mjs';
+import {compileHIR,invoke,linkIR} from './axs.mjs';import {extractHIR} from './frontend.mjs';import {compileRegionGraph} from './region-graph.mjs';
 const clang=()=>process.env.CLANG||'clang';
 function run(bin,args){const r=spawnSync(bin,args,{encoding:'utf8',timeout:120000,maxBuffer:8*1024*1024});if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'exit '+r.status);return r.stdout;}
 const ct=k=>k==='num'?'double':'int32_t';
@@ -17,14 +17,22 @@ export function sdkSources(result,backend){
  const hasBuffers=exports.some(f=>f.params.includes('buffer'));
  if(hasBuffers){header.push('typedef struct axs_sdk_buffer axs_sdk_buffer;','AXS_API int32_t axs_sdk_buffer_create(uint32_t length,axs_sdk_buffer **out);','AXS_API void axs_sdk_buffer_destroy(axs_sdk_buffer *handle);','AXS_API int32_t axs_sdk_buffer_view(axs_sdk_buffer *handle,double **data,uint32_t *length);');body.push('#include <stdlib.h>','struct axs_sdk_buffer{double *data;uint32_t length;};','int32_t axs_sdk_buffer_create(uint32_t length,axs_sdk_buffer **out){if(!out||length>10000000u)return AXS_BAD_ARGUMENT;*out=NULL;axs_sdk_buffer*h=calloc(1,sizeof(*h));if(!h)return AXS_NATIVE_ERROR;h->data=calloc(length?length:1,sizeof(double));if(!h->data){free(h);return AXS_NATIVE_ERROR;}h->length=length;*out=h;return AXS_OK;}','void axs_sdk_buffer_destroy(axs_sdk_buffer*h){if(h){free(h->data);free(h);}}','int32_t axs_sdk_buffer_view(axs_sdk_buffer*h,double **data,uint32_t *length){if(!h||!data||!length)return AXS_BAD_ARGUMENT;*data=h->data;*length=h->length;return AXS_OK;}');}
  const checked=backend==='graph'||result.checked_native,sym=backend==='graph'?'axs_graph_checked_':checked?'axs_checked_':'axs_fn_';
- const batch=result.batch_exports||[];
+ const batch=result.batch_exports||[],aggregate=new Map((result.hir?.value_abi??[]).filter(f=>f.output).map(f=>[f.name,f.output]));
+ if(aggregate.size)body.push('static int overlap_bytes(const void*a,uint64_t n,const void*b,uint64_t m){if(!n||!m)return 0;uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;return x<=y?(uint64_t)(y-x)<n:(uint64_t)(x-y)<m;}');
  for(const f of exports){
   const args=parameters(f),vals=values(f),proto='int32_t axs_sdk_'+f.name+'('+[...args,ct(f.ret)+' *out'].join(', ')+')';
+  const output=aggregate.get(f.name),last=f.params.length-1;
+  if(output){if(f.params[last]!=='buffer')throw Error('aggregate output requires final buffer');header.push('/* Final buffer: '+(output.kind==='numeric_array'?'prefix capacity; *out is required number of elements. Retry with a larger buffer if needed.':'exact '+output.fields.length+' double slots; *out is '+(output.aliases?.length?'0=null, 1=fresh, 2+logical argument index=alias.':'1=fresh, 0=null/failure.'))+' */');}
   header.push('AXS_API '+proto+';');
   body.push('extern '+ct(f.ret)+' '+sym+f.name+'('+([...(checked?['int32_t *status']:[]),...args].join(', ')||'void')+');',proto+'{if(!out)return AXS_BAD_ARGUMENT;');
   for(const [i,k] of f.params.entries()){
    if(k==='bool')body.push('if(a'+i+'!=0&&a'+i+'!=1)return AXS_BAD_ARGUMENT;');
    if(k==='buffer')body.push('if(n'+i+'>10000000u||(n'+i+'&&!a'+i+')||((uintptr_t)a'+i+'%8u))return AXS_BAD_ARGUMENT;');
+  }
+  if(output){
+   if(output.kind!=='numeric_array')body.push('if(n'+last+'!='+output.fields.length+'u)return AXS_BAD_ARGUMENT;');
+   body.push('if(((uintptr_t)out%'+(f.ret==='num'?8:4)+'u)||overlap_bytes(out,sizeof(*out),a'+last+', (uint64_t)n'+last+'*8u))return AXS_BAD_ARGUMENT;');
+   for(let i=0;i<last;i++)if(f.params[i]==='buffer')body.push('if(overlap_bytes(a'+i+', (uint64_t)n'+i+'*8u,a'+last+', (uint64_t)n'+last+'*8u)||overlap_bytes(out,sizeof(*out),a'+i+', (uint64_t)n'+i+'*8u))return AXS_BAD_ARGUMENT;');
   }
   if(checked)body.push('int32_t status=0;');
   body.push(ct(f.ret)+' v='+sym+f.name+'('+[...(checked?['&status']:[]),...vals].join(',')+');'+(checked?'if(status)return AXS_NATIVE_ERROR;':'')+'*out=v;return AXS_OK;}');
@@ -42,7 +50,7 @@ export function sdkSources(result,backend){
  header.push('#ifdef __cplusplus','}','#endif','#endif');
  return {header:header.join('\n')+'\n',body:body.join('\n')+'\n',exports,batch};
 }
-export function buildSDK(file,out,{backend='cir',entries,valueEntries,opt='3',triple,simd=false,wasm=false,dynamicMaps=false,referenceLoops=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false,nativeVectors=false,narrowArrays=false}={}){
+export function buildSDK(file,out,{backend='cir',entries,valueEntries,opt='3',triple,simd=false,wasm=false,dynamicMaps=false,referenceLoops=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false,nativeVectors=false,narrowArrays=false,projectRoot,projectConfig,inferJS=false}={}){
  if(backend!=='graph'&&nativeVectors)throw Error('native vectors require graph SDK');
  if(backend==='graph'&&narrowArrays)throw Error('narrow arrays require CIR');
  if(!['cir','graph'].includes(backend)||!['0','1','2','3'].includes(String(opt)))throw Error('invalid SDK options');
@@ -50,7 +58,9 @@ export function buildSDK(file,out,{backend='cir',entries,valueEntries,opt='3',tr
  if(triple&&backend!=='cir')throw Error('cross SDK requires freestanding CIR');
  if(triple&&simd)throw Error('cross SDK cannot use host SIMD flags');
  out=path.resolve(out);fs.mkdirSync(out,{recursive:true});
- const r=backend==='cir'?compileIR(file,{entries,valueEntries,batch:true,scalarInline:true,joint:true,boundedMaps:true,narrowArrays}):compileRegionGraph(file,{entries,dynamicMaps,referenceLoops,optionalRecords,nativeClasses,finiteStringKeys,nativeVectors,integerStorage:true});
+ const hir=backend==='cir'?extractHIR(file,{entries,valueEntries,boundedMaps:true,narrowArrays,projectRoot,projectConfig,inferJS}):null;
+ const hasAggregate=hir?.value_abi?.some(f=>f.output);
+ const r=backend==='cir'?compileHIR(hir,{batch:!hasAggregate,scalarInline:true,joint:true,semanticAudit:true}):compileRegionGraph(file,{entries,dynamicMaps,referenceLoops,optionalRecords,nativeClasses,finiteStringKeys,nativeVectors,integerStorage:true,projectRoot,projectConfig,inferJS});
  if(backend==='cir')invoke(['--verify-cir'],JSON.stringify(r.cir));
  if(triple&&(r.checked_native||r.exports.some(f=>f.params.includes('buffer'))||/\b(?:malloc|free)\b/.test(r.llvm)))throw Error('cross SDK only supports freestanding unchecked CIR');
  const s=sdkSources(r,backend),src=path.join(out,backend==='cir'?'kernel.ll':'kernel.c'),wrap=path.join(out,'abi.c');
@@ -61,7 +71,7 @@ export function buildSDK(file,out,{backend='cir',entries,valueEntries,opt='3',tr
  const lib=path.join(out,'libaxs.a');run(process.env.LLVM_AR||'llvm-ar',['rcs',lib,obj,abi]);
  const artifacts=[lib,path.join(out,'axs_sdk.h')];
  if(!triple){const shared=path.join(out,process.platform==='win32'?'axs.dll':process.platform==='darwin'?'libaxs.dylib':'libaxs.so');run(clang(),[...flags,'-shared',...(process.platform==='win32'?['-DAXS_SDK_BUILD_DLL']:[]),src,wrap,...(process.platform==='win32'?[]:['-lm']),'-o',shared]);artifacts.push(shared);}
- if(wasm){if(backend!=='cir')throw Error('WASM SDK currently CIR only');const w=compileIR(file,{entries,valueEntries,target:'wasm',batch:true,scalarInline:true,narrowArrays});const target=path.join(out,'axs.wasm');linkIR(w,target,{target:'wasm',opt});artifacts.push(target);}
+ if(wasm){if(backend!=='cir')throw Error('WASM SDK currently CIR only');const w=compileHIR(hir,{target:'wasm',batch:!hasAggregate,scalarInline:true,semanticAudit:true});const target=path.join(out,'axs.wasm');linkIR(w,target,{target:'wasm',opt});artifacts.push(target);}
  const report={version:1,abi:1,backend,platform:process.platform,arch:process.arch,triple:triple||null,simd,wasm,exports:s.exports,valueABI:r.hir?.value_abi??[],batches:s.batch,artifacts:artifacts.map(p=>({file:path.basename(p),bytes:fs.statSync(p).size,sha256:createHash('sha256').update(fs.readFileSync(p)).digest('hex')})),nativeOnly:true,globalGC:false,limits:'caller owns all borrowed buffer memory; nonzero status may leave prior writes; no external object handles; cross static archive is not executed unless target runner available; WASM uses existing export ABI'};
  fs.writeFileSync(path.join(out,'sdk.json'),JSON.stringify(report,null,2)+'\n');return report;
 }
