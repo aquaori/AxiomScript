@@ -28,6 +28,8 @@ jobs:
           fi
       - name: Independent process performance and allocation ablation
         run: node benchmarks/feasibility/run.mjs
+      - name: Controlled owned-array lowering ablation
+        run: node benchmarks/feasibility/ablation.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
