@@ -48,14 +48,14 @@ for(const c of cases){
  const attempt=(name,fn)=>{try{engines[name]=fn();}catch(e){missing[name]=String(e).slice(-1600);}};
  engines.v8=[process.execPath,write(c.name+'.mjs',js+'\n'+jsDriver)];
  attempt('c',()=>{const bin=path.join(dir,c.name+'-c');cmd(clang,[...flags,write(c.name+'.c','#include <stddef.h>\n#include <stdlib.h>\n#include <math.h>\n'+c.c),driver,'-lm','-o',bin]);return [bin];});
- for(const layout of ['auto','aos','soa'])attempt('axs-'+layout,()=>{
-  const result=compileRegionGraph(src,{layout});plans[layout]=result.functions;
-  const bin=path.join(dir,c.name+'-'+layout),p=write(c.name+'-'+layout+'.c',result.c+'\ndouble run(double n){return axs_graph_run(n);}');
+ for(const [label,layout,prune] of [['auto','auto',true],['aos','aos',true],['soa','soa',true],['aos-full','aos',false],['soa-full','soa',false]])attempt('axs-'+label,()=>{
+  const result=compileRegionGraph(src,{layout,prune});plans[label]=result.functions;
+  const bin=path.join(dir,c.name+'-'+label),p=write(c.name+'-'+label+'.c',result.c+'\ndouble run(double n){return axs_graph_run(n);}');
   cmd(clang,[...flags,p,driver,'-lm','-o',bin]);return [bin];
  });
  if(versions.bun)attempt('bun-aot',()=>{const bin=path.join(dir,c.name+'-bun');cmd('bun',['build','--compile','--aot',engines.v8[1],'--outfile',bin]);return [bin];});
  if(versions.scriptc)attempt('scriptc',()=>{const bin=path.join(dir,c.name+'-scriptc');cmd('scriptc',['build',write(c.name+'.scriptc.ts',c.ts+'\n'+tsDriver),'--optimization=speed','-o',bin]);return [bin];});
- const required=['v8','c','axs-auto','axs-aos','axs-soa'];for(const k of required)assert(engines[k],k+' '+missing[k]);
+ const required=['v8','c','axs-auto','axs-aos','axs-soa','axs-aos-full','axs-soa-full'];for(const k of required)assert(engines[k],k+' '+missing[k]);
  const raw=Object.fromEntries(Object.keys(engines).map(k=>[k,[]]));
  for(let round=0;round<3;round++)for(let j=0;j<Object.keys(engines).length;j++){
   const names=Object.keys(engines),name=names[(round+j)%names.length],[bin,...args]=engines[name];
