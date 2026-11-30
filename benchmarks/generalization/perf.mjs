@@ -6,7 +6,13 @@ import {ts} from '../../src/compiler.mjs';import {compileRegionGraph} from '../.
 const dir=path.resolve('build/generalization'),perf=path.join(dir,'perf');fs.mkdirSync(perf,{recursive:true});
 const manifest=JSON.parse(fs.readFileSync(new URL('./manifest.json',import.meta.url)));
 function source(id){const x=manifest.sources.find(s=>s.id===id),b=fs.readFileSync(path.join(dir,'source',id,path.basename(x.path)));assert.equal(createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex'),x.blob);return b.toString('utf8');}
+// New post-holdout performance cases: multiple physical rows per shape.
+const batches=[
+ ['batch-same-shape',200000,()=> 'interface A{x:number;next:A|null} export function run(n:number):number{let h:A|null=null;let s=0;for(let i=0;i<n;i++){const a:A={x:i,next:null};const b:A={x:i+2,next:a};a.next=b;if(h!==null&&h.next!==null){s+=h.x+h.next.x;if(h!==a&&h.next!==b)s+=1;}if(a!==b)s+=1;h=a;}return s;}'],
+ ['batch-interleaved',200000,()=> 'interface A{x:number;b:B|null} interface B{y:number;a:A|null} export function run(n:number):number{let h:A|null=null;let s=0;for(let i=0;i<n;i++){const a:A={x:i,b:null};const b:B={y:i+2,a:a};const c:A={x:i+3,b:b};a.b=b;b.a=c;if(h!==null&&h.b!==null){s+=h.x+h.b.y;if(h.b.a!==null)s+=h.b.a.x;}if(a!==c&&c!==h)s+=1;h=a;}return s;}']
+];
 const cases=[
+ ...batches,
  ['rolling-two',200000,()=>fs.readFileSync(path.join(dir,'generated/rolling-two.ts'),'utf8')],
  ['rolling-three',200000,()=>fs.readFileSync(path.join(dir,'generated/rolling-three.ts'),'utf8')],
  ['retained-root',200000,()=>fs.readFileSync(path.join(dir,'generated/retained-root.ts'),'utf8')],
@@ -31,10 +37,12 @@ for(const [name,n,getSource] of cases){
   const expected=Array.from({length:7},(_,i)=>oracle(n+i));
   engines.v8=[process.execPath,app];
   const configs=[['axs-old-region',{ringReuse:false,extentChecks:true}],['axs-ring-checked',{ringReuse:true,extentChecks:true,ringStack:false}],['axs-ring-heap',{ringReuse:true,ringStack:false}],['axs-auto',{}]];
+  if(name.startsWith('batch-'))configs.push(['axs-no-generation',{generationRing:false}]);
   if(name.startsWith('pixi-'))configs.push(['axs-compute-base',{integerFacts:false,inlineScalar:false}],['axs-range-only',{inlineScalar:false}],['axs-inline-only',{integerFacts:false}],['axs-legacy-u32',{bitwiseBits:false}]);
   for(const [label,opts] of configs){
    attempt(label,()=>{
     const t=performance.now(),r=compileRegionGraph(src,{entries:['run'],...opts});
+    if(name.startsWith('batch-')&&label==='axs-auto')assert(r.functions.find(f=>f.name==='run').generationRing,'expected fixed allocation batch');
     row.plans[label]={functions:r.functions,compileMs:performance.now()-t};
     const bin=path.join(perf,name+'-'+label),p=write(name+'-'+label+'.c',r.c+'\ndouble run(double n){return axs_graph_run(n);}');
     cmd(clang,['-O3','-fno-fast-math','-ffp-contract=off',p,driver,'-lm','-o',bin]);return [bin];
@@ -62,4 +70,4 @@ for(const [name,n,getSource] of cases){
 }
 write('report.json',JSON.stringify({cpu:os.cpus()[0]?.model,versions,method:'3 fresh processes x 8 warmups and 12 timed calls; rotated order; exact scalar results each sample; old-region toggle is current backend with ring and extent optimizations disabled, not original commit; compute-base disables integer certificates and scalar inlining; legacy-u32 isolates conversion implementation; ring-heap versus auto isolates stack backing for certified rings; external functions unchanged with appended driver; no fast-math; process RSS measured separately',rows},null,2)+'\n');
 console.log('G3_PERF_DONE '+JSON.stringify({cpu:os.cpus()[0]?.model,versions,missing:rows.map(r=>({name:r.name,missing:r.missing,setup:r.setupFailure}))}));
-assert(rows.every(r=>r.results.v8&&r.results['axs-auto']),'required G3 performance case did not validate');
+assert(rows.every(r=>r.results.v8&&r.results['axs-auto']&&(!r.name.startsWith('batch-')||r.results['axs-no-generation'])),'required G3 performance case did not validate');
