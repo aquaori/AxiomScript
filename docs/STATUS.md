@@ -4,6 +4,13 @@ Bounded research compiler. No claim of complete TypeScript compatibility or end-
 
 ## Acceptance
 
+- [CI 46329806261](https://github.com/aquaori/AxiomScript/actions/runs/46329806261), commit 71bf757: Linux native/WASM, Windows and Lean passed. Direct unchanged Aevia selected traversal and its distance helper compiled and matched original JS. The interval workload still executes outer TS.
+- Packed numeric record arrays, shared-buffer batch ABI, scalar-record snapshots, arrow functions, module constants, inferred returns and selected entry compilation: differential and rejection tests passed.
+- Parameter-sensitive effects: direct/transitive/aliased receivers, one widened receiver instead of two, four differential cases.
+- Checked native failure: nested cleanup, host RangeError, partial batch outputs, repeated failures and ASan/LSan regression passed.
+- Agent candidate lock and independent offline replay: loopback HTTP fixture, verifier feedback, changed-source and tampering rejections passed. No external LLM evaluation.
+- Lean executable finite-world cut checker and packed-record element/byte bounds passed.
+
 - [CI 46326184172](https://github.com/aquaori/AxiomScript/actions/runs/46326184172), commit bd85571: Linux native/WASM, Windows and Lean all passed.
 - Dynamic finite heap-edge domains: 36 differential cases.
 - Runtime-owned Float64Array: 40 differential cases; explicit native allocation/free and bounded WASM capacity.
@@ -20,16 +27,16 @@ Bounded research compiler. No claim of complete TypeScript compatibility or end-
 | Area | Implemented | Open |
 |---|---|---|
 | P0 / PRF | shared continuation, finite alias domains including null, conservative mutable heap edges, stable-topology loop invariants, unique record reuse, break/continue | arbitrary dynamically growing heap, escaping per-iteration identity, precise predicate edge/root correlation, general CFG/SSA and proof of abstraction |
-| P1 | fixed arrays, borrowed buffers, runtime-sized owned Float64Array, relative modules, structured internal reference helpers and transitive field effects | arbitrary owned collections, generic reference ABI, parameter-sensitive effect summaries, exceptions, unrestricted reference returns |
+| P1 | fixed arrays, borrowed buffers, runtime-sized owned Float64Array, relative modules, structured internal reference helpers, parameter-sensitive effects, opt-in record snapshots, checked native error propagation | arbitrary owned collections, identity-preserving reference ABI, field-sensitive nested alias effects, try/catch/finally, unrestricted reference returns |
 | JRRS | bounded release/layout search, region reuse, identity-erasure optimization, static hotness-aware frame budget | calibrated cost models, general dynamic regions, SIMD/SoA transformations, scalable solver |
-| PAC | exact graph witness reuse/repair and persisted query-to-witness index | full dependency-aware incremental compiler, proof amortization scaling measurements |
-| Formal | graph, heap transition, region, loop, index and conservative reachability specification lemmas | executable TS semantics and refinement proofs for actual lowering/checker/LLVM |
-| Agent | verified candidate search and bounded diagnostic feedback | real external provider evaluation, generalized rewrite learning |
+| PAC | exact graph witness reuse/repair, persisted query-to-witness index, content-bound candidate locks and shared HIR snapshots | full dependency-aware incremental compiler, proof amortization scaling measurements |
+| Formal | graph, heap transition, region, loop, index, executable finite/world-indexed cut checker, packed bounds and conservative reachability lemmas | executable TS semantics and refinement proofs for actual lowering/checker/LLVM |
+| Agent | verified candidate search, joint deterministic baseline, bounded diagnostic feedback, loopback HTTP integration and offline verified replay | real external provider evaluation, generalized rewrite learning |
 | Toolchain | native/WASM/addon, ABI manifests and checked WASM handles | packaging, Windows addon, Electron validation, IDE/debugging |
-| Evaluation | Aevia initial geometry benchmark and independent differential tests | full Aevia module benchmark, representative corpus, allocation/GC/RSS and compile scaling |
+| Evaluation | Aevia distance and unchanged selected traversal benchmark, independent differential tests | full Aevia module compilation and speedup, representative corpus, allocation/GC/RSS and compile scaling |
 
 ## Safety and semantic boundary
 
-Finite reference domains are overapproximations; runtime tags retain identity. The cut checker verifies conservative graph safety, not correctness of source-to-tag lowering. Objects escaping a loop with newly allocated identity are rejected except for identity-erased scalar records. The owned Float64Array implementation supports lengths after truncation from 0 to 4096 (NaN maps to zero); unsupported lengths trap in generated code, including native process termination, rather than reproducing JavaScript RangeError handling. This is an experimental bounded contract, not a general-purpose addon API. WASM reserves 32768 logical bytes per owned site; the reported frame budget does not include all stack overhead. Native raw callers must obey allocation extent contracts. Host buffers cannot escape. No general GC is emitted.
+Finite reference domains are overapproximations; runtime tags retain identity. The cut checker verifies conservative graph safety, not correctness of source-to-tag lowering. Objects escaping a loop with newly allocated identity are rejected except for identity-erased scalar records. The owned Float64Array implementation supports lengths after truncation from 0 to 4096 (NaN maps to zero); unsupported lengths propagate explicit errors in checked native entries, which clean up live allocations; Node wrappers throw RangeError. Legacy raw native entries and WASM trap. General exception handling remains unsupported. This is an experimental bounded contract, not a general-purpose addon API. WASM reserves 32768 logical bytes per owned site; the reported frame budget does not include all stack overhead. Native raw callers must obey allocation extent contracts. Host buffers cannot escape. Opt-in record ABI uses snapshots; it excludes identity, mutation, accessors and proxies. Raw packed array callers must honor shape and lifetime contracts. No general GC is emitted.
 
-The frontend, lowering, verifier, symbolic audit, memory planner/checker, backend, linker and host interface remain trusted. Lean theorems establish abstract obligations and are not an end-to-end refinement proof. Completion percentages are subjective and not acceptance tests. P0/P1 remain incomplete. See [DEVLOG.md](DEVLOG.md) for cross-session history and acceptance checkpoints.
+The frontend, lowering, verifier, symbolic audit, memory planner/checker, backend, linker and host interface remain trusted. Lean theorems establish abstract obligations and are not an end-to-end refinement proof. Executable Lean checker soundness is not a refinement proof of the Rust checker. Completion percentages are subjective and not acceptance tests. P0/P1 remain incomplete. See [DEVLOG.md](DEVLOG.md) for cross-session history and acceptance checkpoints.
