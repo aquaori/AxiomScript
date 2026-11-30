@@ -265,8 +265,10 @@ function planFor(a,mode,prune){
   // A read of a reference is a dependency for a later dereference. Favor
   // colocating hot fields along that chain. Eliminate write-only fields
   // first; do not pay for physical columns no observation can distinguish.
-  const layout=mode==='auto'?(stored>=4&&active*2<=stored&&!followsReference&&active>0?'soa':'aos'):mode;
-  return {id:s.id,layout,fields,activeFields:active,storedFields:stored,referenceRead:followsReference};
+  const maxReads=Math.max(0,...fields.map(f=>f.reads));
+  const hot=fields.filter(f=>f.stored&&f.reads>0&&f.reads*4>=maxReads).length;
+  const layout=mode==='auto'?(stored>=4&&hot*2<=stored&&!followsReference&&hot>0?'soa':'aos'):mode;
+  return {id:s.id,layout,fields,activeFields:active,storedFields:stored,hotFields:hot,referenceRead:followsReference};
  });
 }
 function verifyPlan(a,p){
