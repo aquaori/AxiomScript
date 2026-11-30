@@ -4,6 +4,7 @@ import {spawnSync} from 'node:child_process';
 import {writeMetadata} from './metadata.mjs';
 const ctype=k=>k==='num'?'double':'int';
 export function wrapper(exports,batches=[],checked=false){
+  const names=[...exports.map(f=>f.name),...batches.flatMap(f=>[f.name+'_batch',...(f.soa?[f.name+'_soa']:[])])];if(new Set(names).size!==names.length)throw Error('addon public export collision');
   const symbol=checked?'axs_checked_':'axs_fn_';
   const out=['#include <node_api.h>','#include <stdbool.h>','#include <stdint.h>','#define CHECK(x) do { if ((x)!=napi_ok) { napi_throw_error(env,0,"AXS N-API operation failed"); return NULL; } } while(0)'];
   out.push('static int buffer(napi_env,napi_value,double**,size_t*);');

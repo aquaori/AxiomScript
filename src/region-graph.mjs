@@ -811,6 +811,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
    const peak=Math.max(0,...events.filter(e=>e.kind==='peakRows'&&Number.isSafeInteger(e.count)&&e.count>0).map(e=>e.count));
    if(peak>32)initialCapacity.set(schema.id,Math.min(4096,2**Math.ceil(Math.log2(peak))));
   }
+  for(const shape of a.schema)for(const field of shape.fields)if(field.name.startsWith(optionalPrefix)){const payload=shape.fields.find(x=>x.name===field.name.slice(optionalPrefix.length));if(!hir.features?.optionalRecords||field.kind!=='bool'||payload?.kind!=='num')fail('invalid optional-field certificate');}
   verifyPlan(a,p);
   const gc=localGC&&p.length>0;
   const ring=!extended&&!gc&&ringReuse?boundedRing(f,a):null,group=!extended&&!gc&&ringReuse&&generationRing&&!ring?closedGenerationRing(f,a):null,integers=integerFacts&&!extended?deriveIntegerFacts(f):null;

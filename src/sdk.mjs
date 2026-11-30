@@ -11,6 +11,7 @@ const validName=n=>/^[A-Za-z_][A-Za-z0-9_]*$/.test(n);
 export function sdkSources(result,backend){
  const exports=backend==='cir'?result.exports:result.functions.filter(f=>f.exported);
  if(!exports.length||exports.some(f=>!validName(f.name)||!['num','bool'].includes(f.ret)||f.params.some(k=>!['num','bool','buffer'].includes(k))))throw Error('unsupported SDK ABI');
+ const publicNames=['abi_version',...exports.map(f=>f.name),...(result.batch_exports||[]).flatMap(f=>[f.name+'_batch',...(f.soa?[f.name+'_soa']:[])])];if(new Set(publicNames).size!==publicNames.length)throw Error('SDK public symbol collision');
  const header=['#ifndef AXS_SDK_V1_H','#define AXS_SDK_V1_H','#include <stdint.h>','#if defined(_WIN32) && defined(AXS_SDK_BUILD_DLL)','#define AXS_API __declspec(dllexport)','#elif defined(_WIN32) && defined(AXS_SDK_USE_DLL)','#define AXS_API __declspec(dllimport)','#else','#define AXS_API','#endif','#ifdef __cplusplus','extern "C" {','#endif','enum { AXS_OK=0, AXS_BAD_ARGUMENT=10, AXS_NATIVE_ERROR=11 };','AXS_API uint32_t axs_sdk_abi_version(void);'];
  const body=['#include "axs_sdk.h"','#include <stddef.h>','uint32_t axs_sdk_abi_version(void){return 1;}'];
  const checked=backend==='graph'||result.checked_native,sym=backend==='graph'?'axs_graph_checked_':checked?'axs_checked_':'axs_fn_';
@@ -40,7 +41,7 @@ export function sdkSources(result,backend){
 }
 export function buildSDK(file,out,{backend='cir',entries,valueEntries,opt='3',triple,simd=false,wasm=false,dynamicMaps=false,referenceLoops=false,optionalRecords=false}={}){
  if(!['cir','graph'].includes(backend)||!['0','1','2','3'].includes(String(opt)))throw Error('invalid SDK options');
- if(triple&&!/^(aarch64|x86_64)-(unknown-)?linux-gnu$/.test(triple))throw Error('supported cross-target object triples: aarch64-linux-gnu/x86_64-linux-gnu');
+ if(triple&&!/^(?:(?:aarch64|x86_64)-(?:unknown-)?linux-gnu|aarch64-linux-android(?:2[4-9]|3[0-9])|arm64-apple-ios(?:1[5-9]|2[0-9])\.0(?:-simulator)?)$/.test(triple))throw Error('unsupported static cross SDK triple');
  if(triple&&backend!=='cir')throw Error('cross SDK requires freestanding CIR');
  if(triple&&simd)throw Error('cross SDK cannot use host SIMD flags');
  out=path.resolve(out);fs.mkdirSync(out,{recursive:true});

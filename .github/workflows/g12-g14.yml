@@ -6,6 +6,7 @@ on:
       - 'crates/**'
       - 'formal/**'
       - 'tests/g12-g14.mjs'
+      - 'tests/sdk-platform.mjs'
       - 'benchmarks/g12-g14/**'
       - '.github/workflows/g12-g14.yml'
   workflow_dispatch:
@@ -30,7 +31,9 @@ jobs:
       - name: Native reference, Map, SDK and sanitizer tests
         run: node tests/g12-g14.mjs
       - name: Same-host vectorization and native coverage
-        run: node benchmarks/g12-g14/run.mjs
+        run: |
+          node benchmarks/g12-g14/run.mjs
+          node benchmarks/g12-g14/soa.mjs
       - name: Pinned Aevia source kernel
         run: node benchmarks/aevia/hit.mjs
       - uses: actions/upload-artifact@v4
@@ -83,3 +86,28 @@ jobs:
         with:
           name: axs-g14-corpus-${{ matrix.holdout }}
           path: build/g4/
+  sdk-platform:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-14, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.5'
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Linux cross-runtime tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm gcc-aarch64-linux-gnu qemu-user
+          echo "AXS_QEMU_TEST=1" >> "$GITHUB_ENV"
+      - name: Build and exercise native SDK
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          cargo build --locked --release --bins
+          node tests/sdk-platform.mjs
