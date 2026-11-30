@@ -5,6 +5,7 @@ on:
       - 'src/**'
       - 'crates/**'
       - 'tests/g18-semantic.mjs'
+      - 'tests/g19-class.mjs'
       - 'benchmarks/native-kernel/**'
       - '.github/workflows/g18.yml'
   workflow_dispatch:
@@ -26,6 +27,7 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           cargo build --locked --release --bins
           node tests/g18-semantic.mjs
+          node tests/g19-class.mjs
           npm run test:ir
   corpus:
     runs-on: ubuntu-latest

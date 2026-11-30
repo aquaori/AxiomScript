@@ -3,7 +3,7 @@
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {ts} from './compiler.mjs';
-export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false,dynamicMaps=false,optionalRecords=false}={}) {
+export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false,dynamicMaps=false,optionalRecords=false,nativeClasses=false}={}) {
   if(!Array.isArray(valueEntries)||new Set(valueEntries).size!==valueEntries.length||valueEntries.some(x=>typeof x!=='string'))throw Error('invalid value entries');
   if(entries!==undefined&&(!Array.isArray(entries)||!entries.length||new Set(entries).size!==entries.length||entries.some(x=>typeof x!=='string'||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(x))))throw Error('invalid selected entries');
   file=path.resolve(file);
@@ -43,6 +43,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   const paramKind=p=>{const t=paramType(p);if(t)return primitive(t)?kind(t):null;const inferred=checker.getTypeAtLocation(p.name);if(inferred.flags&ts.TypeFlags.NumberLike)return 'num';if(inferred.flags&ts.TypeFlags.BooleanLike||inferred.isUnion()&&inferred.types.every(x=>x.flags&ts.TypeFlags.BooleanLike))return 'bool';return null;};
   const scalarParam=p=>paramKind(p)!==null;
   const modules=[],seen=new Set(),imports=[],rows=[],constants=new Map(),valueFns=new Set(),valueAbi=[];
+  const classes=new Map(),methods=new Map();let thisId=null;
   let recordBindings=new Map(),recordArrays=new Map(),recordViews=new Map(),closures=new Map(),maps=new Map();
   function visit(src){
     if(seen.has(src))return;seen.add(src);modules.push(src);
@@ -77,11 +78,57 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     if(valueABI)valueFns.add(functionName);
     rows.push({n,source,functionName,exported,valueABI});
   }
+  // Closed classes: statically resolved constructors and methods, no
+  // prototype mutation, structural method dispatch, inheritance or escaping
+  // callable identity. Represent an instance as a region-owned record.
+  function registerClass(n,source,moduleId){
+    if(!n.name||n.typeParameters||n.heritageClauses?.length||n.modifiers?.length)fail(n,'native class requires a local non-generic closed class');
+    const sym=resolve(n.name),c={name:'__axs_class_'+next++,source,fields:[],ctor:null,methods:[],symbol:sym};
+    if(!sym||classes.has(sym))fail(n,'duplicate class');
+    const names=new Set();
+    const addField=(at,key,value)=>{if(names.has(key)||['__proto__','constructor','prototype'].includes(key))fail(at,'duplicate or reserved class member');names.add(key);c.fields.push({name:key,value});};
+    const allowedMods=(x,allowed)=>!(x.modifiers||[]).some(m=>!allowed.includes(m.kind));
+    const visibility=[ts.SyntaxKind.PublicKeyword,ts.SyntaxKind.PrivateKeyword,ts.SyntaxKind.ProtectedKeyword,ts.SyntaxKind.ReadonlyKeyword];
+    const parameter=p=>ts.isIdentifier(p.name)&&!p.initializer&&!p.questionToken&&!p.dotDotDotToken&&scalarParam(p)&&!bufferType(paramType(p))&&allowedMods(p,visibility);
+    for(const m of n.members){
+      if(ts.isConstructorDeclaration(m)){
+        if(c.ctor||!m.body||m.typeParameters||!allowedMods(m,[])||!m.parameters.every(parameter)||m.body.statements.length)fail(m,'native class constructor requires scalar parameters and an empty body; use parameter properties');
+        c.ctor=m;
+      }else if(ts.isPropertyDeclaration(m)){
+        if(!ts.isIdentifier(m.name)||!allowedMods(m,visibility)||m.questionToken||m.exclamationToken||!m.initializer)fail(m,'native class field requires a scalar literal initializer');
+        const v=literal(m.initializer);if(!v)fail(m,'native class field requires a numeric/boolean literal');addField(m,m.name.text,v);
+      }else if(ts.isMethodDeclaration(m)){
+        if(!ts.isIdentifier(m.name)||!m.body||m.typeParameters||m.asteriskToken||!allowedMods(m,visibility.slice(0,3))||!m.parameters.every(p=>parameter(p)&&!p.modifiers?.length)||names.has(m.name.text)||['constructor','__proto__','prototype'].includes(m.name.text))fail(m,'unsupported closed class method');
+        names.add(m.name.text);
+        const ms=resolve(m.name),row={n:m,c,source,name:c.name+'_method_'+next++,receiver:next++};if(!ms||methods.has(ms))fail(m,'duplicate method');
+        methods.set(ms,row);c.methods.push(row);
+      }else fail(m,'unsupported native class member');
+    }
+    if(c.ctor)for(const p of c.ctor.parameters)if(p.modifiers?.length)addField(p,p.name.text,{op:'var',id:id(p.name)});
+    if(!c.fields.length)fail(n,'native class needs at least one data field');
+    classes.set(sym,c);
+  }
+  // Restrict method dispatch to exact constructor-origin const bindings
+  // (and this within a known method). Structural typing or type assertion
+  // cannot establish constructor identity.
+  function classOrigin(n,depth=0){
+    if(depth>32)return null;
+    if(ts.isParenthesizedExpression(n))return classOrigin(n.expression,depth+1);
+    if(n.kind===ts.SyntaxKind.ThisKeyword)return activeClass;
+    if(ts.isNewExpression(n)&&ts.isIdentifier(n.expression))return classes.get(resolve(n.expression))||null;
+    if(ts.isIdentifier(n)){
+      const d=resolve(n)?.valueDeclaration;
+      if(d&&ts.isVariableDeclaration(d)&&d.initializer&&(d.parent.flags&ts.NodeFlags.Const))return classOrigin(d.initializer,depth+1);
+    }
+    return null;
+  }
+  let activeClass=null;
   for(const [moduleId,source] of modules.entries()){
    sf=source;
    for(const n of sf.statements) {
     if(ts.isInterfaceDeclaration(n)||ts.isTypeAliasDeclaration(n)||ts.isImportDeclaration(n))continue;
     if(ts.isFunctionDeclaration(n)){register(n,n.name,n,source,moduleId);continue;}
+    if(nativeClasses&&ts.isClassDeclaration(n)){registerClass(n,source,moduleId);continue;}
     if(ts.isVariableStatement(n)&&(n.declarationList.flags&ts.NodeFlags.Const)&&!n.modifiers?.some(m=>m.kind!==ts.SyntaxKind.ExportKeyword)){
       for(const d of n.declarationList.declarations){
         if(!ts.isIdentifier(d.name)||!d.initializer)fail(d,'top-level const requires an identifier and initializer');
@@ -270,6 +317,8 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     if(n.kind===ts.SyntaxKind.TrueKeyword||n.kind===ts.SyntaxKind.FalseKeyword)return {op:'bool',value:n.kind===ts.SyntaxKind.TrueKeyword};
     if(n.kind===ts.SyntaxKind.NullKeyword)return {op:'null'};
     if(ts.isIdentifier(n)){const sym=resolve(n);if(maps.has(sym))fail(n,'bounded Map cannot escape');if(closures.has(sym))fail(n,'local closure cannot escape');if(recordBindings.has(sym)||recordViews.has(sym)||recordArrays.has(sym))fail(n,'value ABI record may only be read through scalar fields');const c=constants.get(sym);return c?structuredClone(c):{op:'var',id:id(n)};}
+    if(nativeClasses&&n.kind===ts.SyntaxKind.ThisKeyword){if(thisId===null)fail(n,'this outside native class method');return variable(thisId);}
+    if(nativeClasses&&ts.isNewExpression(n)&&ts.isIdentifier(n.expression)&&classes.has(resolve(n.expression))){const c=classes.get(resolve(n.expression)),args=n.arguments??[];if(n.typeArguments||args.length!==(c.ctor?.parameters.length??0)||args.some(ts.isSpreadElement))fail(n,'invalid native constructor arguments');return {op:'call',function:c.name+'_new',args:args.map(expr)};}
     if(ts.isNewExpression(n)&&ts.isIdentifier(n.expression)&&n.expression.text==='Float64Array'&&builtin(n.expression)&&!n.typeArguments&&n.arguments?.length===1){
       const arg=n.arguments[0];
       if(fixedIndex(arg))return {op:'typed_array',items:[],length:Number(arg.text)};
@@ -289,6 +338,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       return {op:'object',fields};
     }
     if(ts.isPropertyAccessExpression(n)&&!n.questionDotToken){
+      if(nativeClasses&&methods.has(resolve(n.name)))fail(n,'native method value cannot escape');
       const map=ts.isIdentifier(n.expression)?maps.get(resolve(n.expression)):null;
       if(map){if(n.name.text!=='size')fail(n,'unsupported Map property');return map.dynamic?{op:'map_size',id:map.head}:variable(map.size);}
       const array=ts.isIdentifier(n.expression)?recordArrays.get(resolve(n.expression)):null;
@@ -327,6 +377,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       if(!['+','-','*','/','%','<','>','<=','>=','===','!==','&&','||','**'].includes(op)&&!(graphNumeric&&['&','|','^','<<','>>','>>>'].includes(op)))fail(n,'unsupported expression operator '+op);
       return {op:'binary',operator:op,left:expr(n.left),right:expr(n.right)};
     }
+    if(nativeClasses&&ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&methods.has(resolve(n.expression.name))){const m=methods.get(resolve(n.expression.name));if(classOrigin(n.expression.expression)!==m.c||n.questionDotToken||n.expression.questionDotToken||n.typeArguments||n.arguments.length!==m.n.parameters.length||n.arguments.some(ts.isSpreadElement))fail(n,'method requires exact closed class receiver and ordinary call');return {op:'call',function:m.name,args:[expr(n.expression.expression),...n.arguments.map(expr)]};}
     if(ts.isCallExpression(n)){const m=mapCall(n);if(m?.dynamic&&['has','delete'].includes(n.expression.name.text))return {op:n.expression.name.text==='has'?'map_has':'map_remove',id:m.head,key:expr(n.arguments[0])};}
     if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)&&n.expression.expression.text==='Math'&&['min','max'].includes(n.expression.name.text)&&n.arguments.length===2&&!n.questionDotToken&&!n.expression.questionDotToken&&!n.typeArguments){
       const sym=checker.getSymbolAtLocation(n.expression.expression);
@@ -406,7 +457,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     if((ts.isPrefixUnaryExpression(n)||ts.isPostfixUnaryExpression(n))&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(n.operator)&&ts.isIdentifier(n.operand)){
       return node(n,{op:'assign',id:id(n.operand),value:{op:'binary',operator:n.operator===ts.SyntaxKind.PlusPlusToken?'+':'-',left:expr(n.operand),right:num(1)}});
     }
-    if(ts.isCallExpression(n))return node(n,{op:'eval',value:expr(n)});
+    if(ts.isCallExpression(n)){if(nativeClasses&&ts.isPropertyAccessExpression(n.expression)&&methods.has(resolve(n.expression.name)))return node(n,{op:'let',id:next++,mutable:false,value:expr(n)});return node(n,{op:'eval',value:expr(n)});}
     fail(n,'unsupported statement expression');
   }
   // Lower scalar early returns to an ordinary verified loop exit and
@@ -494,6 +545,24 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       const prefix=[node(n,{op:'let',id:early.flag,mutable:true,value:{op:'bool',value:false}}),node(n,{op:'let',id:early.result,mutable:true,value:ret==='num'?num(0):{op:'bool',value:false}})];
       try{functions.push({name:functionName,exported,params,ret,body:[...prefix,...body(n)]});}finally{early=null;}
     }else functions.push({name:functionName,exported,params,ret,body:body(n)});
+  }
+  // The Graph verifier sees plain reference helpers and their complete
+  // record fields. Constructor arguments are evaluated once before allocation.
+  for(const c of classes.values()){
+    sf=c.source;
+    inline_functions.push({name:c.name+'_new',params:(c.ctor?.parameters??[]).map(p=>id(p.name)),body:[{span:span(c.ctor??c.symbol.valueDeclaration),op:'return',value:{op:'object',fields:c.fields.map(f=>({name:f.name,value:structuredClone(f.value)}))}}]});
+    for(const m of c.methods){
+      thisId=m.receiver;activeClass=c;recordBindings=new Map();recordArrays=new Map();recordViews=new Map();maps=new Map();closures=new Map();
+      // No closure captures of this; no early/void returns; method calls
+      // are restricted to exact receivers. A void body gets an unobservable
+      // scalar result only for a statement call.
+      const ret=returnKind(m.n),sig=checker.getSignatureFromDeclaration(m.n),isVoid=!!(checker.getReturnTypeOfSignature(sig).flags&ts.TypeFlags.Void);
+      if(!ret&&!isVoid)fail(m.n,'native method return must be scalar or void');
+      if(isVoid){function check(x){if(ts.isReturnStatement(x))fail(x,'void method early return unsupported');ts.forEachChild(x,check);}check(m.n.body);}
+      let b=body(m.n);if(isVoid)b.push(node(m.n,{op:'return',value:num(0)}));
+      inline_functions.push({name:m.name,params:[m.receiver,...m.n.parameters.map(p=>id(p.name))],body:b});
+      thisId=null;activeClass=null;
+    }
   }
   const sources=modules.map(src=>({path:path.relative(process.cwd(),src.fileName),sha256:createHash('sha256').update(src.text).digest('hex')}));
   return {version:1,functions,inline_functions,...(optionalRecords?{features:{optionalRecords:true}}:{}),dependencies:{sources,imports,selected:entries||null,valueEntries},value_abi:valueAbi};
