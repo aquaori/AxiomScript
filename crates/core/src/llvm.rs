@@ -159,7 +159,7 @@ impl<'a> Emitter<'a>{
                 self.line(format!("%t{safe} = select i1 %t{pos}, double %r{r}, double 0.000000e+00"));
                 self.line(format!("%t{n} = fptoui double %t{safe} to i32"));
                 self.line(format!("store i32 %t{n}, ptr %owned_n{object}, align 4"));
-                let ptr=if self.target==Target::Native{
+                let ptr=if !self.plan.unwrap().owned_stack.contains_key(object){
                     let wide=self.fresh();let bytes=self.fresh();let size=self.fresh();let empty=self.fresh();let p=self.fresh();
                     self.line(format!("%t{wide} = zext i32 %t{n} to i64"));self.line(format!("%t{bytes} = mul i64 %t{wide}, 8"));
                     self.line(format!("%t{empty} = icmp eq i64 %t{bytes}, 0"));self.line(format!("%t{size} = select i1 %t{empty}, i64 8, i64 %t{bytes}"));
@@ -276,7 +276,7 @@ impl<'a> Emitter<'a>{
             }
             Inst::ReadRef{..}=>{}, // reference identity and topology are static
             Inst::Release{drop,..}=>for id in drop{
-                if self.plan.unwrap().owned_sites.contains(id)&&self.target==Target::Native{
+                if self.plan.unwrap().owned_sites.contains(id)&&!self.plan.unwrap().owned_stack.contains_key(id){
                     let (p,_)=self.owned_parts(*id);self.line(format!("call void @free(ptr %t{p})"));
                     self.line(format!("store ptr null, ptr %owned_p{id}, align 8"));
                 }else if self.plan.unwrap().objects[id].place==Place::Heap{
@@ -343,7 +343,7 @@ impl<'a> Emitter<'a>{
         for id in &p.owned_sites{
             self.line(format!("%owned_p{id} = alloca ptr, align 8"));self.line(format!("%owned_n{id} = alloca i32, align 4"));
             if self.checked{self.line(format!("store ptr null, ptr %owned_p{id}, align 8"));}
-            if self.target==Target::Wasm{self.line(format!("%owned_data{id} = alloca [{} x double], align 8",crate::cir::OWNED_CAP));}
+            if let Some(cap)=p.owned_stack.get(id){self.line(format!("%owned_data{id} = alloca [{cap} x double], align 8"));}
         }
         if self.checked{
             for (&id,o) in &p.objects{if o.place==Place::Heap{
@@ -358,6 +358,7 @@ impl<'a> Emitter<'a>{
         if self.checked{
             self.label("axs_error");
             for id in &p.owned_sites{
+                if p.owned_stack.contains_key(id){continue;}
                 let t=self.fresh();self.line(format!("%t{t} = load ptr, ptr %owned_p{id}, align 8"));self.line(format!("call void @free(ptr %t{t})"));
             }
             for (&id,o) in &p.objects{if o.place==Place::Heap{
@@ -399,7 +400,7 @@ fn collect_calls(xs:&[Inst],out:&mut BTreeSet<String>){for x in xs{match x{
 fn failure_closure(m:&crate::cir::Module,p:&ModulePlan)->BTreeSet<String>{
     let mut set=BTreeSet::new();let mut calls=BTreeMap::new();
     for(f,plan)in m.functions.iter().zip(&p.functions){
-        if plan.heap_sites>0||has_checked_read(&f.body){set.insert(f.name.clone());}
+        if plan.heap_sites>0||!plan.owned_sites.is_empty()||has_checked_read(&f.body){set.insert(f.name.clone());}
         let mut edges=BTreeSet::new();collect_calls(&f.body,&mut edges);calls.insert(f.name.clone(),edges);
     }
     loop{
@@ -408,7 +409,7 @@ fn failure_closure(m:&crate::cir::Module,p:&ModulePlan)->BTreeSet<String>{
         if before==set.len(){return set;}
     }
 }
-pub fn checked_native(target:Target,p:&ModulePlan,m:&crate::cir::Module)->bool{target==Target::Native&&(p.functions.iter().any(|f|f.heap_sites>0)||m.functions.iter().any(|f|has_checked_read(&f.body)))}
+pub fn checked_native(target:Target,p:&ModulePlan,m:&crate::cir::Module)->bool{target==Target::Native&&(p.functions.iter().any(|f|f.heap_sites>0||!f.owned_sites.is_empty())||m.functions.iter().any(|f|has_checked_read(&f.body)))}
 pub fn emit(m:Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan)->Result<String,String>{
     memory::verify(&m,target,mode,budget,p)?;
     let m=m.module();
