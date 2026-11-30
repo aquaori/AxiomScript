@@ -58,7 +58,7 @@ function expandReferenceHelpers(hir,inlineScalar){
  }
  return hir.functions.map(f=>({...f,body:clone(f.body,null,[])}));
 }
-function infer(f,signatures){
+function infer(f,signatures,readOnlyMarks){
  const vars=new Map(),types=new Map(),shapes=[],byKey=new Map(),pending=[],loops=[];
  let next=0;
  const tv=()=>({id:next++,p:null,k:null,ref:false});
@@ -143,23 +143,27 @@ function infer(f,signatures){
  const kinds=new Map([...types].map(([e,t])=>[e,resolved(t)]));
  const bindings=new Map([...vars].map(([id,v])=>[id,{kind:resolved(v.t),mutable:v.mutable}]));
  const schema=shapes.map(s=>({id:s.id,fields:s.keys.map(k=>({name:k,kind:resolved(s.fields.get(k)),reads:s.reads.get(k)}))}));
- // An iteration mark is legal only if no reference-valued external binding
- // is mentioned by its body or condition. This is conservative escape
- // analysis: storing a fresh handle into an older object needs such a root.
+ // A region rollback can preserve preexisting objects even when their
+ // scalar fields are read or mutated. With external handles in scope,
+ // conservatively forbid all reference-valued field writes and assignments
+ // to external reference bindings. No fresh handle can enter the old prefix.
  const marks=new Set();
  for(const l of loops){
-   const local=new Set(),used=new Set();let alloc=false;
+   const local=new Set(),used=new Set(),assigned=new Set();let alloc=false,refStore=false;
    const walk=v=>{if(!v||typeof v!=='object')return;
      if(v.op==='let'||v.op==='declare')local.add(v.id);
      if(v.op==='inline')v.params.forEach(id=>local.add(id));
      if(v.op==='var'||v.op==='assign')used.add(v.id);
+     if(v.op==='assign')assigned.add(v.id);
+     if(v.op==='set'&&isRef(kinds.get(v.value)))refStore=true;
      if(v.op==='object')alloc=true;
      for(const x of Object.values(v))if(typeof x==='object')Array.isArray(x)?x.forEach(walk):walk(x);
    };
    walk(l.body);walk(l.cond);
    // Condition allocations are excluded: their lifetime would cross the mark.
    let condAlloc=false;const ca=v=>{if(!v||typeof v!=='object')return;if(v.op==='object')condAlloc=true;for(const x of Object.values(v))if(typeof x==='object')Array.isArray(x)?x.forEach(ca):ca(x);};ca(l.cond);
-   if(alloc&&!condAlloc&&[...used].every(id=>local.has(id)||!isRef(bindings.get(id)?.kind)))marks.add(l);
+   const outer=id=>!local.has(id)&&isRef(bindings.get(id)?.kind);
+   if(alloc&&!condAlloc&&(![...used].some(outer)||readOnlyMarks&&!refStore&&![...assigned].some(outer)))marks.add(l);
  }
  return {kinds,bindings,schema,marks};
 }
@@ -217,7 +221,23 @@ function audit(f,a,signatures){
     case 'block':block(x.body,env,forbidden,depth);break;
     case 'while':{
      const ban=new Set(forbidden);
-     if(a.marks.has(x))for(const [id,t] of env)if(isRef(t))ban.add(id);
+     if(a.marks.has(x)){
+      // Independently replay the escape obligation against lexical entry
+      // roots, not the planner's local/used sets. Reference writes through
+      // aliases of any entry root are conservatively prohibited.
+      let touchesOld=false,storesRef=false,allocates=false;
+      function scan(v,inCond){
+       if(!v||typeof v!=='object')return;
+       if(v.op==='object'){if(inCond)fail('audit: allocation in rollback condition');allocates=true;}
+       if((v.op==='var'||v.op==='assign')&&isRef(env.get(v.id))){
+        touchesOld=true;if(v.op==='assign')fail('audit: rollback assigns external reference');
+       }
+       if(v.op==='set'&&isRef(a.kinds.get(v.value)))storesRef=true;
+       for(const y of Object.values(v))if(typeof y==='object')Array.isArray(y)?y.forEach(z=>scan(z,inCond)):scan(y,inCond);
+      }
+      scan(x.cond,true);scan(x.body,false);
+      if(!allocates||touchesOld&&storesRef)fail('audit: unsafe rollback effect');
+     }
      same(e(x.cond,env,ban),'bool');block(x.body,env,ban,depth+1);break;}
     case 'break':case 'continue':if(!depth)fail('audit: invalid loop exit');break;
     case 'return':same(sub(x.value),f.ret);if(!primitive(f.ret))fail('audit: escaping reference');break;
@@ -511,7 +531,7 @@ function declarations(p,ring){
  }
  return l.join('\n');
 }
-export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=true,ringReuse=true,extentChecks=false,integerFacts=true,inlineScalar=true,ringStack=true,bitwiseBits=true}={}){
+export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=true,ringReuse=true,extentChecks=false,integerFacts=true,inlineScalar=true,ringStack=true,bitwiseBits=true,readOnlyMarks=true}={}){
  if(hir.version!==1||!Array.isArray(hir.functions)||!hir.functions.length)fail('unsupported HIR module or reference-valued call');
  if(hir.value_abi?.length)fail('value ABI is not supported by graph backend');
  const functions=[],chunks=[],signatures=new Map(),edges=new Map(),expanded=expandReferenceHelpers(hir,inlineScalar);
@@ -524,7 +544,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  function visit(n){if(done.has(n))return;if(visiting.has(n)||!edges.has(n))fail('recursive or unresolved graph scalar call');visiting.add(n);for(const v of edges.get(n))visit(v);visiting.delete(n);done.add(n);}
  for(const n of edges.keys())visit(n);
  for(const f of expanded){
-  const a=infer(f,signatures);audit(f,a,signatures);auditDefinite(f);const p=plan?plan.find(x=>x.name===f.name)?.schemas:planFor(a,layout,prune);
+  const a=infer(f,signatures,readOnlyMarks);audit(f,a,signatures);auditDefinite(f);const p=plan?plan.find(x=>x.name===f.name)?.schemas:planFor(a,layout,prune);
   verifyPlan(a,p);
   const ring=ringReuse?boundedRing(f,a):null,integers=integerFacts?deriveIntegerFacts(f):null;
   // Conservative upper bound: at most eight bytes per stored scalar field,
