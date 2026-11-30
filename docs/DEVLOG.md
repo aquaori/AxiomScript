@@ -582,3 +582,8 @@ G11-D：partition CLI O0–O4，O2 默认有效 Profile 复用，O4 明确训练
 详见 [G12-G14-RESEARCH.md](G12-G14-RESEARCH.md)。不新增 QuickJS 路径或 AI Harness。G12 实现受限内部引用循环、原生数值哈希 Map/Set 与有限可选数字字段；G13 实现纯数值独立行的 SoA ABI、严格浮点向量化、有限整数性固定点检查；G14 实现 checked C ABI、宿主静态/共享库、WASM、freestanding 跨目标静态归档、owned buffer 跨调用状态。G16/G17 方法用于本轮验收，不声称整个后续阶段完成。
 
 最新代码 1290af1，run 46373941065 native/proof/Linux SDK/Windows SDK 全通过：Rust 23/23，语义118/118、随机288/288、定向12/12原生正确且无追踪GC，4个伪造Map ID拒绝，SDK累计127检查。macOS取消；Android/iOS仅归档验证，Linux AArch64 QEMU实际执行。此前完整冻结语料复测55/99、56/72，外部TS3/24、JS0/12、Octane0/15，与前一轮激进配置覆盖相同。最新冻结语料 job 尚未结束。Aevia 原始函数 524288 行 V8 25.849ms / AXS 33.963ms / 关闭归纳37.608ms，完整几何 V8 .736ms / native traversal 2.510ms，精确但慢。SoA同机52万行4.57x V8、1.34x AoS。通用引用ABI、任意动态对象、GC自由任意逃逸、真实热点加速、移动真机链接、完整形式化编译器证明尚未完成。未合并main。
+
+
+## G18–G29 / R2：融合研究与工程路线（2026-11-30）
+
+用户明确科研服务于覆盖率和性能，不为科研而科研；保留 G18–G29 主线，R2 假设按需嵌入。三份自包含 HTML： [工程原案](AXS-G18-G29-Engineering-Roadmap.html)、[R2 科研原案](AXS-R2-Research-Prototype.html)、[正式融合方案](AXS-G18-G29-Integrated-Plan.html)。原始 OwnerScript 的严格模式禁止追踪 GC 和运行时 RC；PRF-II/HTE/RBS/JRRS-II/PAC-II 为待证研究候选，未宣称原创或已证。G15 和 QuickJS 暂停；G16/G17贯穿。Aevia 仅作为 G29 独立终验，完整 Scene Engine SDK，V8 吞吐 60% 下限/80% 目标；不特化。G18 首先共享语义 schema、CFG、may-effect 和验证入口；研究成果有证据才驱动优化。当前此提交仅文档，下一提交为 G18 首批代码。
