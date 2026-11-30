@@ -73,17 +73,22 @@ try{
  // Compare the original interval module with only the entire traversal
  // function substituted. A snapshot is prepared once per immutable input.
  const sf=ts.createSourceFile('eraseGeometry.ts',source,ts.ScriptTarget.ES2022,true);
- let arrow;
- for(const statement of sf.statements)if(ts.isVariableStatement(statement))for(const d of statement.declarationList.declarations)if(ts.isIdentifier(d.name)&&d.name.text===name)arrow=d.initializer;
+ let arrow,distanceArrow;
+ for(const statement of sf.statements)if(ts.isVariableStatement(statement))for(const d of statement.declarationList.declarations)if(ts.isIdentifier(d.name)){if(d.name.text===name)arrow=d.initializer;if(d.name.text==='distanceToSegmentSquared')distanceArrow=d.initializer;}
  assert(arrow&&ts.isArrowFunction(arrow));
  const modified=source.slice(0,arrow.getStart(sf))+'globalThis.__axsBenchTouch'+source.slice(arrow.end);
  const scene=Array.from({length:240},(_,i)=>{const atom=stroke(i),e=Array.from({length:12},(_,j)=>({x:atom.fromX+(j-5)*.008,y:atom.fromY+Math.sin(j*.6)*.02}));return [atom,e,12+i%9,1920,1080];});
  const snapshots=new Map(scene.map(a=>[a[1],pack(a[1])]));
  globalThis.__axsBenchTouch=(x,y,e,r,w,h)=>ax.touchesEraser(x,y,snapshots.get(e),r,w,h);
  const app=await importText(transpile(modified));delete globalThis.__axsBenchTouch;
+ assert(distanceArrow&&ts.isArrowFunction(distanceArrow));
+ const scalar=require(linkAddon(compileIR(file,{entries:['distanceToSegmentSquared']}),path.join(outDir,'scalar.node'),{opt:'3'}));
+ const distanceModified=source.slice(0,distanceArrow.getStart(sf))+'globalThis.__axsBenchDistance'+source.slice(distanceArrow.end);
+ globalThis.__axsBenchDistance=scalar.distanceToSegmentSquared;
+ const scalarApp=await importText(transpile(distanceModified));delete globalThis.__axsBenchDistance;
  const full=mod=>scene.map(a=>mod.cutIntervalsForStrokeAtom(...a));
- const expected=full(js);assert.deepEqual(full(app),expected);
- const fullResults=timed({originalV8:()=>full(js),axsNativeTraversal:()=>full(app)},3);
+ const expected=full(js);assert.deepEqual(full(app),expected);assert.deepEqual(full(scalarApp),expected);
+ const fullResults=timed({originalV8:()=>full(js),axsNativeScalarFFI:()=>full(scalarApp),axsNativeTraversal:()=>full(app)},3);
  const report={version:1,provenance,sourceBlobVerified:true,selected:name,compiledFunctions:native.cir.functions.map(f=>f.name),sourceBodyUnchanged:true,typeFixture:'type-only minimal declarations; no executable code',layout,compileMs,environment:{cpu:os.cpus()[0]?.model,node:process.version,platform:process.platform},method:'9 rotating wall-clock samples; 4 warmups; O3; synthetic points; shared eraser per batch. Native snapshot packing separately timed.',rows,fullGeometry:{atoms:scene.length,intervals:expected.reduce((n,x)=>n+x.length,0),exact:true,snapshot:'prepacked once per immutable eraser, not timed in full geometry',results:fullResults}};
  fs.writeFileSync(path.join(outDir,'report.json'),JSON.stringify(report,null,2)+'\n');console.log('AEVIA_HIT_REPORT '+JSON.stringify(report));
 }finally{fs.rmSync(dir,{recursive:true,force:true});}
