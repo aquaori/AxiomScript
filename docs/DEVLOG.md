@@ -310,3 +310,7 @@ AMD 同 runner 数组消融：AXS 原始 3.504940 ms，实验性移除 owned zer
 将此前资源组研究具体化为证据联合优化：生命周期证据决定物理分配，整数范围证据决定数值表示与访存检查，首次写覆盖证据决定初始化需求。对于 length L∈[0,4096]，正向头部 i∈[0,L]，进入体时 i∈[0,L)，下一头部 i+1≤L；反向初值 L−1，头部 i∈[-1,L−1]，进入体时 0≤i<L，下一头部 i−1≥−1。所有此范围整数可精确表示于 double/i32，且 8i+8≤8L≤32768。全覆盖填充在无先行读取条件下使每个合法元素只依赖写入序列，与初始存储内容无关。证明要求同一分配实例、无未知副作用破坏长度/身份、不逃逸和失败清理；本轮 recognizer 保守匹配 verified CIR，不接受用户/模型声称的范围。
 
 当前 G1 代表性性能关卡已通过，通用性仍受 canonical owned array 限制；非标准循环、任意索引、借用/packed record 及 Aevia 全路径未享受全部新优化。未完成一般 dynamic heap instances、区域跨对象身份、真实服务、完整 TS 语义与精化证明；不提高虚构成熟度百分比。下一轮按 G2 推进有限资源组的动态实例和容量/逃逸证明，保留 scriptc 与最强 C/JS 对照；扩展 held-out 数组、借用/packed record 索引证明，谨慎处理 shape/cap guards；固定原始四个负载和反例，不能为了通过 benchmark 更改语义。仍无 GC/RC，不使用应用特判。维护增量日志并保留历史。
+
+### 13.4 最终验收
+
+c71a64cab2e0ce3adff872836ab13f8f9b4ceeee 的 [CI 46337098244](https://github.com/aquaori/AxiomScript/actions/runs/46337098244) 已全部成功（Linux Native/WASM、Windows Native、Lean），日志确认 88 组 JS/优化 Native/基线 Native/WASM/CIR 精确差分，包括先读后写、重复分配别名及保守回退反例。[独立性能复验 46337098241](https://github.com/aquaori/AxiomScript/actions/runs/46337098241) 同样成功。该提交取代此前待验收状态，是本轮最新确认的代码/测试基线；随后 README、STATUS、DEVLOG 为文档提交，PR #3 不合并。
