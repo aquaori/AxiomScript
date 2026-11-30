@@ -55,6 +55,37 @@ try{
  fp.owned_stack[id]=1;fp.owned_frame_bytes=8;fp.frame_bytes-=48;
  const pp=path.join(dir,'undersized.json');fs.writeFileSync(pp,JSON.stringify(forgedPlan));assert.throws(()=>compileIR(p,{plan:pp}),/owned stack/);
  console.log('owned stack capacity inference: 14 differential cases, undersized certificate rejected and heap fallback verified');
+ // Two canonical induction directions, and deliberately noncanonical
+ // stride, fractional initialization, mutable index and offset accesses.
+ const loops=[
+  'export function run(n:number):number{const a=new Float64Array(n);let s=0;for(let i=0;i<a.length;i++){a[i]=i*2+1;}for(let j=a.length-1;j>=0;j--){s+=a[j]??-1;}return s;}',
+  'export function run(n:number):number{const a=new Float64Array(n);let s=0;for(let i=0;i<a.length;i+=2){a[i]=i+1;s+=a[i]??-1;}return s;}',
+  'export function run(n:number):number{const a=new Float64Array(n);let s=0;for(let i=0.5;i<a.length;i++){a[i]=i;s+=a[i]??-1;}return s;}',
+  'export function run(n:number):number{const a=new Float64Array(n);let s=0;for(let i=0;i<a.length;i++){a[i+1]=i;s+=a[i+1]??-1;}return s;}',
+  'export function run(n:number):number{const a=new Float64Array(n);let s=0;for(let i=0;i<a.length;i++){i+=1;s+=a[i]??-1;}return s;}',
+  'export function run(n:number):number{const a=new Float64Array(n);let s=0;for(let i=0;i<a.length;i++){if(i===3)break;a[i]=i;s+=a[i]??-1;}return s;}'
+ ];
+ let comparisons=0;
+ for(const [j,source] of loops.entries()){
+   fs.writeFileSync(p,source);
+   const baseline=compileIR(p,{induction:false}),fast=compileIR(p),wasmFast=compileIR(p,{target:'wasm'});
+   assert.deepEqual(baseline.cir,fast.cir);
+   const fa=createRequire(import.meta.url)(linkAddon(fast,path.join(dir,'induction-fast-'+j+'.node')));
+   const ba=createRequire(import.meta.url)(linkAddon(baseline,path.join(dir,'induction-base-'+j+'.node')));
+   const wa=(await WebAssembly.instantiate(fs.readFileSync(linkIR(wasmFast,path.join(dir,'induction-'+j+'.wasm'),{target:'wasm'})))).instance;
+   if(j===0){
+     assert.match(fast.llvm,/icmp slt i32 %i/);assert.match(fast.llvm,/icmp sge i32 %i/);
+     assert.doesNotMatch(fast.llvm,/own_load[0-9]+:|own_store[0-9]+:/);
+     assert.match(baseline.llvm,/own_load[0-9]+:/);
+   }
+   if([1,2,4,5].includes(j))assert.match(fast.llvm,/own_load[0-9]+:/);
+   if(j===3)assert.match(fast.llvm,/own_store[0-9]+:/);
+   for(const n of [NaN,-0,-0.5,0,1,1.9,2,3,17,96,4096]){
+     const v=interpret(fast.cir,'run',[n]);assert(Object.is(fa.run(n),v.value));assert(Object.is(ba.run(n),v.value));assert(Object.is(wa.exports.run(n),v.value));assert.equal(v.allocations,v.releases);comparisons++;
+   }
+ }
+ console.log('owned induction: '+comparisons+' exact cases across optimized/native baseline/WASM/CIR, canonical and rejection controls');
+
 
 
 }finally{fs.rmSync(dir,{recursive:true,force:true});}
