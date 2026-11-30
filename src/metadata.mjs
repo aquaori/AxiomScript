@@ -41,7 +41,7 @@ function writeValueFacade(result,out,valueABI){
 export function writeMetadata(result,out,target){
   const hash=s=>createHash('sha256').update(s).digest('hex');
   const valueABI=result.hir?.value_abi||[];
-  const meta={version:1,target,exports:result.exports,batchExports:result.batch_exports||[],valueABI,dependencies:result.hir?.dependencies||null,effects:result.effects||null,llvmSha256:hash(result.llvm),binarySha256:hash(fs.readFileSync(out))};
+  const meta={version:1,target,exports:result.exports,batchExports:result.batch_exports||[],valueABI,checkedNative:!!result.checked_native,dependencies:result.hir?.dependencies||null,effects:result.effects||null,llvmSha256:hash(result.llvm),binarySha256:hash(fs.readFileSync(out))};
   fs.writeFileSync(out+'.manifest.json',JSON.stringify(meta,null,2)+'\n');
   if(target==='addon'){
     const declarations=result.exports.map(f=>'export function '+f.name+'('+f.params.map((k,i)=>'arg'+i+': '+type(k)).join(', ')+'): '+type(f.ret)+';');
