@@ -258,8 +258,8 @@ function auditDefinite(f){
 }
 function boundedRing(f,a){
  if(a.schema.length!==1||a.schema[0].fields.some(x=>isRef(x.kind)))return null;
- const allocations=[],loops=[];
- function scan(x){if(!x||typeof x!=='object')return;if(x.op==='object')allocations.push(x);if(x.op==='while')loops.push(x);for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(scan):scan(v);}
+ const allocations=[],loops=[],nodes=[];
+ function scan(x){if(!x||typeof x!=='object')return;nodes.push(x);if(x.op==='object')allocations.push(x);if(x.op==='while')loops.push(x);for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(scan):scan(v);}
  scan(f.body);
  // scan accepts arrays at the root as well.
  if(allocations.length!==1||loops.length!==1)return null;
@@ -269,6 +269,19 @@ function boundedRing(f,a){
  const external=refs.filter(id=>!local.has(id));
  if(!external.length||a.marks.has(loop))return null;
  const reference=id=>isRef(a.bindings.get(id)?.kind);
+ // Optional stable prefix: a single initially-null external root captures
+ // the first allocation via an immediately following, unconditional
+ // null-test. It has no other writes. Reserve row one permanently.
+ let pin=null;
+ const at=loop.body.findIndex(x=>['let','assign'].includes(x.op)&&x.value===allocation);
+ if(at>=0){
+  const capture=loop.body[at+1],target=loop.body[at].id,c=capture?.cond,write=capture?.yes?.[0];
+  const root=c?.op==='binary'&&c.operator==='==='&&c.left?.op==='var'&&c.right?.op==='null'?c.left.id:null;
+  if(root!==null&&root!==target&&external.includes(root)&&capture.op==='if'&&capture.yes.length===1&&capture.no.length===0&&write.op==='assign'&&write.id===root&&write.value.op==='var'&&write.value.id===target){
+   const init=nodes.filter(x=>x.op==='let'&&x.id===root),writes=nodes.filter(x=>x.op==='assign'&&x.id===root);
+   if(init.length===1&&init[0].value.op==='null'&&writes.length===1&&writes[0]===write)pin={id:root,branch:capture};
+  }
+ }
  // Reject conditional reference mutations, nested allocation, or control
  // exits. Scalar-only branches may observe references but cannot keep them.
  function scalarBlock(xs){return xs.every(x=>{
@@ -279,6 +292,7 @@ function boundedRing(f,a){
  function transfer(header,limit){
   const ages=new Map(header);let peak=0,allocs=0;
   for(const x of loop.body){
+   if(pin&&x===pin.branch)continue; // pinned handle cannot point into reusable rows
    if(x.op==='if'||x.op==='block'){if(!scalarBlock([x]))return null;continue;}
    if(x.op!=='let'&&x.op!=='assign')return null;
    if(!reference(x.id))continue;
@@ -300,11 +314,11 @@ function boundedRing(f,a){
   const t=transfer(header,65);if(!t)return null;
   const next=new Map(external.map(id=>[id,Math.max(header.get(id),t.next.get(id))]));
   if(external.every(id=>next.get(id)===header.get(id))){
-   const capacity=t.peak+1;if(capacity>64)return null;
-   // Recheck the inductive invariant at the selected physical capacity.
-   const proof=transfer(header,capacity);
+   const transient=t.peak+1,capacity=transient+(pin?1:0);if(capacity>64)return null;
+   // Recheck the inductive invariant at the selected transient capacity.
+   const proof=transfer(header,transient);
    if(!proof||external.some(id=>proof.next.get(id)>header.get(id)))return null;
-   return {allocation,capacity,header:[...header],loop};
+   return {allocation,capacity,pinnedSlots:pin?1:0,header:[...header],loop};
   }
   header=next;
  }
@@ -408,7 +422,7 @@ function emitFunction(f,a,p,instrument,ring,extentChecks,integers){
       if(ring&&e===ring.allocation){
         h=temp(k,'ring_cursor+1');
         line('if('+h+'>r'+i+'.len){if(!grow'+i+'(&r'+i+')){*status=2;goto done;}r'+i+'.len='+h+';}');
-        line('ring_cursor='+h+'=='+ring.capacity+'?0:'+h+';');
+        line('ring_cursor='+h+'=='+ring.capacity+'?'+ring.pinnedSlots+':'+h+';');
       }else{
         line('if(!grow'+i+'(&r'+i+')){*status=2;goto done;}');
         h=temp(k,'++r'+i+'.len');
@@ -505,7 +519,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
   const a=infer(f,signatures);audit(f,a,signatures);auditDefinite(f);const p=plan?plan.find(x=>x.name===f.name)?.schemas:planFor(a,layout,prune);
   verifyPlan(a,p);
   const ring=ringReuse?boundedRing(f,a):null,integers=integerFacts?deriveIntegerFacts(f):null;
-  functions.push({integerCounters:integers?.counters??0,ringCapacity:ring?.capacity??null,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size});
+  functions.push({integerCounters:integers?.counters??0,ringCapacity:ring?.capacity??null,pinnedSlots:ring?.pinnedSlots??0,ringHeader:ring?.header??null,name:f.name,exported:f.exported,params:f.params.map(x=>x.kind),ret:f.ret,schemas:p,iterationMarks:a.marks.size});
   // Different functions may use different schemas; scope generated helpers
   // via deterministic function prefix, not user-controlled identifiers.
   const prefix='g'+functions.length+'_';
