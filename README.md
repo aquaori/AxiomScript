@@ -47,22 +47,26 @@ TS AST / checker -> typed HIR -> Rust path-specialized CIR
                                -> LLVM IR -> native EXE / ELF / WASM / Node-API
 ~~~
 
-The compiler uses shared continuations for scalar and bounded non-null reference
-joins, finite alias domains, and inductive loop heap-shape contracts. General
-changing reference-edge topology still requires path specialization or rejection.
+The compiler uses shared continuations, bounded nullable reference domains,
+conservative mutable heap edges and inductive loop boundary contracts. New
+allocation identities escaping a loop remain unsupported; unique scalar record
+replacement can reuse storage when identity is unobservable.
 
 Supported source includes number/boolean functions, borrowed Float64Array
-parameters, scalar calls and recursion, straight-line reference helper inlining,
-fixed-field objects, fixed arrays, local fixed-size Float64Array, checked dynamic
-numeric indexing with explicit nullish fallback, for/while, nested loops,
-named relative TypeScript imports and compound field assignments.
+parameters, scalar calls and recursion, structured internal reference helper inlining,
+transitive field effects, fixed-field objects, fixed arrays, local fixed and
+bounded runtime-length Float64Array, checked numeric indexing with explicit
+nullish fallback, for/while, nested loops, unlabeled break/continue and scalar
+early loop return, named relative TS imports and compound field assignments.
 
 Borrowed buffers may alias and mutate; the native addon checks view type, length,
 alignment, sharing and detachment. Raw native/WASM buffer callers must provide
 valid allocation extents. Use src/wasm-host.mjs for checked WASM handles.
-Unsupported: general dynamic allocation, arbitrary reference-valued ABI,
-changing heap topology at loop boundaries, closures, exceptions, async,
-break/continue and early loop return. No GC or implicit JS fallback is emitted.
+Runtime-owned arrays support lengths after truncation 0..4096; other lengths
+trap rather than reproducing JS exceptions. Native code explicitly allocates
+and frees; WASM reserves bounded per-site frame storage. Unsupported: arbitrary
+dynamic heap growth, arbitrary reference-valued ABI, closures, exceptions,
+async and labeled loop exits. No GC or implicit JS fallback is emitted.
 
 ## Commands
 
@@ -125,6 +129,7 @@ frontend startup and serialization and do not isolate proof replay speed.
 - [Original research prototype HTML](docs/OwnerScript-Research-Prototype.html)
   (archived under the original name).
 - [Implementation status and outstanding proof obligations](docs/STATUS.md).
+- [Cross-session research and development log](docs/DEVLOG.md).
 - [PRF](docs/PRF.md), [PAC](docs/PAC.md), [JRRS](docs/JRRS.md).
 - Lean proves graph-cut soundness, abstract heap transition preservation, exact reachability, region and loop invariants. It does not yet prove
   that TS extraction, CIR lowering, BDD algorithms, layout checking or LLVM
