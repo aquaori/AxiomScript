@@ -4,6 +4,8 @@ Bounded research compiler. No claim of complete TypeScript compatibility or end-
 
 ## Acceptance
 
+- [CI 46330461245](https://github.com/aquaori/AxiomScript/actions/runs/46330461245), commit 945edd7: final code checkpoint, all three jobs passed. New guard-count test verified one dominating check and six invalid-input rejections. Same-scene Aevia comparison (Intel runner): V8 1.644 ms, scalar Native FFI 15.291 ms, Native traversal 4.124 ms, exact 312 intervals. Full native module compilation and application speedup remain open.
+
 - [CI 46330095743](https://github.com/aquaori/AxiomScript/actions/runs/46330095743), commit 412521e: Native/WASM, Windows and Lean passed with dominating record guard reuse and transitive failure analysis. Aevia traversal output exact; 524288-point Native batch 48.776 ms versus V8 37.077 ms on this runner. Not yet faster than V8.
 
 - [CI 46329806261](https://github.com/aquaori/AxiomScript/actions/runs/46329806261), commit 71bf757: Linux native/WASM, Windows and Lean passed. Direct unchanged Aevia selected traversal and its distance helper compiled and matched original JS. The interval workload still executes outer TS.
