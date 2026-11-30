@@ -28,6 +28,13 @@ Bounded research compiler. No claim of complete TypeScript compatibility or end-
 - New formal may-edge and tag-dispatch lemmas passed Lean.
 - Scalar early return through nested loops: 10 differential cases, full CI passed.
 
+## G2 experimental graph backend checkpoint
+
+- [Final CI 46340548234](https://github.com/aquaori/AxiomScript/actions/runs/46340548234): 129 Linux graph differential cases, 24 injected allocation failures, sanitizer checks, stale-null alias check, forged layout rejection; original Windows native regression and Lean abstract theorems also passed.
+- [Intel benchmark](https://github.com/aquaori/AxiomScript/actions/runs/46340400940) and [AMD benchmark](https://github.com/aquaori/AxiomScript/actions/runs/46340548250): three graph workloads, all comparator groups successful and all sample checksums matched. AXS median faster than V8/Bun AOT/scriptc for these six measured combinations.
+- A separate experimental HIR-to-C graph backend now supports runtime instance counts, fixed multi-shape reference graphs, stable handles, conservative iteration-region rollback and reference-sensitive AoS/SoA selection with unobserved-field removal.
+- The open items in the table below refer to the primary Rust CIR pipeline unless otherwise specified. Graph backend integration into CIR, cross-function reference ABI, external escape, dynamic properties/arrays, WASM/addon graph targets, complete source/target refinement, and unmodified Aevia module execution remain open. The Aevia dirty-rectangle test is an algorithm adaptation checked against the pinned original queue with renderer/scheduler mocks. It does not demonstrate an end-to-end application speedup.
+
 ## Remaining research gates
 
 | Area | Implemented | Open |
