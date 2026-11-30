@@ -440,3 +440,32 @@ theorem pinned_prefix_disjoint (cap newest age : Nat)
   have hb := slot_bound cap newest age hn ha
   omega
 end BoundedAge
+
+namespace ClosedGeneration
+/- Abstract proof for the two-generation heterogeneous ring.
+   Every root at an allocation boundary is from the current or previous
+   generation, and all edges preserve generation. This proves that the
+   preceding physical slot is not reachable when reused. The HIR
+   recognizer and its native lowering are separate refinement obligations. -/
+theorem reachable_recent {H : Type} (generation : H → Nat)
+    (now : Nat) (root : H → Prop) (edge : H → H → Prop)
+    (hr : ∀ h, root h → now ≤ generation h + 1)
+    (he : ∀ a b, edge a b → generation a = generation b)
+    {h : H} (r : Reach root edge h) :
+    now ≤ generation h + 1 := by
+  induction r with
+  | root h => exact hr _ h
+  | step _ e ih =>
+    rw [← he _ _ e]
+    exact ih
+
+theorem reused_generation_unreachable {H : Type} (generation : H → Nat)
+    (now : Nat) (root : H → Prop) (edge : H → H → Prop)
+    (hr : ∀ h, root h → now ≤ generation h + 1)
+    (he : ∀ a b, edge a b → generation a = generation b)
+    (h : H) (old : generation h + 2 ≤ now) :
+    ¬ Reach root edge h := by
+  intro r
+  have recent := reachable_recent generation now root edge hr he r
+  omega
+end ClosedGeneration

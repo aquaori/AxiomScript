@@ -81,6 +81,13 @@ for(const c of cases){
  for(const a of row.attempts)if(a.status==='validated')engines[a.backend]=[a.bin];else missing[a.backend]=a.status;
  // This is a post-holdout follow-up ablation. The original corpus and
  // baseline remain frozen; only the optimization switch differs.
+ if(c.family==='owned-array'&&engines.cir){
+  for(const [label,opts] of [['cir-no-induction',{induction:false,zeroElision:false}],['cir-no-zero-elision',{zeroElision:false}]]){
+   try{const result=compileIR(file,{entries:['run'],...opts});
+    engines[label]=[linkIR(result,path.join(dir,'stress',c.id+'-'+label),{entry:'run',opt:'3'})];
+   }catch(e){missing[label]=msg(e);}
+  }
+ }
  if(c.family==='mixed-shape'&&engines.graph){
   const label='graph-no-generation-ring';
   try{const result=compileRegionGraph(file,{entries:['run'],generationRing:false});
@@ -98,14 +105,22 @@ for(const c of cases){
  }
  for(const n of manifest.stressInputs){
   const out={id:c.id,n,results:{},missing:{...missing}},expected=oracle(n);stress.push(out);
-  for(const [engine,[bin,...args]] of Object.entries(engines)){
-   try{const samples=[],rss=[];
-    for(let k=0;k<3;k++){const stat=path.join(dir,'rss-'+process.pid+'.txt'),t=performance.now();const result=parse(run('/usr/bin/time',['-f','%M','-o',stat,bin,...args,n],120000));samples.push(performance.now()-t);if(!Object.is(result,expected))throw Error('stress oracle mismatch');rss.push(Number(fs.readFileSync(stat,'utf8')));}
-    out.results[engine]={wallMs:samples,rssKiB:rss};
-    // Native-only 64 MiB virtual-address constraint; do not compare it with
-    // V8's reserved virtual address space. An OOM or explicit rejection is recorded.
-    if(engine==='cir'||engine==='graph'||engine==='graph-no-readonly-marks'||engine==='graph-no-generation-ring'){try{const v=parse(run('prlimit',['--as=67108864','--',bin,...args,n],120000));assert(Object.is(v,expected));out.results[engine].native64MiB='validated';}catch(e){out.results[engine].native64MiB=msg(e);}}
+  const order=Object.keys(engines),raw=Object.fromEntries(order.map(e=>[e,{wallMs:[],rssKiB:[]}]));
+  for(let k=0;k<3;k++)for(let j=0;j<order.length;j++){
+   const engine=order[(j+k)%order.length],[bin,...args]=engines[engine];if(out.missing[engine])continue;
+   try{const stat=path.join(dir,'rss-'+process.pid+'.txt'),t=performance.now();const result=parse(run('/usr/bin/time',['-f','%M','-o',stat,bin,...args,n],120000));
+    const elapsed=performance.now()-t,rss=Number(fs.readFileSync(stat,'utf8'));if(!Object.is(result,expected))throw Error('stress oracle mismatch');
+    if(!Number.isFinite(rss)||rss<=0)throw Error('invalid peak RSS');
+    raw[engine].wallMs.push(elapsed);raw[engine].rssKiB.push(rss);
    }catch(e){out.missing[engine]=msg(e);}
+  }
+  for(const engine of order){
+   if(out.missing[engine]||raw[engine].wallMs.length!==3)continue;
+   const [bin,...args]=engines[engine];out.results[engine]=raw[engine];
+   if(engine==='cir'||engine.startsWith('cir-')||engine==='graph'||engine.startsWith('graph-')){
+    try{const v=parse(run('prlimit',['--as=67108864','--',bin,...args,n],120000));assert(Object.is(v,expected));out.results[engine].native64MiB='validated';}
+    catch(e){out.results[engine].native64MiB=msg(e);}
+   }
   }
   console.log('G3_HOLDOUT_STRESS '+JSON.stringify(out));
  }
