@@ -17,14 +17,35 @@ export function lowerReadOnlyGraph({ts,checker,rows,funcs,resolve,constants,stat
   if(n.typeParameters||n.asteriskToken||n.modifiers?.some(m=>![ts.SyntaxKind.ExportKeyword,ts.SyntaxKind.DefaultKeyword].includes(m.kind)))bad(n,'read-only graph requires synchronous monomorphic code');
   const ret=kind(ts,checker.getReturnTypeOfSignature(checker.getSignatureFromDeclaration(n)))||(owned?'value':null);
   if(!ret)bad(n,'read-only graph result must be scalar');
-  const locals=new Map();
+  let locals=new Map();const closures=new Map(),activeClosures=new Set(),hostClosures=new Map();
   const builtinMethod=x=>{const d=checker.getResolvedSignature(x)?.declaration;return !!d&&d.getSourceFile().hasNoDefaultLib===true;};
   function declare(p,mutable){
    if(!ts.isIdentifier(p.name)||p.dotDotDotToken||p.questionToken||p.modifiers?.length)bad(p,'read-only graph requires fixed lexical bindings');
    const s=resolve(p.name);if(!s||locals.has(s))bad(p,'duplicate lexical binding');
    const i=seq++;locals.set(s,{id:i,mutable});return i;
   }
-  const params=n.parameters.map(p=>{if(p.initializer&&!owned)bad(p,'read-only graph default parameter unsupported');return declare(p,true);});
+  const params=n.parameters.map((p,slot)=>{
+   if(p.initializer&&!owned)bad(p,'read-only graph default parameter unsupported');
+   const i=declare(p,true);
+   if(owned&&p.initializer&&ts.isArrowFunction(p.initializer)){
+    const s=resolve(p.name),sig=checker.getSignaturesOfType(checker.getTypeAtLocation(p.name),ts.SignatureKind.Call);
+    if(sig.length!==1||sig[0].parameters.length>4||sig[0].parameters.some(v=>kind(ts,checker.getTypeOfSymbolAtLocation(v,p))!=='num'))bad(p,'host closure requires fixed numeric arguments');
+    const t=checker.getReturnTypeOfSignature(sig[0]),props=checker.getPropertiesOfType(t);
+    if(!(t.flags&ts.TypeFlags.Object)||!props.length||props.length>16||props.some(v=>!field(v.getName())||kind(ts,checker.getTypeOfSymbolAtLocation(v,p))!=='num'))bad(p,'host closure requires fixed numeric record result');
+    const schema={arity:sig[0].parameters.length,fields:props.map(v=>v.getName())};
+    closures.set(s,p.initializer);hostClosures.set(s,{id:i,slot,schema});locals.delete(s);
+   }
+   return i;
+  });
+  function inlineClosure(c,args){
+   if(activeClosures.has(c)||c.modifiers?.length||c.typeParameters?.length||c.parameters.length!==args.length||c.parameters.some(p=>p.initializer||p.questionToken||p.dotDotDotToken||p.modifiers?.length))bad(c,'nonrecursive synchronous fixed closure required');
+   const saved=locals;locals=new Map(locals);activeClosures.add(c);
+   try{
+    const params=c.parameters.map(p=>{locals.delete(resolve(p.name));return declare(p,true);});
+    const body=ts.isBlock(c.body)?c.body.statements.flatMap(stmts):[{op:'return',value:expr(c.body)}];
+    return {op:'inline',params,args,body};
+   }finally{locals=saved;activeClosures.delete(c);}
+  }
   function expr(x){
    if(ts.isParenthesizedExpression(x)||ts.isAsExpression(x)||ts.isTypeAssertionExpression(x)||ts.isNonNullExpression(x)||ts.isSatisfiesExpression(x))return expr(x.expression);
    if(ts.isNumericLiteral(x)){const v=Number(x.text.replaceAll('_',''));if(!Number.isFinite(v))bad(x,'numeric literal out of range');const b=Buffer.alloc(8);b.writeDoubleBE(v);return {op:'num',bits:b.toString('hex')};}
@@ -32,7 +53,7 @@ export function lowerReadOnlyGraph({ts,checker,rows,funcs,resolve,constants,stat
    if(x.kind===ts.SyntaxKind.TrueKeyword||x.kind===ts.SyntaxKind.FalseKeyword)return {op:'bool',value:x.kind===ts.SyntaxKind.TrueKeyword};
    if(x.kind===ts.SyntaxKind.NullKeyword)return {op:'null'};
    if(ts.isIdentifier(x)){
-    const s=resolve(x),l=locals.get(s);if(l)return {op:'var',id:l.id};
+    const s=resolve(x),l=locals.get(s);if(closures.has(s))bad(x,'closure value cannot escape');if(l)return {op:'var',id:l.id};
     const c=constants.get(s);if(c)return structuredClone(c);
     const v=staticValues.get(s);if(v?.kind==='string')return {op:'str',value:v.value};if(v?.kind==='null')return {op:'null'};
     if(x.text==='undefined'&&checker.getTypeAtLocation(x).flags===ts.TypeFlags.Undefined&&(!s?.declarations?.length||builtin(x)))return {op:'undef'};
@@ -68,19 +89,23 @@ export function lowerReadOnlyGraph({ts,checker,rows,funcs,resolve,constants,stat
     return {op:'unary',operator,value:expr(x.operand)};
    }
    if(ts.isBinaryExpression(x)){
-    const operator=x.operatorToken.getText();if(!binary.has(operator))bad(x,'unsupported read-only binary operation '+operator);
+    const operator=x.operatorToken.getText();if(owned&&operator==='**'&&ts.isNumericLiteral(x.right)&&Number(x.right.text)===2&&kind(ts,checker.getTypeAtLocation(x.left))==='num')return {op:'square',value:expr(x.left)};if(!binary.has(operator))bad(x,'unsupported read-only binary operation '+operator);
     if(numeric.has(operator)&&[x.left,x.right].some(y=>kind(ts,checker.getTypeAtLocation(y))!=='num'))bad(x,'numeric operands required');
     return {op:'bin',operator,left:expr(x.left),right:expr(x.right)};
    }
    if(ts.isConditionalExpression(x))return {op:'select',condition:expr(x.condition),yes:expr(x.whenTrue),no:expr(x.whenFalse)};
    if(owned&&ts.isCallExpression(x)&&!x.questionDotToken&&!x.typeArguments){
     const callee=x.expression;
+    if(ts.isIdentifier(callee)&&closures.has(resolve(callee))&&!x.arguments.some(ts.isSpreadElement)){
+     const sym=resolve(callee),inline=inlineClosure(closures.get(sym),x.arguments.map(expr)),host=hostClosures.get(sym);
+     return host?{...inline,op:'host_inline',id:host.id,slot:host.slot}:inline;
+    }
     if(ts.isIdentifier(callee)&&builtin(callee)&&callee.text==='structuredClone'&&x.arguments.length===1&&!ts.isSpreadElement(x.arguments[0]))return {op:'clone',value:expr(x.arguments[0])};
     if(ts.isPropertyAccessExpression(callee)&&!callee.questionDotToken){
      const receiver=callee.expression,key=callee.name.text;
      if(ts.isIdentifier(receiver)&&receiver.text==='Math'&&builtin(receiver)&&builtin(callee.name)){
       if(['min','max'].includes(key)&&x.arguments.length===1&&ts.isSpreadElement(x.arguments[0]))return {op:'minmax',mode:key,value:expr(x.arguments[0].expression)};
-      if(['min','max','trunc','round','floor','ceil','abs','sqrt'].includes(key)&&!x.arguments.some(ts.isSpreadElement)&&x.arguments.length===(['min','max'].includes(key)?2:1))return {op:'math',mode:key,args:x.arguments.map(y=>expr(y))};
+      if(['min','max','trunc','round','floor','ceil','abs','sqrt','hypot'].includes(key)&&!x.arguments.some(ts.isSpreadElement)&&x.arguments.length===(['min','max','hypot'].includes(key)?2:1))return {op:'math',mode:key,args:x.arguments.map(y=>expr(y))};
      }
      if(builtinMethod(x)&&['get','has'].includes(key)&&x.arguments.length===1&&!ts.isSpreadElement(x.arguments[0]))return {op:'lookup',mode:key,object:expr(receiver),key:expr(x.arguments[0])};
      if(builtinMethod(x)&&['map','filter','sort'].includes(key)&&x.arguments.length===1&&ts.isArrowFunction(x.arguments[0])){
@@ -103,7 +128,7 @@ export function lowerReadOnlyGraph({ts,checker,rows,funcs,resolve,constants,stat
   }
   function declarations(list){
    if(!(list.flags&(ts.NodeFlags.Let|ts.NodeFlags.Const)))bad(list,'read-only graph requires let/const');
-   return list.declarations.map(d=>{if(!d.initializer)bad(d,'initializer required');const value=expr(d.initializer),mutable=!(list.flags&ts.NodeFlags.Const),id=declare(d,mutable);return {op:'let',id,mutable,value};});
+   return list.declarations.map(d=>{if(!d.initializer)bad(d,'initializer required');if(owned&&ts.isArrowFunction(d.initializer)&&list.flags&ts.NodeFlags.Const){if(!ts.isIdentifier(d.name))bad(d,'closure binding must be an identifier');closures.set(resolve(d.name),d.initializer);return null;}const value=expr(d.initializer),mutable=!(list.flags&ts.NodeFlags.Const),id=declare(d,mutable);return {op:'let',id,mutable,value};}).filter(Boolean);
   }
   function update(x){
    if(owned&&ts.isBinaryExpression(x)&&x.operatorToken.kind===ts.SyntaxKind.EqualsToken&&ts.isPropertyAccessExpression(x.left)&&!ts.isOptionalChain(x.left)&&field(x.left.name.text))return {op:'record_set',object:expr(x.left.expression),key:x.left.name.text,value:expr(x.right)};
@@ -149,7 +174,7 @@ export function lowerReadOnlyGraph({ts,checker,rows,funcs,resolve,constants,stat
   }
   const body=ts.isBlock(n.body)?n.body.statements.flatMap(stmts):[{op:'return',value:expr(n.body)}];
   if(owned){
-   let optional=false;const defaults=n.parameters.map(p=>{if(!p.initializer){if(optional)bad(p,'default parameters must form a suffix');return null;}optional=true;const v=expr(p.initializer);if(!['num','bool','str','null','undef'].includes(v.op))bad(p,'default must be a literal');return v;});
+   let optional=false;const defaults=n.parameters.map(p=>{if(!p.initializer){if(optional)bad(p,'default parameters must form a suffix');return null;}optional=true;if(ts.isArrowFunction(p.initializer))return {op:'default_closure',...hostClosures.get(resolve(p.name)).schema};const v=expr(p.initializer);if(!['num','bool','str','null','undef'].includes(v.op))bad(p,'default must be a literal');return v;});
    functions.push({name:functionName,exported,params,defaults,ret,body});
   }else functions.push({name:functionName,exported,params,ret,body});
  }
@@ -166,19 +191,20 @@ export function verifyReadOnlyHIR(hir){
   if(!exact(f,owned?['name','exported','params','defaults','ret','body']:['name','exported','params','ret','body'])||!ident(f.name)||defs.has(f.name)||typeof f.exported!=='boolean'||!(scalar(f.ret)||owned&&f.ret==='value')||!Array.isArray(f.params)||f.params.length>64||!Array.isArray(f.body))fail('invalid function signature');
   if(owned){
    if(!Array.isArray(f.defaults)||f.defaults.length!==f.params.length)fail('invalid defaults');
-   let suffix=false;for(const d of f.defaults){if(d===null){if(suffix)fail('default parameter order');}else{suffix=true;if(!['num','bool','str','null','undef'].includes(d?.op))fail('nonliteral default');}}
+   let suffix=false;for(const d of f.defaults){if(d===null){if(suffix)fail('default parameter order');}else{suffix=true;if(!['num','bool','str','null','undef','default_closure'].includes(d?.op))fail('nonliteral default');}}
   }
   defs.set(f.name,f);edges.set(f.name,new Set());
  }
  if(!hir.functions.some(f=>f.exported))fail('no exported function');
  function bind(env,i,mutable){if(!id(i)||allIds.has(i)||env.has(i))fail('duplicate or invalid binding');allIds.add(i);env.set(i,mutable);}
- function expression(x,env,f,depth=0){
+ function expression(x,env,f,depth=0,hostResult=false){
   if(++nodes>100000||depth>128||!x||typeof x!=='object')fail('expression complexity');
   const sub=y=>expression(y,env,f,depth+1);
   if(owned)switch(x.op){
    case 'array':case 'new_map':case 'new_set':
     if(!exact(x,['op','items'])||!Array.isArray(x.items)||x.items.length>(x.op==='array'?65536:1))fail('collection allocation');x.items.forEach(sub);return;
-   case 'math':if(!exact(x,['op','mode','args'])||!['min','max','trunc','round','floor','ceil','abs','sqrt'].includes(x.mode)||!Array.isArray(x.args)||x.args.length!==(['min','max'].includes(x.mode)?2:1))fail('math schema');x.args.forEach(sub);return;
+   case 'square':if(!exact(x,['op','value']))fail('square schema');sub(x.value);return;
+   case 'math':if(!exact(x,['op','mode','args'])||!['min','max','trunc','round','floor','ceil','abs','sqrt','hypot'].includes(x.mode)||!Array.isArray(x.args)||x.args.length!==(['min','max','hypot'].includes(x.mode)?2:1))fail('math schema');x.args.forEach(sub);return;
    case 'record':{
     if(!exact(x,['op','fields'])||!Array.isArray(x.fields)||x.fields.length>1024)fail('record allocation');const seen=new Set();
     for(const p of x.fields){if(exact(p,['spread'])){sub(p.spread);continue;}if(!exact(p,['key','value'])||!field(p.key)||seen.has(p.key))fail('record field');seen.add(p.key);sub(p.value);}return;
@@ -186,6 +212,17 @@ export function verifyReadOnlyHIR(hir){
    case 'clone':if(!exact(x,['op','value']))fail('clone schema');sub(x.value);return;
    case 'minmax':if(!exact(x,['op','mode','value'])||!['min','max'].includes(x.mode))fail('minmax schema');sub(x.value);return;
    case 'lookup':if(!exact(x,['op','mode','object','key'])||!['get','has'].includes(x.mode))fail('lookup schema');sub(x.object);sub(x.key);return;
+   case 'host_inline':case 'inline':{
+    const host=x.op==='host_inline';
+    if(host){
+     if(!hostResult)fail('host record must be a lexical read-only binding');
+     const schema=f.defaults?.[x.slot];
+     if(!Number.isInteger(x.slot)||f.params[x.slot]!==x.id||schema?.op!=='default_closure'||schema.arity!==x.args?.length||env.get(x.id)!=='host_callback')fail('host closure owner or signature');
+    }
+    if(!exact(x,host?['op','params','args','body','id','slot']:['op','params','args','body'])||!Array.isArray(x.params)||!Array.isArray(x.args)||x.params.length!==x.args.length||x.params.length>64)fail('inline closure signature');
+    x.args.forEach(sub);const inner=new Map(env);for(const i of x.params)bind(inner,i,true);
+    if(!block(x.body,inner,f,depth+1))fail('closure must return');return;
+   }
    case 'sort_array':{
     if(!exact(x,['op','array','left','right','value']))fail('sort schema');sub(x.array);
     const inner=new Map(env);bind(inner,x.left,true);bind(inner,x.right,true);
@@ -202,13 +239,13 @@ export function verifyReadOnlyHIR(hir){
    case 'bool':if(!exact(x,['op','value'])||typeof x.value!=='boolean')fail('boolean literal');return;
    case 'str':if(!exact(x,['op','value'])||typeof x.value!=='string'||x.value.length>65536)fail('string literal');return;
    case 'null':case 'undef':if(!exact(x,['op']))fail('nullish literal');return;
-   case 'var':if(!exact(x,['op','id'])||!env.has(x.id))fail('unbound lexical read');return;
-   case 'get':if(!exact(x,['op','object','field','optional'])||!field(x.field)||typeof x.optional!=='boolean')fail('property read');sub(x.object);return;
+   case 'var':if(!exact(x,['op','id'])||!env.has(x.id)||env.get(x.id)==='host_callback'||env.get(x.id)?.hostFields)fail('unbound lexical read');return;
+   case 'get':if(!exact(x,['op','object','field','optional'])||!field(x.field)||typeof x.optional!=='boolean')fail('property read');if(x.object?.op==='var'&&env.get(x.object.id)?.hostFields){if(!exact(x.object,['op','id'])||!env.get(x.object.id).hostFields.includes(x.field))fail('host record field read');}else sub(x.object);return;
    case 'index':if(!exact(x,['op','object','index']))fail('index read');sub(x.object);sub(x.index);return;
    case 'unary':if(!exact(x,['op','operator','value'])||!['!','-','+'].includes(x.operator))fail('unary operation');sub(x.value);return;
    case 'bin':if(!exact(x,['op','operator','left','right'])||!binary.has(x.operator))fail('binary operation');sub(x.left);sub(x.right);return;
    case 'select':if(!exact(x,['op','condition','yes','no']))fail('select operation');sub(x.condition);sub(x.yes);sub(x.no);return;
-   case 'call':if(!exact(x,['op','name','args'])||!defs.has(x.name)||!Array.isArray(x.args)||(owned?(x.args.length>defs.get(x.name).params.length||x.args.length<defs.get(x.name).defaults.filter(d=>d===null).length):x.args.length!==defs.get(x.name).params.length))fail('call signature');edges.get(f.name).add(x.name);x.args.forEach(sub);return;
+   case 'call':if(!exact(x,['op','name','args'])||!defs.has(x.name)||!Array.isArray(x.args)||(owned?(x.args.length>defs.get(x.name).params.length||x.args.length<defs.get(x.name).defaults.filter(d=>d===null).length):x.args.length!==defs.get(x.name).params.length))fail('call signature');if(owned&&defs.get(x.name).defaults.some((d,i)=>d?.op==='default_closure'&&i<x.args.length&&x.args[i]?.op!=='undef'))fail('callback value cannot cross internal call');edges.get(f.name).add(x.name);x.args.forEach(sub);return;
    default:fail('unknown expression '+x.op);
   }
  }
@@ -233,7 +270,7 @@ export function verifyReadOnlyHIR(hir){
     if(!exact(x,['op','message'])||typeof x.message!=='string'||x.message.length>1024)fail('throw schema');returned=true;continue;
    }
    switch(x.op){
-    case 'let':if(!exact(x,['op','id','mutable','value'])||typeof x.mutable!=='boolean')fail('invalid binding');expr(x.value);bind(env,x.id,owned&&['array','new_map','new_set'].includes(x.value.op)?x.value.op:x.mutable);break;
+    case 'let':if(!exact(x,['op','id','mutable','value'])||typeof x.mutable!=='boolean')fail('invalid binding');if(owned&&x.value?.op==='host_inline'){expression(x.value,env,f,0,true);bind(env,x.id,{hostFields:f.defaults[x.value.slot].fields});}else{expr(x.value);bind(env,x.id,owned&&['array','new_map','new_set'].includes(x.value.op)?x.value.op:x.mutable);}break;
     case 'set':if(!exact(x,['op','id','value'])||env.get(x.id)!==true)fail('write to immutable or unbound local');expr(x.value);break;
     case 'return':if(!exact(x,['op','value']))fail('return schema');expr(x.value);term=true;break;
     case 'block':if(!exact(x,['op','body']))fail('block schema');term=nested(x.body);break;
@@ -248,7 +285,7 @@ export function verifyReadOnlyHIR(hir){
   }
   return returned;
  }
- for(const f of hir.functions){const env=new Map();for(const i of f.params)bind(env,i,true);if(owned)for(const d of f.defaults)if(d!==null)expression(d,new Map(),f);block(f.body,env,f);}
+ for(const f of hir.functions){const env=new Map();for(const [slot,i] of f.params.entries())bind(env,i,owned&&f.defaults[slot]?.op==='default_closure'?'host_callback':true);if(owned)for(const d of f.defaults)if(d!==null){if(d.op==='default_closure'){if(!exact(d,['op','arity','fields'])||!Number.isInteger(d.arity)||d.arity<0||d.arity>4||!Array.isArray(d.fields)||!d.fields.length||d.fields.length>16||d.fields.some(k=>!field(k))||new Set(d.fields).size!==d.fields.length)fail('default closure schema');}else expression(d,new Map(),f);}block(f.body,env,f);}
  const seen=new Set(),active=new Set();function visit(n){if(seen.has(n))return;if(active.has(n))fail('recursive call graph');active.add(n);for(const to of edges.get(n))visit(to);active.delete(n);seen.add(n);}
  for(const n of defs.keys())visit(n);
  return {functions:hir.functions.length,nodes,ownership:owned?'one bounded call region; mutation only of direct local collections or runtime-checked owned records; result materialization':'one immutable call region; no heap writes or reference escapes'};

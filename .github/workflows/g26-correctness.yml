@@ -9,6 +9,7 @@ on:
       - 'benchmarks/aevia/scene-sequence/**'
       - 'benchmarks/aevia/g26-render-ir-*.mjs'
       - 'benchmarks/aevia/g26-erase-merge.mjs'
+      - 'benchmarks/aevia/g26-erase-cut.mjs'
       - '.github/workflows/g26-correctness.yml'
   workflow_dispatch:
 permissions:
@@ -126,6 +127,8 @@ jobs:
         run: node benchmarks/aevia/g26-render-ir-delta.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/g26/render-ir-delta
       - name: Original erasure interval differential
         run: node benchmarks/aevia/g26-erase-merge.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/g26/erase-merge
+      - name: Original erasure cut and callback differential
+        run: node benchmarks/aevia/g26-erase-cut.mjs benchmarks/aevia/scene-manifest.json build/aevia-project build/g26/erase-cut
       - name: Original RenderOrder and host ownership regression
         run: |
           set -o pipefail
@@ -141,4 +144,5 @@ jobs:
             build/g26/render-ir-readonly/
             build/g26/render-ir-delta/
             build/g26/erase-merge/
+            build/g26/erase-cut/
             build/g26/render-integrated/

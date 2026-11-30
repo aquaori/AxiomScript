@@ -11,6 +11,9 @@ typedef struct RN RN;
 typedef struct {const unsigned char *data;uint32_t bytes,nodes,roots,payload;int status;
 #ifdef AXS_CALL_REGION
  unsigned char *arena;size_t cursor,capacity;RN **owned;uint32_t count,slots;
+#ifdef AXS_REGION_HOST
+ void *host;
+#endif
 #endif
 } RC;
 typedef struct {uint32_t tag,id,len;double num;const unsigned char *text;} RV;

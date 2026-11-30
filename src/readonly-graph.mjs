@@ -13,7 +13,7 @@ const binOps=['===','!==','<','<=','>','>=','+','-','*','/'];
 const tags={num:2,bool:3};
 export function emitReadOnlyGraph(hir){
  const proof=verifyReadOnlyHIR(hir),owned=hir.kind==='owned-call-graph',errors=[],defs=new Map(hir.functions.map((f,i)=>[f.name,{...f,i}]));
- const funcs=[],prototypes=[],strings=new Map();
+ const funcs=[],prototypes=[],strings=new Map(),hasHost=owned&&hir.functions.some(f=>f.defaults.some(d=>d?.op==='default_closure'));
  function bytes(s){if(!strings.has(s))strings.set(s,'lit'+strings.size);return strings.get(s);}
  for(const f of defs.values()){
   const args=['RC*c',...f.params.map(i=>'RV v'+i)].join(',');
@@ -38,7 +38,19 @@ export function emitReadOnlyGraph(hir){
     case 'lookup':{const a=expr(x.object),b=expr(x.key),v=tmp('lookup(c,'+a+','+b+','+Number(x.mode==='has')+')');guard();return v;}
     case 'minmax':{const a=expr(x.value),v=tmp('minmax(c,'+a+','+Number(x.mode==='max')+')');guard();return v;}
     case 'clone':{const a=expr(x.value),v=tmp('clone_value(c,'+a+')');guard();return v;}
-    case 'math':{const a=x.args.map(expr),v=tmp('mathv(c,'+['min','max','trunc','round','floor','ceil','abs','sqrt'].indexOf(x.mode)+','+a[0]+','+(a[1]??'undef()')+')');guard();return v;}
+    case 'host_inline':case 'inline':{
+     const a=x.args.map(expr),v=tmp('undef()'),label='inline_done'+temp++;
+     if(x.op==='host_inline'){
+      const d=f.defaults[x.slot],keys=d.fields.map(bytes),lens=d.fields.map(k=>k.length+'u');
+      begin('if(v'+x.id+'.tag==BOOL)');
+      line(v+'=invoke_host(c,'+x.slot+','+a.length+', (RV[]){'+(a.join(',')||'undef()')+'},'+keys.length+', (const unsigned char*[]){'+keys.join(',')+'}, (const uint32_t[]){'+lens.join(',')+'});');guard();end();begin('else');
+     }
+     begin('');x.params.forEach((id,i)=>line('RV v'+id+'='+a[i]+';'));
+     callbackReturns.push({result:v,label});block(x.body);callbackReturns.pop();
+     line('return fault(c,RO_RESULT);');line(label+':;');end();if(x.op==='host_inline')end();return v;
+    }
+    case 'square':{const a=expr(x.value),v=tmp('binary(c,8,'+a+','+a+')');guard();return v;}
+    case 'math':{const a=x.args.map(expr),v=tmp('mathv(c,'+['min','max','trunc','round','floor','ceil','abs','sqrt','hypot'].indexOf(x.mode)+','+a[0]+','+(a[1]??'undef()')+')');guard();return v;}
     case 'sort_array':{
      const a=expr(x.array),n='sortn'+temp++,i='sorti'+temp++,j='sortj'+temp++,r='sortrow'+temp++;
      // A sort can only mutate an allocated array, never an imported array.
@@ -93,19 +105,19 @@ export function emitReadOnlyGraph(hir){
    case 'switch':{const v=expr(x.value);for(const c of x.cases){const t=expr(c.test);begin('if(equal('+v+','+t+'))');block(c.body);end();}break;}
    default:fail('internal statement lowering');
   }}
-  if(owned)f.defaults.forEach((d,i)=>{if(d!==null){begin('if(v'+f.params[i]+'.tag==UNDEF)');line('v'+f.params[i]+'='+expr(d)+';');end();}});block(f.body);line('return fault(c,RO_RESULT);');lines.push('}');funcs.push(lines.join('\n'));
+  if(owned)f.defaults.forEach((d,i)=>{if(d?.op==='default_closure'){line('if(v'+f.params[i]+'.tag!=UNDEF&&(v'+f.params[i]+'.tag!=BOOL||!v'+f.params[i]+'.num))return fault(c,RO_TYPE);');}else if(d!==null){begin('if(v'+f.params[i]+'.tag==UNDEF)');line('v'+f.params[i]+'='+expr(d)+';');end();}});block(f.body);line('return fault(c,RO_RESULT);');lines.push('}');funcs.push(lines.join('\n'));
  }
  const exports=[...defs.values()].filter(f=>f.exported);
  const cases=exports.map((f,i)=>'case '+i+':{if(!validate(&c,data,n,'+f.params.length+'))return RO_BAD;RV v=fn'+f.i+'(&c'+f.params.map((_,j)=>',node(&c,u32(data+16+'+(4*j)+'))').join('')+');if(c.status)return c.status;if(v.tag!='+tags[f.ret]+')return RO_RESULT;*out=v.num;return 0;}').join('\n');
  const literals=[...strings].map(([s,n])=>'static const unsigned char '+n+'[]={'+([...Buffer.from(s,'utf16le')].join(',')||'0')+'};').join('\n');
  const runtime=fs.readFileSync(path.join(here,'readonly-graph-runtime.c'),'utf8');
- const common=(owned?'#define AXS_CALL_REGION 1\n':'')+runtime+(owned?'\n'+fs.readFileSync(path.join(here,'call-region-runtime.c'),'utf8'):'')+'\n'+literals+'\n'+prototypes.join('\n')+'\n'+funcs.join('\n');
+ const common=(hasHost?'#define AXS_REGION_HOST 1\n':'')+(owned?'#define AXS_CALL_REGION 1\n':'')+runtime+(owned?'\n'+fs.readFileSync(path.join(here,'call-region-runtime.c'),'utf8'):'')+'\n'+literals+'\n'+prototypes.join('\n')+'\n'+funcs.join('\n');
  let c;
  if(owned){
-  const ocases=exports.map((f,i)=>'case '+i+':{if(!validate(&c,data,n,'+f.params.length+'))return RO_BAD;c.arena=arena;c.capacity=REGION_BYTES;RV v=fn'+f.i+'(&c'+f.params.map((_,j)=>',node(&c,u32(data+16+'+(4*j)+'))').join('')+');if(c.status)return c.status;Packet p={result,0,RESULT_BYTES};if(!materialize(&c,&p,v,0))return c.status?c.status:RO_RESULT;*size=p.size;return 0;}').join('\n');
-  c=common+'\nint axs_region_eval(const unsigned char*data,size_t n,uint32_t which,unsigned char*arena,unsigned char*result,uint32_t*size){RC c={0};if(!arena||!result||!size)return RO_BAD;*size=0;switch(which){\n'+ocases+'\ndefault:return RO_BAD;}}\n';
+  const ocases=exports.map((f,i)=>'case '+i+':{if(!validate(&c,data,n,'+f.params.length+'))return RO_BAD;c.arena=arena;c.capacity=REGION_BYTES;'+(hasHost?'c.host=host;':'')+'RV v=fn'+f.i+'(&c'+f.params.map((_,j)=>',node(&c,u32(data+16+'+(4*j)+'))').join('')+');if(c.status)return c.status;Packet p={result,0,RESULT_BYTES};if(!materialize(&c,&p,v,0))return c.status?c.status:RO_RESULT;*size=p.size;return 0;}').join('\n');
+  c=common+'\nint axs_region_eval(const unsigned char*data,size_t n,uint32_t which,unsigned char*arena,unsigned char*result,uint32_t*size'+(hasHost?',void*host':'')+'){RC c={0};if(!arena||!result||!size)return RO_BAD;*size=0;switch(which){\n'+ocases+'\ndefault:return RO_BAD;}}\n';
  }else c=common+'\nint axs_ro_eval(const unsigned char*data,size_t n,uint32_t which,double*out){RC c={0};if(!out)return RO_BAD;switch(which){\n'+cases+'\ndefault:return RO_BAD;}}\n';
- return {c,proof,owned,errors,exports:exports.map(f=>({name:f.name,arity:f.params.length,minArity:owned?f.defaults.filter(d=>d===null).length:f.params.length,ret:f.ret}))};
+ return {c,proof,owned,hasHost,errors,exports:exports.map(f=>({name:f.name,arity:f.params.length,minArity:owned?f.defaults.filter(d=>d===null).length:f.params.length,ret:f.ret,...(hasHost?{callbacks:f.defaults.map(d=>d?.op==='default_closure'?{arity:d.arity,fields:d.fields}:null)}:{})}))};
 }
 export function compileReadOnlyGraph(file,{entries,projectRoot=path.dirname(path.resolve(file)),projectConfig,owned=false}={}){
  const hir=extractHIR(file,{entries,projectRoot,projectConfig,readonlyGraph:owned?'owned':true});
@@ -152,15 +164,34 @@ __attribute__((export_name("output"))) uint32_t output(void){return (uint32_t)(u
 __attribute__((export_name("size"))) uint32_t output_size(void){return size;}
 __attribute__((export_name("run"))) void run(uint32_t which,uint32_t n){status=axs_region_eval(snapshot,n,which,arena,result,&size);}
 `;
+// Host transports preserve the synchronous callback boundary and never
+// run source business logic. Result records are copied into the call region.
+const regionNativeHost=regionNative.replace('size_t argc=3; napi_value a[3],out;', 'size_t argc=4; napi_value a[4],out;').replace('if(argc!=2)', 'if(argc!=3)').replace('uint32_t size=0;int status=axs_region_eval(copy,n,(uint32_t)selector,arena,result,&size);','uint32_t size=0;HostCtx host={env,a[2]};int status=axs_region_eval(copy,n,(uint32_t)selector,arena,result,&size,&host);').replace('free(result);CK(napi_create_int32(env,status,&out));','free(result);bool pending=false;napi_is_exception_pending(env,&pending);if(pending)return NULL;CK(napi_create_int32(env,status,&out));').replace('#define CK(x)',`typedef struct {napi_env env;napi_value dispatch;} HostCtx;
+static int axs_region_host_invoke(void*raw,uint32_t slot,uint32_t n,const double*args,uint32_t fields,double*out){
+ HostCtx*h=(HostCtx*)raw;if(!h||n>4||fields>16)return 0;
+ napi_value a[5],recv,res;bool arr=false;uint32_t len=0;
+ if(napi_create_uint32(h->env,slot,&a[0])!=napi_ok||napi_get_undefined(h->env,&recv)!=napi_ok)return 0;
+ for(uint32_t i=0;i<n;i++)if(napi_create_double(h->env,args[i],&a[i+1])!=napi_ok)return 0;
+ if(napi_call_function(h->env,recv,h->dispatch,n+1,a,&res)!=napi_ok||napi_is_array(h->env,res,&arr)!=napi_ok||!arr||napi_get_array_length(h->env,res,&len)!=napi_ok||len!=fields)return 0;
+ for(uint32_t i=0;i<fields;i++){napi_value x;if(napi_get_element(h->env,res,i,&x)!=napi_ok||napi_get_value_double(h->env,x,&out[i])!=napi_ok)return 0;}return 1;
+}
+#define CK(x)`);
+const regionWasmHost=`__attribute__((import_module("env"),import_name("axs_region_host_call"))) int host_call(uint32_t,uint32_t,double,double,double,double);
+__attribute__((import_module("env"),import_name("axs_region_host_get"))) double host_get(uint32_t);
+static int axs_region_host_invoke(void*unused,uint32_t slot,uint32_t n,const double*a,uint32_t fields,double*out){
+ (void)unused;if(!host_call(slot,n,a[0],a[1],a[2],a[3]))return 0;
+ for(uint32_t i=0;i<fields;i++)out[i]=host_get(i);return 1;
+}
+`+regionWasm.replace('static int status;static uint32_t size;','static int status,busy;static uint32_t size;').replace('status=axs_region_eval(snapshot,n,which,arena,result,&size);','if(busy){status=RO_ACCESS;return;}busy=1;status=axs_region_eval(snapshot,n,which,arena,result,&size,NULL);busy=0;');
 function clang(args){const r=spawnSync(process.env.CLANG||'clang',args,{encoding:'utf8',timeout:120000});if(r.error||r.status!==0)fail(r.error?.message||r.stderr||'clang failed');}
 export function linkReadOnlyGraph(result,out,{target='native',opt='3'}={}){
  if(!['native','wasm'].includes(target)||!/^[0-3]$/.test(String(opt)))fail('invalid link options');
  // Regenerate the C from the independently validated HIR, not untrusted
  // caller-provided C/metadata. Only the immutable snapshot crosses the ABI.
- const {c,exports,owned,errors}=emitReadOnlyGraph(result.hir);
+ const {c,exports,owned,hasHost,errors}=emitReadOnlyGraph(result.hir);
  out=path.resolve(out);if(!out.endsWith(target==='native'?'.node':'.wasm'))fail('invalid output extension');
  fs.mkdirSync(path.dirname(out),{recursive:true});const src=out+'.c';
- fs.writeFileSync(src,c+(target==='native'?(owned?regionNative:native):(owned?regionWasm:wasm)));
+ fs.writeFileSync(src,c+(target==='native'?(owned?(hasHost?regionNativeHost:regionNative):native):(owned?(hasHost?regionWasmHost:regionWasm):wasm)));
  const flags=['-O'+opt,'-fno-fast-math','-ffp-contract=off'];
  if(target==='native'){
   const inc=[process.env.AXS_NODE_INCLUDE,path.resolve(path.dirname(process.execPath),'../include/node'),'/usr/include/node','/usr/local/include/node'].filter(Boolean).find(d=>fs.existsSync(path.join(d,'node_api.h')));
@@ -168,14 +199,17 @@ export function linkReadOnlyGraph(result,out,{target='native',opt='3'}={}){
   clang([...flags,'-shared','-fPIC','-DNAPI_VERSION=8','-I',inc,src,'-o',out,...(process.platform==='darwin'?['-undefined','dynamic_lookup']:['-lm'])]);
  }else{
   clang([...flags,'--target=wasm32','-ffreestanding','-fno-builtin','-nostdlib','-Wl,--no-entry',(owned?'-Wl,--max-memory=83886080':'-Wl,--max-memory=33554432'),'-Wl,-z,stack-size=1048576',src,'-o',out]);
-  const m=new WebAssembly.Module(fs.readFileSync(out));if(WebAssembly.Module.imports(m).length)fail('unexpected WASM imports');
+  const m=new WebAssembly.Module(fs.readFileSync(out));const imports=WebAssembly.Module.imports(m);if(imports.some(x=>!hasHost||x.module!=='env'||x.kind!=='function'||!['axs_region_host_call','axs_region_host_get'].includes(x.name))||hasHost&&imports.length!==2)fail('unexpected WASM imports');
  }
  const lines=[fs.readFileSync(path.join(here,'readonly-graph-abi.mjs'),'utf8')];
  if(target==='native')lines.push('import {createRequire} from "node:module";const raw=createRequire(import.meta.url)('+JSON.stringify('./'+path.basename(out))+');');
+ else if(hasHost)lines.push('import fs from "node:fs";let current=null,hostValues=null;const module=new WebAssembly.Module(fs.readFileSync(new URL('+JSON.stringify('./'+path.basename(out))+',import.meta.url)));function instantiate(){return new WebAssembly.Instance(module,{env:{axs_region_host_call(slot,n,...a){if(!current)throw Error("AXS inactive host scope");hostValues=current(slot,...a.slice(0,n));return 1;},axs_region_host_get(i){if(!hostValues||i>=hostValues.length)throw Error("AXS host result range");return hostValues[i];}}}).exports;}let raw=instantiate();');
  else lines.push('import fs from "node:fs";const raw=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(new URL('+JSON.stringify('./'+path.basename(out))+',import.meta.url)))).exports;');
  if(owned){
   lines.push('const messages='+JSON.stringify(errors)+';function error(s){throw new Error(s>=1000&&s-1000<messages.length?messages[s-1000]:"AXS call region rejected input or exhausted its bound ("+s+")");}');
-  lines.push('function invoke(i,ret,arity,min,args){if(args.length<min||args.length>arity)throw new TypeError("AXS call region arity");while(args.length<arity)args.push(undefined);const {bytes:b,objects}=encodeReadOnlySnapshot(args,true);'+(target==='native'?'const v=raw.run(i,b);if(typeof v==="number")error(v);':'if(b.length>raw.capacity())throw new RangeError("AXS snapshot capacity");new Uint8Array(raw.memory.buffer,raw.input(),b.length).set(b);raw.run(i,b.length);if(raw.status())error(raw.status());const v=Buffer.from(new Uint8Array(raw.memory.buffer,raw.output(),raw.size()));')+'return decodeRegionResult(v,objects);}');
+  if(hasHost){
+   lines.push('const callbackSchemas='+JSON.stringify(exports.map(f=>f.callbacks))+';let busy=false;function invoke(i,ret,arity,min,args){if(busy)throw Error("AXS reentrant call region");if(args.length<min||args.length>arity)throw new TypeError("AXS call region arity");while(args.length<arity)args.push(undefined);const schema=callbackSchemas[i],callbacks=args.slice();for(let j=0;j<schema.length;j++)if(schema[j]){if(args[j]!==undefined&&typeof args[j]!=="function")throw TypeError("AXS host callback");args[j]=args[j]===undefined?undefined:true;}const snapshot=encodeReadOnlySnapshot(args,true),b=snapshot.bytes,objects=snapshot.objects,hostRecords=[];function dispatch(slot,...a){const d=schema[slot],fn=callbacks[slot];if(!d||typeof fn!=="function"||a.length!==d.arity||a.some(x=>typeof x!=="number"))throw TypeError("AXS host callback signature");const v=fn(...a);if(v===null||typeof v!=="object"||utilTypes.isProxy(v))throw TypeError("AXS host record");const read=(obj,k)=>{const x=Object.getOwnPropertyDescriptor(obj,k);if(!x||!Object.hasOwn(x,"value")||typeof x.value!=="number")throw TypeError("AXS host record field");return x.value;};for(const old of hostRecords){if(old.object===v||old.keys.some((k,j)=>!Object.is(read(old.object,k),old.values[j])))throw Error("AXS host record identity or mutation unsupported");}const values=d.fields.map(k=>read(v,k));hostRecords.push({object:v,keys:d.fields,values});const now=encodeReadOnlySnapshot(args,true);if(!b.equals(now.bytes)||now.objects.length!==objects.length||now.objects.some((x,j)=>x!==objects[j]))throw Error("AXS host callback mutated borrowed input");return values;}busy=true;try{'+(target==='native'?'const v=raw.run(i,b,dispatch);if(typeof v==="number")error(v);':'current=dispatch;if(b.length>raw.capacity())throw new RangeError("AXS snapshot capacity");new Uint8Array(raw.memory.buffer,raw.input(),b.length).set(b);raw.run(i,b.length);if(raw.status())error(raw.status());const v=Buffer.from(new Uint8Array(raw.memory.buffer,raw.output(),raw.size()));')+'return decodeRegionResult(v,objects);}'+(target==='wasm'?'catch(e){raw=instantiate();throw e;}':'')+'finally{busy=false;'+(target==='wasm'?'current=null;hostValues=null;':'')+'}}');
+  }else lines.push('function invoke(i,ret,arity,min,args){if(args.length<min||args.length>arity)throw new TypeError("AXS call region arity");while(args.length<arity)args.push(undefined);const {bytes:b,objects}=encodeReadOnlySnapshot(args,true);'+(target==='native'?'const v=raw.run(i,b);if(typeof v==="number")error(v);':'if(b.length>raw.capacity())throw new RangeError("AXS snapshot capacity");new Uint8Array(raw.memory.buffer,raw.input(),b.length).set(b);raw.run(i,b.length);if(raw.status())error(raw.status());const v=Buffer.from(new Uint8Array(raw.memory.buffer,raw.output(),raw.size()));')+'return decodeRegionResult(v,objects);}');
  }else lines.push('function invoke(i,ret,arity,min,args){if(args.length!==arity)throw new TypeError("AXS read-only graph arity");const b=encodeReadOnlySnapshot(args);'+(target==='native'?'const v=raw.run(i,b);':'if(b.length>raw.capacity())throw new RangeError("AXS snapshot capacity");new Uint8Array(raw.memory.buffer,raw.input(),b.length).set(b);const v=raw.run(i,b.length);if(raw.status())throw new Error("AXS read-only graph rejected input or result");')+'return ret==="bool"?!!v:v;}');
  exports.forEach((f,i)=>lines.push('function __axs_readonly_export_'+i+'(...args){return invoke('+i+','+JSON.stringify(f.ret)+','+f.arity+','+f.minArity+',args);}export {__axs_readonly_export_'+i+' as '+JSON.stringify(f.name)+'};'));
  fs.writeFileSync(out+'.mjs',lines.join('\n')+'\n');fs.writeFileSync(out+'.hir.json',JSON.stringify(result.hir,null,2)+'\n');return out;

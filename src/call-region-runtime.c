@@ -191,7 +191,7 @@ static int record_spread(RC*c,RV dst,RV src){
  }return 1;
 }
 static RV mathv(RC*c,int op,RV a,RV b){
- if(c->status||a.tag!=NUM||(op<2&&b.tag!=NUM))return fault(c,RO_TYPE);
+ if(c->status||a.tag!=NUM||((op<2||op==8)&&b.tag!=NUM))return fault(c,RO_TYPE);
  double x=a.num,y=b.num;
  if(op<2){
   if(x!=x)return a;if(y!=y)return b;
@@ -204,5 +204,26 @@ static RV mathv(RC*c,int op,RV a,RV b){
  if(op==5)return number(__builtin_ceil(x));
  if(op==6)return number(__builtin_fabs(x));
  if(op==7)return number(__builtin_sqrt(x));
+ if(op==8){
+  x=__builtin_fabs(x);y=__builtin_fabs(y);
+  if(__builtin_isinf(x)||__builtin_isinf(y))return number(dbits(UINT64_C(0x7ff0000000000000)));
+  if(x!=x||y!=y)return number(dbits(UINT64_C(0x7ff8000000000000)));
+  double m=x>y?x:y;if(m==0)return number(0);
+  x/=m;y/=m;return number(__builtin_sqrt(x*x+y*y)*m);
+ }
  return fault(c,RO_TYPE);
 }
+
+#ifdef AXS_REGION_HOST
+// Host calls are explicitly scoped to a synchronous invocation; the C
+// region never stores a host object or callback handle in an RV.
+static int axs_region_host_invoke(void*,uint32_t,uint32_t,const double*,uint32_t,double*);
+static RV invoke_host(RC*c,uint32_t slot,uint32_t n,const RV*args,uint32_t fields,const unsigned char**keys,const uint32_t*lens){
+ double a[4]={0},out[16]={0};if(n>4||fields>16)return fault(c,RO_TYPE);
+ for(uint32_t i=0;i<n;i++){if(args[i].tag!=NUM)return fault(c,RO_TYPE);a[i]=args[i].num;}
+ if(!axs_region_host_invoke(c->host,slot,n,a,fields,out))return fault(c,RO_ACCESS);
+ RV r=allocate_node(c,OBJ);if(c->status)return undef();
+ for(uint32_t i=0;i<fields;i++)if(!record_write(c,r,string(keys[i],lens[i]),number(out[i])))return undef();
+ return r;
+}
+#endif
