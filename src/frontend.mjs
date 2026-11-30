@@ -198,7 +198,11 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false}={})
   function declarations(n){
     if(!(n.flags&(ts.NodeFlags.Let|ts.NodeFlags.Const)))fail(n,'var is unsupported');
     return n.declarations.map(d=>{
-      if(!ts.isIdentifier(d.name)||!d.initializer)fail(d,'initialized local identifier required');
+      if(!ts.isIdentifier(d.name))fail(d,'local identifier required');
+      if(!d.initializer){
+        if(!graphNumeric||!(n.flags&ts.NodeFlags.Let))fail(d,'initialized local identifier required');
+        return node(d,{op:'declare',id:id(d.name)});
+      }
       const view=recordView(d.initializer);
       if(view){
         if(!(n.flags&ts.NodeFlags.Const))fail(d,'record view binding must be const');
