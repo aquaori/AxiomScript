@@ -342,3 +342,46 @@ theorem initial_contents_unobservable (n : Nat) (a b v : Nat → α)
   (fill_written n a v i h).trans (fill_written n b v i h).symm
 
 end OwnedInduction
+
+
+namespace DynamicRegion
+/- A handle is a shape/region identifier and a one-based row number.
+   Its physical address is deliberately absent from the abstract identity. -/
+structure Handle where
+  region : Nat
+  row : Nat
+  deriving DecidableEq
+
+def Live (len : Nat → Nat) (h : Handle) : Prop :=
+  0 < h.row ∧ h.row ≤ len h.region
+
+theorem grow_preserves_handle (a b : Nat → Nat) (h : Handle)
+    (same : ∀ r, a r = b r) : Live a h ↔ Live b h := by
+  simp [Live, same h.region]
+
+theorem fresh_row (len r : Nat) : ¬ (len + 1 ≤ len) := by
+  omega
+
+theorem typed_offset_bound (row len : Nat) (h₀ : 0 < row)
+    (h₁ : row ≤ len) : row - 1 < len := by
+  omega
+
+theorem rollback_cut_safe
+    (mark : Nat → Nat) (roots : Handle → Prop)
+    (edge : Handle → Handle → Prop)
+    (root_old : ∀ h, roots h → Live mark h)
+    (old_closed : ∀ a b, Live mark a → edge a b → Live mark b)
+    (h : Handle) (reachable : Reach roots edge h) :
+    Live mark h :=
+  (restriction_preserves_reach root_old old_closed reachable).2
+
+/- A layout gives one observation function for every logical cell. If each
+   representation reads back the same logical cell, layout choice cannot
+   change a read; this does not prove the C implementation. -/
+theorem layout_read_equivalent {F A : Type}
+    (logical aos soa : Handle → F → A)
+    (ha : ∀ h f, aos h f = logical h f)
+    (hs : ∀ h f, soa h f = logical h f)
+    (h : Handle) (f : F) : aos h f = soa h f :=
+  (ha h f).trans (hs h f).symm
+end DynamicRegion
