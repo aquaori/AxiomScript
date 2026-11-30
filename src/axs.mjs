@@ -63,11 +63,20 @@ export function linkIR(result,out,{target='native',entry,opt='2',dispatch=false}
 }
 async function main(){
   const [command,file,...args]=process.argv.slice(2);
-  if(!file||!['build','dev','check','emit','analyze','hir','verify','explore','repair'].includes(command))throw Error('usage: axs build|dev|check|emit|analyze|hir|verify|explore|repair FILE [--target native|wasm|addon] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3] [--cache PATH] [--memory auto|stack|scalar|heap] [--frame-budget N] [--plan PATH] [--agent on|off] [--batch on|off] [--joint on|off] [--agent-lock PATH] [--replay on|off] [--select NAME[,NAME]] [--value-entries NAME[,NAME]] [--induction on|off] [--zero-elision on|off]');
+  if(!file||!['build','dev','check','emit','analyze','hir','verify','explore','repair','graph'].includes(command))throw Error('usage: axs build|dev|check|emit|analyze|hir|verify|explore|repair|graph FILE [--target native|wasm|addon] [--out PATH] [--entry NAME] [--budget N] [--opt 0..3] [--cache PATH] [--memory auto|stack|scalar|heap] [--frame-budget N] [--plan PATH] [--agent on|off] [--batch on|off] [--joint on|off] [--agent-lock PATH] [--replay on|off] [--select NAME[,NAME]] [--value-entries NAME[,NAME]] [--induction on|off] [--zero-elision on|off] [--layout auto|aos|soa]');
   const opts={};
-  for(let i=0;i<args.length;i+=2){if(!['--target','--out','--entry','--budget','--opt','--cache','--memory','--frame-budget','--plan','--agent','--batch','--joint','--agent-lock','--replay','--select','--value-entries','--induction','--zero-elision'].includes(args[i])||!args[i+1])throw Error('invalid option '+args[i]);opts[args[i].slice(2)]=args[i+1];}
+  for(let i=0;i<args.length;i+=2){if(!['--target','--out','--entry','--budget','--opt','--cache','--memory','--frame-budget','--plan','--agent','--batch','--joint','--agent-lock','--replay','--select','--value-entries','--induction','--zero-elision','--layout'].includes(args[i])||!args[i+1])throw Error('invalid option '+args[i]);opts[args[i].slice(2)]=args[i+1];}
   if(command==='verify'){process.stdout.write(invoke(['--verify-cir'],fs.readFileSync(file,'utf8')));return;}
   const entries=opts.select?.split(','),valueEntries=opts['value-entries']?.split(',');
+  if(command==='graph'){
+    if(opts.target&&opts.target!=='native')throw Error('graph currently supports native standalone only');
+    if(Object.keys(opts).some(k=>!['target','out','entry','opt','select','layout'].includes(k)))throw Error('unsupported graph option');
+    const {compileRegionGraph,linkRegionGraph}=await import('./region-graph.mjs');
+    const r=compileRegionGraph(file,{entries,layout:opts.layout||'auto'});
+    const out=linkRegionGraph(r,opts.out||(process.platform==='win32'?'out.exe':'out'),{entry:opts.entry,opt:opts.opt||'3'});
+    console.log('AXS graph native: '+out);return;
+  }
+  if(opts.layout)throw Error('layout option requires graph command');
   if(command==='hir'){console.log(JSON.stringify(extractHIR(file,{entries,valueEntries}),null,2));return;}
   const addon=opts.target==='addon';
   if(addon&&!['build','dev','explore'].includes(command))throw Error('addon is a build target');
