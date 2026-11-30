@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';
 import {createRequire} from 'node:module';import {spawnSync} from 'node:child_process';
-import {compileIR,linkIR,invoke} from '../src/axs.mjs';import {linkAddon} from '../src/addon.mjs';import {interpret} from '../src/interpret.mjs';
+import {compileIR,linkIR,invoke} from '../src/axs.mjs';import {linkAddon} from '../src/addon.mjs';import {interpret} from '../src/interpret.mjs';import {ts} from '../src/compiler.mjs';
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'axs-owned-'));
 try{
  const p=path.join(dir,'owned.ts');
@@ -63,11 +63,14 @@ try{
   'export function run(n:number):number{const a=new Float64Array(n);let s=0;for(let i=0.5;i<a.length;i++){a[i]=i;s+=a[i]??-1;}return s;}',
   'export function run(n:number):number{const a=new Float64Array(n);let s=0;for(let i=0;i<a.length;i++){a[i+1]=i;s+=a[i+1]??-1;}return s;}',
   'export function run(n:number):number{const a=new Float64Array(n);let s=0;for(let i=0;i<a.length;i++){i+=1;s+=a[i]??-1;}return s;}',
-  'export function run(n:number):number{const a=new Float64Array(n);let s=0;for(let i=0;i<a.length;i++){if(i===3)break;a[i]=i;s+=a[i]??-1;}return s;}'
+  'export function run(n:number):number{const a=new Float64Array(n);let s=0;for(let i=0;i<a.length;i++){if(i===3)break;a[i]=i;s+=a[i]??-1;}return s;}',
+  'export function run(n:number):number{const a=new Float64Array(n);const b=a;let s=b[0]??-1;for(let i=0;i<a.length;i++){a[i]=i+1;}return s+(b[0]??-1);}',
+  'export function run(n:number):number{let s=0;for(let k=0;k<3;k++){const a=new Float64Array(n);const b=a;for(let i=0;i<a.length;i++){s+=b[i]??-1;a[i]=k+i+1;}}return s;}'
  ];
  let comparisons=0;
  for(const [j,source] of loops.entries()){
    fs.writeFileSync(p,source);
+   const js=await import('data:text/javascript;base64,'+Buffer.from(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext}}).outputText).toString('base64'));
    const baseline=compileIR(p,{induction:false,zeroElision:false}),fast=compileIR(p),wasmFast=compileIR(p,{target:'wasm'});
    assert.deepEqual(baseline.cir,fast.cir);
    const fa=createRequire(import.meta.url)(linkAddon(fast,path.join(dir,'induction-fast-'+j+'.node')));
@@ -83,10 +86,10 @@ try{
    if(j!==0)assert.match(fast.llvm,/store volatile double/);
    if(j===3)assert.match(fast.llvm,/own_store[0-9]+:/);
    for(const n of [NaN,-0,-0.5,0,1,1.9,2,3,17,96,4096]){
-     const v=interpret(fast.cir,'run',[n]);assert(Object.is(fa.run(n),v.value));assert(Object.is(ba.run(n),v.value));assert(Object.is(wa.exports.run(n),v.value));assert.equal(v.allocations,v.releases);comparisons++;
+     const v=interpret(fast.cir,'run',[n]);assert(Object.is(v.value,js.run(n)));assert(Object.is(fa.run(n),v.value));assert(Object.is(ba.run(n),v.value));assert(Object.is(wa.exports.run(n),v.value));assert.equal(v.allocations,v.releases);comparisons++;
    }
  }
- console.log('owned induction: '+comparisons+' exact cases across optimized/native baseline/WASM/CIR, canonical and rejection controls');
+ console.log('owned induction: '+comparisons+' exact cases across JS/optimized native/native baseline/WASM/CIR, canonical and rejection controls');
 
 
 
