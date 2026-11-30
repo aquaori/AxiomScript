@@ -70,8 +70,8 @@ try{
  // Reuse one dominating range/shape check for multiple fields of the same SSA index.
  fs.writeFileSync(p,'interface P{x:number;y:number} function twice(x:number):number{return x+x;} /** @axsValue */\nexport function sum(points:P[],i:number):number{const q=points[i]!;return twice(q.x)+q.y;}');
  const opt=compileIR(p,{entries:['sum'],valueEntries:['sum']});
- assert.equal((opt.llvm.match(/^record_bad\\d+:/gm)||[]).length,1);
- assert.equal((opt.llvm.match(/^call_ok\\d+:/gm)||[]).length,0);
+ assert.equal((opt.llvm.match(/^record_bad[0-9]+:/gm)||[]).length,1);
+ assert.equal((opt.llvm.match(/^call_ok[0-9]+:/gm)||[]).length,0);
  const fast=createRequire(import.meta.url)(linkAddon(opt,path.join(dir,'guard-reuse.node')));
  assert.equal(fast.sum(new Float64Array([2,3]),0),7);
  for(const i of [-1,0.5,1,NaN,Infinity])assert.throws(()=>fast.sum(new Float64Array([2,3]),i),TypeError);
