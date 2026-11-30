@@ -562,3 +562,14 @@ G3 46352415575 AMD EPYC 7763，百万次 stress 中位 wall ms（含进程启动
 ### 20.3 下一阶段：引用来源分析（尚未验收）
 e705c43 增加 provenanceRollback：循环入口 OLD（含 null 与已存在对象）/ YOUNG（本轮分配对象）/ UNKNOWN（并集），局部引用赋值传播，分支按位并集，旧对象字段读取保持 OLD 的前提是旧前缀始终对引用边封闭。引用字段写仅在目标 definitely YOUNG 或值 definitely OLD 时可证明不破坏封闭性；禁止外部引用根重绑、嵌套循环、内联副作用、条件分配等无法证明的情形。audit 在实际词法入口根上重放同一证明检查器；非独立算法或端到端精化。provenanceMarks:false 可关闭。1a756b7 新增 fresh-cycle / branch-alias / old-to-old 正例及 uncertain-target / old-deref-write 反例，2 布局 x 2 开关 x 6 输入 x 5 程序 = 120 个计划 sanitizer 差分；尚未确认结果。CI 46353390001 / G3 46353389888 / feasibility 46353389908。
 8994d31 增加两组手写 C 固定区域参考实现，以相同 Clang -O3、禁 fast-math 和 FMA contraction、相同 driver 热运行对照，C 实现使用手动双代复用而非 malloc/free，不能代表所有 C 实现；同时加入两组 provenance 热运行消融。尚未取得结果。下一步验证检查点，扩展跨代与动态集合分析；尚无通用 GC-free 动态引用图方案。PR #3 未合并。
+
+## G11：自动程序分区与混合执行（2026-11-30）
+
+完整设计、命令、测试协议、真实数据及边界见 [G11-RESEARCH.md](G11-RESEARCH.md)。G4/G5–G9 与 G10 的专题数据另见 [G5-G9-RESEARCH.md](G5-G9-RESEARCH.md)、[G10-RESEARCH.md](G10-RESEARCH.md)。
+
+G11-A：自动提取闭合标量函数及同模块调用组，CIR/Graph 原生化，原函数体保留动态回退；callee 绑定身份守卫；相对 ESM 模块图与字面量动态 import 保留模块边界。
+G11-B：Node-API/C ABI、Float64Array 批量零拷贝、规范 fresh output map 循环融合，另有实际 QuickJS 静态链接的独立可执行文件。QuickJS 动态代码不算原生覆盖。
+G11-C：训练期选择 CIR/Graph、joint、integer/profile、LocalGC、批量及 PGO；独立子进程测量、低收益拒绝、RSS/体积/构建成本近似平局决策。
+G11-D：partition CLI O0–O4，O2 默认有效 Profile 复用，O4 明确训练；保留旧编译命令语义。
+
+首个完整 run 46366904863 成功：42 次语义检查，30/30 构建，210/210 整程序配置/输入正确，O2 分布内 1.15181x V8，分布外 1.14825x；O3 1.17429x/1.05280x；O4 .95956x/.95791x，O1 .38497x/.39885x。QuickJS run 46367395393 独立宿主与混合运行通过 9 组完整程序/输入；mixed-dynamic 相对 V8 1.206x，相对 QuickJS 28.577x；多态分布变化明显落后。d88d017 最新修正仅在存在规范批量调用点时测量 batch，降低构建浪费；最新 run 46367935886 的语义门禁及 QuickJS job 已通过，整模块复测尚需读取完成日志。未合并 main，无 AI API 调用。通用引用 ABI、任意基本块分区、全量 npm/标准 benchmark 支持未完成。
