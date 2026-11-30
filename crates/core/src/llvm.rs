@@ -115,6 +115,7 @@ impl<'a> Emitter<'a>{
             Inst::Boolean{dst,value}=>self.line(format!("%r{dst} = icmp eq i1 0, {}",if *value{0}else{1})),
             Inst::Unary{dst,operator,value}=>{
                 if operator=="-"{self.line(format!("%r{} = fneg double %r{}",dst.reg,value.reg));}
+                else if operator=="~"{let x=self.fresh();let b=self.fresh();self.line(format!("%t{x} = call i32 @axs_to_uint32(double %r{})",value.reg));self.line(format!("%t{b} = xor i32 %t{x}, -1"));self.line(format!("%r{} = sitofp i32 %t{b} to double",dst.reg));}
                 else if matches!(operator.as_str(),"abs"|"sqrt"|"floor"|"ceil"|"trunc"){
                     let op=if operator=="abs"{"fabs"}else{operator.as_str()};
                     self.line(format!("%r{} = call double @llvm.{op}.f64(double %r{})",dst.reg,value.reg));
@@ -155,6 +156,15 @@ impl<'a> Emitter<'a>{
                 if let Some(&(index,len))=self.induction.compares.get(&dst.reg){
                     let (op,bound)=if let Some(r)=len{("slt",format!("%i{r}"))}else{("sge","0".into())};
                     self.line(format!("%r{} = icmp {op} i32 %i{index}, {bound}",dst.reg));continue;
+                }
+                if matches!(operator.as_str(),"&"|"|"|"^"|"<<"|">>"|">>>"){
+                    let a=self.fresh();let b=self.fresh();let res=self.fresh();
+                    self.line(format!("%t{a} = call i32 @axs_to_uint32(double %r{})",left.reg));
+                    self.line(format!("%t{b} = call i32 @axs_to_uint32(double %r{})",right.reg));
+                    let op=match operator.as_str(){"&"=>"and","|"=>"or","^"=>"xor","<<"=>"shl",">>"=>"ashr",">>>"=>"lshr",_=>unreachable!()};
+                    let rhs=if matches!(operator.as_str(),"<<"|">>"|">>>"){let t=self.fresh();self.line(format!("%t{t} = and i32 %t{b}, 31"));t}else{b};
+                    self.line(format!("%t{res} = {op} i32 %t{a}, %t{rhs}"));
+                    self.line(format!("%r{} = {} i32 %t{res} to double",dst.reg,if operator==">>>"{"uitofp"}else{"sitofp"}));continue;
                 }
                 if matches!(operator.as_str(),"min"|"max"){
                     // JS Math.min/max propagate NaN and distinguish signed zero.
@@ -596,6 +606,7 @@ slow:
         if e.out.contains(&format!("@llvm.{op}.f64(")){let _=writeln!(e.out,"declare double @llvm.{op}.f64(double)");}
     }
     if e.out.contains("@llvm.copysign.f64("){e.out.push_str("declare double @llvm.copysign.f64(double, double)\n");}
+    if e.out.contains("call i32 @axs_to_uint32("){e.out.push_str(include_str!("number_u32.ll"));}
     if e.out.contains("call double @axs_number_rem("){e.out.push_str(include_str!("number_rem.ll"));}
     Ok(e.out)
 }

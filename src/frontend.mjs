@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import {ts} from './compiler.mjs';
 import {inferCheckedJS} from './js-inference.mjs';
 import {projectScope,staticInitializer} from './project-modules.mjs';
-export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false,dynamicMaps=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false,narrowArrays=false,nativeVectors=false,inferJS=false,denseArrays=false,projectRoot,projectConfig,persistentClass,persistentRowCoalesce=false,persistentHeaderCache=false}={}) {
+export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false,dynamicMaps=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false,narrowArrays=false,nativeVectors=false,inferJS=false,denseArrays=false,projectRoot,projectConfig,persistentClass,persistentRowCoalesce=false,persistentHeaderCache=false,nativeBitwise=false}={}) {
   if(!Array.isArray(valueEntries)||new Set(valueEntries).size!==valueEntries.length||valueEntries.some(x=>typeof x!=='string'))throw Error('invalid value entries');
   if(entries!==undefined&&(!Array.isArray(entries)||!entries.length||new Set(entries).size!==entries.length||entries.some(x=>typeof x!=='string'||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(x))))throw Error('invalid selected entries');
   file=path.resolve(file);
@@ -1132,7 +1132,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       if(graphNumeric&&denseArrays&&n.name.text==='length'&&arrayType(n.expression))return {op:'array_length',object:expr(n.expression)};
       return {op:'get',object:expr(n.expression),field:name(n.name)};
     }
-    if(ts.isPrefixUnaryExpression(n)&&([ts.SyntaxKind.MinusToken,ts.SyntaxKind.ExclamationToken].includes(n.operator)||graphNumeric&&n.operator===ts.SyntaxKind.TildeToken))
+    if(ts.isPrefixUnaryExpression(n)&&([ts.SyntaxKind.MinusToken,ts.SyntaxKind.ExclamationToken].includes(n.operator)||(graphNumeric||nativeBitwise)&&n.operator===ts.SyntaxKind.TildeToken))
       return {op:'unary',operator:n.operator===ts.SyntaxKind.MinusToken?'-':n.operator===ts.SyntaxKind.TildeToken?'~':'!',value:expr(n.operand)};
     if(ts.isConditionalExpression(n))return {op:'conditional',cond:condition(n.condition),yes:expr(n.whenTrue),no:expr(n.whenFalse)};
     if(ts.isBinaryExpression(n)){
@@ -1150,7 +1150,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       }
       if(optionalRecords&&op==='in'&&ts.isStringLiteral(n.left)&&optionalField(checker.getTypeAtLocation(n.right),n.left.text))return {op:'has_optional',object:expr(n.right),field:n.left.text};
       if(op==='**'&&(!ts.isNumericLiteral(n.right)||Number(n.right.text)!==2))fail(n,'only exponent 2 supported');
-      if(!['+','-','*','/','%','<','>','<=','>=','===','!==','&&','||','**'].includes(op)&&!(graphNumeric&&['&','|','^','<<','>>','>>>'].includes(op)))fail(n,'unsupported expression operator '+op);
+      if(!['+','-','*','/','%','<','>','<=','>=','===','!==','&&','||','**'].includes(op)&&!((graphNumeric||nativeBitwise)&&['&','|','^','<<','>>','>>>'].includes(op)))fail(n,'unsupported expression operator '+op);
       return {op:'binary',operator:op,left:expr(n.left),right:expr(n.right)};
     }
     if(ts.isCallExpression(n)){const v=viewCall(n);if(v){if(v.write)fail(n,'DataView setter has no scalar value');return readView(v);}}
@@ -1300,7 +1300,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       if(['+=','-=','*=','/='].includes(op)&&ts.isPropertyAccessExpression(n.left)&&!n.left.questionDotToken){
         return node(n,{op:'update_field',object:expr(n.left.expression),field:name(n.left.name),operator:op[0],value:expr(n.right)});
       }
-      if((['+=','-=','*=','/=','%='].includes(op)||graphNumeric&&['&=','|=','^=','<<=','>>=','>>>='].includes(op))&&ts.isIdentifier(n.left)){
+      if((['+=','-=','*=','/=','%='].includes(op)||(graphNumeric||nativeBitwise)&&['&=','|=','^=','<<=','>>=','>>>='].includes(op))&&ts.isIdentifier(n.left)){
         return node(n,{op:'assign',id:id(n.left),value:{op:'binary',operator:op.slice(0,-1),left:expr(n.left),right:expr(n.right)}});
       }
     }

@@ -40,6 +40,7 @@ jobs:
           node tests/g21-math.mjs
           node tests/g21-persistent.mjs
           node tests/g22-residue.mjs
+          node tests/g22-bitwise.mjs
           npm run test:ir
   corpus:
     runs-on: ubuntu-latest

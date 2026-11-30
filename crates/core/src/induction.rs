@@ -206,8 +206,8 @@ fn integral_regs(f:&cir::Function)->BTreeSet<usize>{
             Inst::SlotInit{slot,value}=>{init.insert(*slot);add(r,Slot(*slot),if value.kind==Kind::Num{Some(vec![Reg(value.reg)])}else{None});}
             Inst::SlotStore{slot,value}=>add(r,Slot(*slot),if value.kind==Kind::Num{Some(vec![Reg(value.reg)])}else{None}),
             Inst::SlotLoad{slot,dst}=>add(r,Reg(dst.reg),if dst.kind==Kind::Num{Some(vec![Slot(*slot)])}else{None}),
-            Inst::Binary{dst,operator,left,right}=>add(r,Reg(dst.reg),if dst.kind==Kind::Num&&matches!(operator.as_str(),"+"|"-"|"*"|"%"){Some(vec![Reg(left.reg),Reg(right.reg)])}else{None}),
-            Inst::Unary{dst,operator,value}=>add(r,Reg(dst.reg),if dst.kind==Kind::Num&&operator=="-"{Some(vec![Reg(value.reg)])}else{None}),
+            Inst::Binary{dst,operator,left,right}=>add(r,Reg(dst.reg),if dst.kind==Kind::Num&&matches!(operator.as_str(),"&"|"|"|"^"|"<<"|">>"|">>>"){Some(vec![])}else if dst.kind==Kind::Num&&matches!(operator.as_str(),"+"|"-"|"*"|"%"){Some(vec![Reg(left.reg),Reg(right.reg)])}else{None}),
+            Inst::Unary{dst,operator,value}=>add(r,Reg(dst.reg),if dst.kind==Kind::Num&&operator=="~"{Some(vec![])}else if dst.kind==Kind::Num&&operator=="-"{Some(vec![Reg(value.reg)])}else{None}),
             Inst::Select{dst,yes,no,..}=>add(r,Reg(dst.reg),if dst.kind==Kind::Num{Some(vec![Reg(yes.reg),Reg(no.reg)])}else{None}),
             Inst::OwnedLength{dst,..}|Inst::BufferLength{dst,..}=>add(r,Reg(dst.reg),Some(vec![])),
             Inst::Boolean{dst,..}=>add(r,Reg(*dst),None),
@@ -246,9 +246,10 @@ fn magnitude_regs(f:&cir::Function)->BTreeMap<usize,f64>{
             Inst::SlotLoad{slot,dst} if dst.kind==Kind::Num=>{rules.insert(Reg(dst.reg),Rule::Read(Slot(*slot)));},
             Inst::Binary{dst,operator,left,right} if dst.kind==Kind::Num=>{
                 let a=Reg(left.reg);let b=Reg(right.reg);
-                let rule=match operator.as_str(){"+"|"-"=>Some(Rule::Arith(a,b,false)),"*"=>Some(Rule::Arith(a,b,true)),"%"=>Some(Rule::Rem(right.reg)),_=>None};
+                let rule=match operator.as_str(){"+"|"-"=>Some(Rule::Arith(a,b,false)),"*"=>Some(Rule::Arith(a,b,true)),"%"=>Some(Rule::Rem(right.reg)),">>>"=>Some(Rule::Literal(u32::MAX as f64)),"&"|"|"|"^"|"<<"|">>"=>Some(Rule::Literal(2147483648.0)),_=>None};
                 if let Some(r)=rule{rules.insert(Reg(dst.reg),r);}
             }
+            Inst::Unary{dst,operator,..} if operator=="~"=>{rules.insert(Reg(dst.reg),Rule::Literal(2147483648.0));},
             Inst::Unary{dst,operator,value} if operator=="-"=>{rules.insert(Reg(dst.reg),Rule::Read(Reg(value.reg)));},
             Inst::Select{dst,yes,no,..} if dst.kind==Kind::Num=>{rules.insert(Reg(dst.reg),Rule::Max(vec![Reg(yes.reg),Reg(no.reg)]));},
             Inst::OwnedLength{dst,..}=>{rules.insert(Reg(dst.reg),Rule::Literal(cir::OWNED_CAP as f64));},
@@ -294,7 +295,7 @@ fn nonnegative_regs(f:&cir::Function)->BTreeSet<usize>{
             Inst::SlotLoad{slot,dst}=>add(r,Reg(dst.reg),if dst.kind==Kind::Num{Some(vec![Slot(*slot)])}else{None}),
             Inst::Binary{dst,operator,left,right}=>add(r,Reg(dst.reg),if dst.kind==Kind::Num{match operator.as_str(){
                 "+"|"*"|"min"|"max"=>Some(vec![Reg(left.reg),Reg(right.reg)]),
-                "%"=>Some(vec![Reg(left.reg)]),_=>None
+                "%"=>Some(vec![Reg(left.reg)]),">>>"=>Some(vec![]),_=>None
             }}else{None}),
             Inst::Select{dst,yes,no,..}=>add(r,Reg(dst.reg),if dst.kind==Kind::Num{Some(vec![Reg(yes.reg),Reg(no.reg)])}else{None}),
             Inst::OwnedLength{dst,..}|Inst::BufferLength{dst,..}=>add(r,Reg(dst.reg),Some(vec![])),

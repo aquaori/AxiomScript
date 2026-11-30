@@ -335,7 +335,7 @@ impl Lower<'_>{
                 let v=self.expr(value,s,out)?;
                 let a=scalar(v)?;
                 match (operator.as_str(),a.kind){
-                    ("-"|"to_u8"|"to_u16"|"to_u32"|"to_i8"|"to_i16"|"to_i32"|"to_f32"|"abs"|"sqrt"|"floor"|"ceil"|"trunc"|"round",Kind::Num)|("!",Kind::Bool)=>{},
+                    ("-"|"~"|"to_u8"|"to_u16"|"to_u32"|"to_i8"|"to_i16"|"to_i32"|"to_f32"|"abs"|"sqrt"|"floor"|"ceil"|"trunc"|"round",Kind::Num)|("!",Kind::Bool)=>{},
                     _=>return err("unsupported unary operation"),
                 }
                 let dst=self.new_reg(a.kind);
@@ -380,7 +380,7 @@ impl Lower<'_>{
                 let a=scalar(a)?;let b=scalar(b)?;
                 if a.kind!=b.kind{return err("binary type mismatch");}
                 let k=match (op,a.kind){
-                    ("+"|"-"|"*"|"/"|"%"|"min"|"max",Kind::Num)=>Kind::Num,
+                    ("+"|"-"|"*"|"/"|"%"|"min"|"max"|"&"|"|"|"^"|"<<"|">>"|">>>",Kind::Num)=>Kind::Num,
                     ("&&"|"||",Kind::Bool)=>Kind::Bool,
                     ("<"|">"|"<="|">=",Kind::Num)=>Kind::Bool,
                     ("==="|"!==",_)=>Kind::Bool,
