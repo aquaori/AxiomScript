@@ -23,7 +23,7 @@ for(const [split,manifestFile] of [['G4','manifest.json'],['G9','holdout-g9.json
   const engines={v8:[process.execPath,app]};
   for(const [name,a] of [['before',baseline],['after',optimized]]){
    const graph=name==='before',checked=graph||a.checked_native,sym=graph?'axs_graph_checked_run':checked?'axs_checked_run':'axs_fn_run',ll=write(path.join(dir,name+(graph?'.c':'.ll')),graph?a.c:a.llvm);
-   const bridge=write(path.join(dir,name+'.c'),'#include <stdint.h>\n#include <stdlib.h>\nextern double '+sym+'('+(checked?'int32_t*,':'')+'double);\ndouble invoke_run(double n){'+(checked?'int32_t s=0;double v='+sym+'(&s,n);if(s)exit(3);return v;':'return '+sym+'(n);')+'}\n');
+   const bridge=write(path.join(dir,name+'-bridge.c'),'#include <stdint.h>\n#include <stdlib.h>\nextern double '+sym+'('+(checked?'int32_t*,':'')+'double);\ndouble invoke_run(double n){'+(checked?'int32_t s=0;double v='+sym+'(&s,n);if(s)exit(3);return v;':'return '+sym+'(n);')+'}\n');
    const bin=path.join(dir,name);run(clang,['-O3','-fno-fast-math','-ffp-contract=off',ll,bridge,driver,'-lm','-o',bin]);engines[name]=[bin];
   }
   for(const n of cfg.inputs){const oracle=launch(engines.v8,n,0,1).map(x=>x.v);for(const k of ['before','after'])match(launch(engines[k],n,0,1),oracle);}

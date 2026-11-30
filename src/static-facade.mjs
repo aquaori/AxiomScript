@@ -52,7 +52,7 @@ export function emitValueFunction(f,i,{reuseResultBuffer=false,wasm=false,dynami
     'const '+len+'='+v+'.length; if('+len+'>'+max+')throw new RangeError("AXS record array capacity");','const '+size+'='+len+'*'+width+';');
    if(wasm){
     prefix.push('let '+cap+'='+width+'*32,'+scratch+'=reserve('+cap+');');
-    lines.push('if('+size+'>'+cap+'){'+cap+'=Math.min('+max+'*'+width+',Math.max('+size+',2*'+cap+'));'+scratch+'=resize('+scratch+','+cap+');}','const '+dst+'=view('+scratch+','+cap+');');
+    lines.push('if('+size+'>'+cap+'){const next=Math.min('+max+'*'+width+',Math.max('+size+',2*'+cap+'));'+scratch+'=resize('+scratch+',next);'+cap+'=next;}','const '+dst+'=view('+scratch+','+cap+');');
     args.push(scratch,size);
    }else{
     prefix.push('let '+scratch+'=new Float64Array('+width+'*32);');
@@ -77,7 +77,7 @@ export function emitValueFunction(f,i,{reuseResultBuffer=false,wasm=false,dynami
   else if(reuseResultBuffer){prefix.push('let '+scratch+'=new Float64Array(128);');lines.push('let n='+call+'('+[...args,scratch].join(',')+');');}
   else lines.push('let '+scratch+'=new Float64Array(128);let n='+call+'('+[...args,scratch].join(',')+');');
   lines.push('if(!Number.isSafeInteger(n)||n<0||n>'+o.maxElements+')throw new RangeError("AXS result array capacity");');
-  if(wasm)lines.push('if(n>'+cap+'){'+cap+'=Math.min('+o.maxElements+',Math.max(n,2*'+cap+'));'+scratch+'=resize('+scratch+','+cap+');if('+call+'('+[...args,scratch,cap].join(',')+')!==n)throw new Error("AXS result replay length mismatch");}const b=view('+scratch+','+cap+');');
+  if(wasm)lines.push('if(n>'+cap+'){const next=Math.min('+o.maxElements+',Math.max(n,2*'+cap+'));'+scratch+'=resize('+scratch+',next);'+cap+'=next;if('+call+'('+[...args,scratch,cap].join(',')+')!==n)throw new Error("AXS result replay length mismatch");}const b=view('+scratch+','+cap+');');
   else lines.push('if(n>'+scratch+'.length){'+scratch+'=new Float64Array(Math.min('+o.maxElements+',Math.max(n,2*'+scratch+'.length)));if('+call+'('+[...args,scratch].join(',')+')!==n)throw new Error("AXS result replay length mismatch");}const b='+scratch+';');
   lines.push('const result=[];for(let j=0;j<n;j++)result.push(b[j]);return result;');
  }

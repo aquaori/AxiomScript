@@ -32,7 +32,7 @@ function measure(name,scope,engines,verify,repeat=8){
  const previous=keys.filter(k=>['baseline','static','lto','combined','scratch','scratchLto','row','rowCombined'].includes(k)).sort((a,b)=>med(samples[a])-med(samples[b]))[0];const wasmVsPrevious=keys.includes('wasm')?{previous,ratio:med(samples[previous])/med(samples.wasm),wins:samples.wasm.filter((v,i)=>v<samples[previous][i]).length}:null;
  const dynamicVsPrevious=keys.includes('dynamic')?{previous,ratio:med(samples[previous])/med(samples.dynamic),wins:samples.dynamic.filter((v,i)=>v<samples[previous][i]).length}:null;
  const candidates=Object.fromEntries(keys.filter(k=>!['v8','baseline','static','lto','combined','scratch','scratchLto','row','rowCombined'].includes(k)).map(k=>[k,{previous,ratio:med(samples[previous])/med(samples[k]),wins:samples[k].filter((v,i)=>v<samples[previous][i]).length}]));
- const row={name,scope,repeat,samples,ratios,paired,wasmVsPrevious,dynamicVsPrevious,candidates};rows.push(row);console.log('ABI_PERF '+JSON.stringify({...row,samples:undefined}));return row;
+ const row={name,scope,repeat,samples,ratios,paired,wasmVsPrevious,dynamicVsPrevious,candidates,previous};rows.push(row);console.log('ABI_PERF '+JSON.stringify({...row,samples:undefined}));return row;
 }
 let seed=0x2617a2a9;const rand=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)/4294967296;};
 const m=()=>Array.from({length:6},()=>rand()*20-10),identity=[1,0,0,1,0,0],zero=[0,0,0,0,0,0],singular=[1,2,2,4,3,9],edges=[-0,0,NaN,Infinity,-Infinity,Number.MIN_VALUE,Number.MAX_VALUE,1e-12,.49999999999999994,-.5];
@@ -89,5 +89,11 @@ function workload(C){const x=new C();let s=0;for(const op of ops){if(op.clear)x.
 const expected=workload(JS),engines=Object.fromEntries(Object.entries(classes).map(([k,C])=>[k,()=>assert.deepEqual(workload(C),expected)]));
 measure(name,'previous full stateful logical API workload',engines,k=>engines[k](),4);
 assert.equal(git(['status','--porcelain','--untracked-files=no']),'');
-const summary={commit:manifest.commit,cpu:os.cpus()[0]?.model,checks,rows:rows.length,variants,scope:'same original source, previous fixed inputs and boundary accounting; paired candidate measurements; not full Scene restoration'};
+const matrixNames=['multiplyMatrices','transformPoint','invertMatrix','isIdentityMatrix','matrixScale','transformBounds','unionBounds'];
+const matrix=rows.filter(r=>r.scope.startsWith('ordinary')&&matrixNames.includes(r.name));assert.equal(matrix.length,matrixNames.length);
+const gm=xs=>Math.exp(xs.reduce((s,x)=>s+Math.log(x),0)/xs.length),sum=(xs,f)=>xs.reduce((s,x)=>s+f(x),0);
+const chosen=r=>r.name==='unionBounds'?'wasm':'wasmLookup'; // policy: descriptor reads for records; getter-safe direct reads for tuples.
+const matrixSummary={functions:matrixNames,scope:'all seven previously compiled original matrix.ts functions; cloneMatrix default parameter still unsupported, excluded before timing',before:gm(matrix.map(r=>r.ratios[r.previous])),after:gm(matrix.map(r=>r.ratios[chosen(r)])),geomeanSpeedup:gm(matrix.map(r=>r.ratios[chosen(r)]/r.ratios[r.previous])),totalWorkloadSpeedup:sum(matrix,r=>med(r.samples[r.previous]))/sum(matrix,r=>med(r.samples[chosen(r)])),pairedTotalWins:Array.from({length:15},(_,i)=>sum(matrix,r=>r.samples[r.previous][i])>sum(matrix,r=>r.samples[chosen(r)][i])).filter(Boolean).length};
+console.log('MATRIX_MODULE_PERF '+JSON.stringify(matrixSummary));
+const summary={commit:manifest.commit,cpu:os.cpus()[0]?.model,checks,rows:rows.length,variants,matrixSummary,scope:'same original source, previous fixed inputs and boundary accounting; paired candidate measurements; not full Scene restoration'};
 fs.writeFileSync(path.join(out,'report.json'),JSON.stringify({summary,rows},null,2));console.log('ABI_PERF_SUMMARY '+JSON.stringify(summary));

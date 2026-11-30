@@ -14,9 +14,13 @@ export function writeWasmValueFacade(result,out,{lookup=false,suffix=''}={}){
  "if(WebAssembly.Module.imports(module).length)throw new Error('AXS WASM imports forbidden');",
  "const raw=new WebAssembly.Instance(module).exports;",
  "let cursor=Number(raw.__heap_base?.value);const base=cursor;",
- "const regions=new Map();function reserve(n){if(!Number.isSafeInteger(cursor)||cursor<0||cursor%8||!(raw.memory instanceof WebAssembly.Memory))throw new Error('AXS WASM memory ABI');const p=cursor,end=p+n*8;if(!Number.isSafeInteger(n)||n<0||n>10000000||end-base>128*1024*1024||end>0x7fffffff)throw new RangeError('AXS WASM result capacity');if(end>raw.memory.buffer.byteLength)raw.memory.grow(Math.ceil((end-raw.memory.buffer.byteLength)/65536));cursor=end;regions.set(p,n);return p;}",
- "function resize(p,n){const old=regions.get(p);if(old===undefined)throw new Error('AXS unknown scratch');if(n<=old)return p;if(p+old*8===cursor){cursor=p;regions.delete(p);views.delete(p);}return reserve(n);}",
- "const views=new Map();function view(p,n){const old=views.get(p);if(old&&old.buffer===raw.memory.buffer&&old.length===n)return old;const v=new Float64Array(raw.memory.buffer,p,n);views.set(p,v);return v;}"
+ "const regions=new Map(),views=new Map(),free=[];",
+ "function ensure(end){if(!Number.isSafeInteger(base)||base<0||base%8||!(raw.memory instanceof WebAssembly.Memory))throw new Error('AXS WASM memory ABI');if(!Number.isSafeInteger(end)||end<base||end-base>128*1024*1024||end>0x7fffffff)throw new RangeError('AXS WASM scratch capacity');if(end>raw.memory.buffer.byteLength)raw.memory.grow(Math.ceil((end-raw.memory.buffer.byteLength)/65536));}",
+ "function valid(n){if(!Number.isSafeInteger(n)||n<1||n>10000000)throw new RangeError('AXS WASM scratch length');}",
+ "function reserve(n){valid(n);const i=free.findIndex(x=>x.n>=n);if(i>=0){const p=free[i].p;free[i].p+=n*8;free[i].n-=n;if(!free[i].n)free.splice(i,1);regions.set(p,n);return p;}const p=cursor,end=p+n*8;ensure(end);cursor=end;regions.set(p,n);return p;}",
+ "function release(p){const n=regions.get(p);if(n===undefined)throw new Error('AXS unknown scratch');regions.delete(p);views.delete(p);free.push({p,n});free.sort((a,b)=>a.p-b.p);for(let i=1;i<free.length;){const a=free[i-1],b=free[i];if(a.p+a.n*8===b.p){a.n+=b.n;free.splice(i,1);}else i++;}const last=free.at(-1);if(last&&last.p+last.n*8===cursor){cursor=last.p;free.pop();}}",
+ "function resize(p,n){valid(n);const old=regions.get(p);if(old===undefined)throw new Error('AXS unknown scratch');if(n<=old)return p;const end=p+n*8;if(p+old*8===cursor){ensure(end);cursor=end;regions.set(p,n);views.delete(p);return p;}const next=reserve(n);release(p);return next;}",
+ "function view(p,n){if(regions.get(p)!==n)throw new Error('AXS scratch extent mismatch');const old=views.get(p);if(old&&old.buffer===raw.memory.buffer&&old.length===n)return old;const v=new Float64Array(raw.memory.buffer,p,n);views.set(p,v);return v;}"
  ];
  let count=0;
  for(const [i,f] of specs.entries()){
