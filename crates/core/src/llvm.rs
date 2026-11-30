@@ -18,7 +18,7 @@ fn scan(xs:&[Inst],fields:&mut BTreeSet<(String,Kind)>,objects:&mut BTreeSet<usi
         _=>{}
     }}
 }
-struct Emitter<'a>{out:String,target:Target,plan:Option<&'a FunctionPlan>,seq:usize,checked:bool,fallible:BTreeSet<String>}
+struct Emitter<'a>{out:String,target:Target,plan:Option<&'a FunctionPlan>,seq:usize,checked:bool,fallible:BTreeSet<String>,induction:crate::induction::Proofs}
 impl<'a> Emitter<'a>{
     fn fresh(&mut self)->usize{let x=self.seq;self.seq+=1;x}
     fn line(&mut self,s:impl AsRef<str>){self.out.push_str("  ");self.out.push_str(s.as_ref());self.out.push('\n');}
@@ -115,6 +115,14 @@ impl<'a> Emitter<'a>{
                 else{self.line(format!("%r{} = xor i1 %r{}, true",dst.reg,value.reg));}
             }
             Inst::Binary{dst,operator,left,right}=>{
+                if let Some(&(index,reverse))=self.induction.steps.get(&dst.reg){
+                    self.line(format!("%i{} = {} i32 %i{index}, 1",dst.reg,if reverse{"sub"}else{"add"}));
+                    self.line(format!("%r{} = sitofp i32 %i{} to double",dst.reg,dst.reg));continue;
+                }
+                if let Some(&(index,len))=self.induction.compares.get(&dst.reg){
+                    let (op,bound)=if let Some(r)=len{("slt",format!("%i{r}"))}else{("sge","0".into())};
+                    self.line(format!("%r{} = icmp {op} i32 %i{index}, {bound}",dst.reg));continue;
+                }
                 if matches!(operator.as_str(),"min"|"max"){
                     // JS Math.min/max propagate NaN and distinguish signed zero.
                     // For equal numeric operands, OR selects -0 for min and AND +0 for max.
@@ -176,9 +184,14 @@ impl<'a> Emitter<'a>{
                 self.line(format!("%t{next} = add i32 %t{i}, 1"));self.line(format!("br label %owned_zero{id}"));self.label(&format!("owned_end{id}"));
             }
             Inst::OwnedLength{object,dst}=>{
-                let (_,n)=self.owned_parts(*object);self.line(format!("%r{} = uitofp i32 %t{n} to double",dst.reg));
+                let (_,n)=self.owned_parts(*object);self.line(format!("%i{} = add i32 %t{n}, 0",dst.reg));self.line(format!("%r{} = uitofp i32 %i{} to double",dst.reg,dst.reg));
             }
             Inst::OwnedLoad{object,index,fallback,dst}=>{
+                if self.induction.safe.contains(&(*object,index.reg)){
+                    let (p,_)=self.owned_parts(*object);let t=self.fresh();
+                    self.line(format!("%t{t} = getelementptr double, ptr %t{p}, i32 %i{}",index.reg));
+                    self.line(format!("%r{} = load double, ptr %t{t}, align 8",dst.reg));continue;
+                }
                 let (p,n)=self.owned_parts(*object);let (i,valid)=self.buffer_index(*index,n);let id=self.fresh();let ptr=self.fresh();let val=self.fresh();
                 self.line(format!("br i1 %t{valid}, label %own_load{id}, label %own_default{id}"));self.label(&format!("own_load{id}"));
                 self.line(format!("%t{ptr} = getelementptr double, ptr %t{p}, i32 %t{i}"));self.line(format!("%t{val} = load double, ptr %t{ptr}, align 8"));self.line(format!("br label %own_end{id}"));
@@ -186,6 +199,11 @@ impl<'a> Emitter<'a>{
                 self.line(format!("%r{} = phi double [ %t{val}, %own_load{id} ], [ %r{}, %own_default{id} ]",dst.reg,fallback.reg));
             }
             Inst::OwnedStore{object,index,value}=>{
+                if self.induction.safe.contains(&(*object,index.reg)){
+                    let (p,_)=self.owned_parts(*object);let t=self.fresh();
+                    self.line(format!("%t{t} = getelementptr double, ptr %t{p}, i32 %i{}",index.reg));
+                    self.line(format!("store double %r{}, ptr %t{t}, align 8",value.reg));continue;
+                }
                 let (p,n)=self.owned_parts(*object);let (i,valid)=self.buffer_index(*index,n);let id=self.fresh();let ptr=self.fresh();
                 self.line(format!("br i1 %t{valid}, label %own_store{id}, label %own_end{id}"));self.label(&format!("own_store{id}"));
                 self.line(format!("%t{ptr} = getelementptr double, ptr %t{p}, i32 %t{i}"));self.line(format!("store double %r{}, ptr %t{ptr}, align 8",value.reg));self.line(format!("br label %own_end{id}"));self.label(&format!("own_end{id}"));
@@ -296,8 +314,20 @@ impl<'a> Emitter<'a>{
                     self.line(format!("br i1 %t{bad}, label %axs_error, label %call_ok{id}"));self.label(&format!("call_ok{id}"));
                 }
             }
-            Inst::SlotInit{slot,value}|Inst::SlotStore{slot,value}=>self.line(format!("store {} %r{}, ptr %s{slot}, align {}",ty(value.kind),value.reg,alignment(value.kind))),
-            Inst::SlotLoad{slot,dst}=>self.line(format!("%r{} = load {}, ptr %s{slot}, align {}",dst.reg,ty(dst.kind),alignment(dst.kind))),
+            Inst::SlotInit{slot,value}|Inst::SlotStore{slot,value}=>{
+                if self.induction.slots.contains(slot){
+                    let val=if self.induction.steps.contains_key(&value.reg){format!("%i{}",value.reg)}else{
+                        let t=self.fresh();self.line(format!("%t{t} = fptosi double %r{} to i32",value.reg));format!("%t{t}")
+                    };
+                    self.line(format!("store i32 {val}, ptr %s{slot}, align 4"));
+                }else{self.line(format!("store {} %r{}, ptr %s{slot}, align {}",ty(value.kind),value.reg,alignment(value.kind)));}
+            }
+            Inst::SlotLoad{slot,dst}=>{
+                if self.induction.slots.contains(slot){
+                    self.line(format!("%i{} = load i32, ptr %s{slot}, align 4",dst.reg));
+                    self.line(format!("%r{} = sitofp i32 %i{} to double",dst.reg,dst.reg));
+                }else{self.line(format!("%r{} = load {}, ptr %s{slot}, align {}",dst.reg,ty(dst.kind),alignment(dst.kind)));}
+            }
             Inst::If{cond,yes,no}=>{
                 let id=self.fresh();let a=format!("yes{id}");let b=format!("no{id}");
                 self.line(format!("br i1 %r{}, label %{a}, label %{b}",cond.reg));
@@ -323,7 +353,7 @@ impl<'a> Emitter<'a>{
         }}
     }
     fn function(&mut self,f:&Function,p:&'a FunctionPlan,attr:Option<usize>){
-        self.plan=Some(p);
+        self.plan=Some(p);self.induction=crate::induction::derive(f);
         let params=f.params.iter().map(|v|if v.kind==Kind::Buffer{format!("ptr %p{}, i32 %n{}",v.reg,v.reg)}else{format!("{} %{}{}",abi(v.kind),if v.kind==Kind::Num{"r"}else{"a"},v.reg)}).collect::<Vec<_>>().join(", ");
         let linkage=if f.exported{""}else{"internal "};
         let attr=attr.map_or(String::new(),|a|format!(" #{a}"));
@@ -351,7 +381,7 @@ impl<'a> Emitter<'a>{
                 self.line(format!("store ptr null, ptr %live_p{id}, align 8"));
             }}
         }
-        for (slot,k) in slots{self.line(format!("%s{slot} = alloca {}, align {}",ty(k),alignment(k)));}
+        for (slot,k) in slots{if self.induction.slots.contains(&slot){self.line(format!("%s{slot} = alloca i32, align 4"));}else{self.line(format!("%s{slot} = alloca {}, align {}",ty(k),alignment(k)));}}
         for (region,r) in p.regions.iter().enumerate(){self.line(format!("%region{region} = alloca [{} x i8], align 8",r.bytes));}
         for (&id,o) in &p.objects{if o.place==Place::Scalar{for (i,f) in o.fields.iter().enumerate(){self.line(format!("%o{id}f{i} = alloca {}, align {}",ty(f.kind),alignment(f.kind)));}}}
         self.block(&f.body,None);
@@ -414,7 +444,7 @@ pub fn emit(m:Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan)->
     memory::verify(&m,target,mode,budget,p)?;
     let m=m.module();
     let checked=checked_native(target,p,m);
-    let mut e=Emitter{out:String::new(),target,plan:None,seq:0,checked,fallible:failure_closure(m,p)};
+    let mut e=Emitter{out:String::new(),target,plan:None,seq:0,checked,fallible:failure_closure(m,p),induction:crate::induction::Proofs::default()};
     if checked||p.functions.iter().any(|f|!f.owned_sites.is_empty())||m.functions.iter().any(|f|has_checked_read(&f.body)){e.out.push_str("declare void @llvm.trap()\n");}
     if checked{e.out.push_str("declare ptr @malloc(i64)\ndeclare void @free(ptr)\n\n");}
     let mut attrs=Vec::new();
