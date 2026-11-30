@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "compilerCheckpoint": "94f9e55047ba947cd532e37f88957bcd3823e",
+  "compilerCheckpoint": "94f9e55047ba947cd532e37f88957bcb7dc3823e",
   "seed": 3831339033,
   "policy": "Metadata-only stratified selection after compiler checkpoint; no source inspection or compiler feedback used to select files. Fixed prospective evaluation, not externally blinded or representative of all TS. JetStream source compilation probes are not a benchmark score. TS full checkout preserves relative dependencies; external package/type diagnostics classified separately. Keep all cases in denominators. Before any source access or evaluation, corrected .test-d.ts filtering and sampled distinct JetStream top-level workload groups to avoid file-count dominance. Supersedes initial manifest 7f60b81; no performance outcome used.",
   "frames": [
