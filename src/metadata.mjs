@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 const type=k=>k==='num'?'number':k==='bool'?'boolean':'Float64Array';
-const paramType=p=>p.kind==='record'?'{ '+p.fields.map(f=>'readonly '+JSON.stringify(f.name)+': '+type(f.kind)).join('; ')+' }':type(p.kind);
+const paramType=p=>p.kind==='record_array'?'ReadonlyArray<'+paramType({...p,kind:'record'})+'>':p.kind==='record'?'{ '+p.fields.map(f=>'readonly '+JSON.stringify(f.name)+': '+type(f.kind)).join('; ')+' }':type(p.kind);
 function writeValueFacade(result,out,valueABI){
   if(!valueABI.length)return;
   const logical=new Map(valueABI.map(f=>[f.name,f]));
@@ -12,20 +12,35 @@ function writeValueFacade(result,out,valueABI){
     "import {types} from 'node:util';",
     "const raw=createRequire(import.meta.url)("+JSON.stringify('./'+path.basename(out))+");",
     "const specs="+JSON.stringify(specs)+";",
+    "function recordValues(v,fields){",
+    "  if(!v||typeof v!=='object'||types.isProxy(v))throw new TypeError('AXS value record requires a non-proxy plain data object');",
+    "  const proto=Object.getPrototypeOf(v);",
+    "  if(proto!==Object.prototype&&proto!==null)throw new TypeError('AXS value record prototype');",
+    "  return fields.map(f=>{",
+    "    const d=Object.getOwnPropertyDescriptor(v,f.name);",
+    "    if(!d||!Object.hasOwn(d,'value')||typeof d.value!==(f.kind==='num'?'number':'boolean'))throw new TypeError('AXS value record field '+f.name);",
+    "    return d.value;",
+    "  });",
+    "}",
     "function flatten(spec,args){",
     "  if(args.length!==spec.params.length)throw new TypeError('AXS argument count mismatch');",
     "  const values=[];",
     "  for(let i=0;i<args.length;i++){",
     "    const p=spec.params[i],v=args[i];",
-    "    if(p.kind!=='record'){values.push(v);continue;}",
-    "    if(!v||typeof v!=='object'||types.isProxy(v))throw new TypeError('AXS value record requires a non-proxy plain data object');",
-    "    const proto=Object.getPrototypeOf(v);",
-    "    if(proto!==Object.prototype&&proto!==null)throw new TypeError('AXS value record prototype');",
-    "    for(const f of p.fields){",
-    "      const d=Object.getOwnPropertyDescriptor(v,f.name);",
-    "      if(!d||!Object.hasOwn(d,'value')||typeof d.value!==(f.kind==='num'?'number':'boolean'))throw new TypeError('AXS value record field '+f.name);",
-    "      values.push(d.value);",
+    "    if(p.kind==='record_array'){",
+    "      if(!v||types.isProxy(v)||!Array.isArray(v)||Object.getPrototypeOf(v)!==Array.prototype)throw new TypeError('AXS record array requires a dense plain array');",
+    "      const stride=p.fields.length,len=v.length;",
+    "      if(len>Math.floor(10000000/stride))throw new RangeError('AXS record array capacity');",
+    "      const packed=new Float64Array(len*stride);",
+    "      for(let j=0;j<len;j++){",
+    "        const d=Object.getOwnPropertyDescriptor(v,String(j));",
+    "        if(!d||!Object.hasOwn(d,'value'))throw new TypeError('AXS record array requires own data elements');",
+    "        packed.set(recordValues(d.value,p.fields),j*stride);",
+    "      }",
+    "      values.push(packed);continue;",
     "    }",
+    "    if(p.kind==='record'){values.push(...recordValues(v,p.fields));continue;}",
+    "    values.push(v);",
     "  }",
     "  return values;",
     "}"
