@@ -6,6 +6,7 @@ use std::collections::{BTreeMap,BTreeSet};
 #[derive(Default)]
 pub struct Proofs{
     pub slots:BTreeSet<usize>,
+    pub integral:BTreeSet<usize>, // every finite reaching value is an integer
     pub safe:BTreeSet<(usize,usize)>, // (owned object, guarded header register)
     pub steps:BTreeMap<usize,(usize,bool)>, // result -> (header register, decrement)
     pub bound_loads:BTreeSet<usize>, // exact length loaded from an unchanged scalar slot
@@ -185,4 +186,44 @@ fn walk(xs:&[Inst],all:&[Inst],defs:&LengthDefs,p:&mut Proofs){for(i,x)in xs.ite
     Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{walk(yes,all,defs,p);walk(no,all,defs,p);}
     _=>{}
 }}}
-pub fn derive(f:&cir::Function)->Proofs{let mut p=Proofs::default();let mut defs=LengthDefs::default();defs.scan(&f.body);walk(&f.body,&f.body,&defs,&mut p);p}
+// Finite-value integrality is closed under binary64 +,-,* and unary
+// negation for integer operands; rounded finite results remain integers.
+// Nonfinite values are allowed in this abstract domain and are rejected by
+// the existing ordered range guard before conversion. No range assumption
+// about input numbers is made. Slots are a greatest fixed point over all
+// reaching stores; verified definite initialization supplies the base.
+fn integral_regs(f:&cir::Function)->BTreeSet<usize>{
+    #[derive(Clone,Copy,Ord,PartialOrd,Eq,PartialEq)]
+    enum Fact{Reg(usize),Slot(usize)}
+    use Fact::{Reg,Slot};
+    type Rules=BTreeMap<Fact,Vec<Option<Vec<Fact>>>>;
+    fn add(r:&mut Rules,k:Fact,d:Option<Vec<Fact>>){r.entry(k).or_default().push(d);}
+    fn scan(xs:&[Inst],r:&mut Rules,init:&mut BTreeSet<usize>){
+        for x in xs{match x{
+            Inst::Number{dst,bits}=>{let n=f64::from_bits(*bits);add(r,Reg(*dst),if !n.is_finite()||n.fract()==0.0{Some(vec![])}else{None});}
+            Inst::SlotInit{slot,value}=>{init.insert(*slot);add(r,Slot(*slot),if value.kind==Kind::Num{Some(vec![Reg(value.reg)])}else{None});}
+            Inst::SlotStore{slot,value}=>add(r,Slot(*slot),if value.kind==Kind::Num{Some(vec![Reg(value.reg)])}else{None}),
+            Inst::SlotLoad{slot,dst}=>add(r,Reg(dst.reg),if dst.kind==Kind::Num{Some(vec![Slot(*slot)])}else{None}),
+            Inst::Binary{dst,operator,left,right}=>add(r,Reg(dst.reg),if dst.kind==Kind::Num&&matches!(operator.as_str(),"+"|"-"|"*"){Some(vec![Reg(left.reg),Reg(right.reg)])}else{None}),
+            Inst::Unary{dst,operator,value}=>add(r,Reg(dst.reg),if dst.kind==Kind::Num&&operator=="-"{Some(vec![Reg(value.reg)])}else{None}),
+            Inst::Select{dst,yes,no,..}=>add(r,Reg(dst.reg),if dst.kind==Kind::Num{Some(vec![Reg(yes.reg),Reg(no.reg)])}else{None}),
+            Inst::OwnedLength{dst,..}|Inst::BufferLength{dst,..}=>add(r,Reg(dst.reg),Some(vec![])),
+            Inst::Boolean{dst,..}=>add(r,Reg(*dst),None),
+            Inst::OwnedLoad{dst,..}|Inst::Load{dst,..}|Inst::IndexLoad{dst,..}|Inst::RecordLoad{dst,..}|Inst::BufferLoad{dst,..}|Inst::Call{dst,..}=>add(r,Reg(dst.reg),None),
+            Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{scan(yes,r,init);scan(no,r,init);}
+            Inst::Loop{header,body,..}=>{scan(header,r,init);scan(body,r,init);}
+            _=>{}
+        }}
+    }
+    let mut rules=Rules::new();let mut init=BTreeSet::new();scan(&f.body,&mut rules,&mut init);
+    for p in &f.params{add(&mut rules,Reg(p.reg),None);}
+    let mut valid: BTreeSet<_>=rules.iter().filter_map(|(k,rs)|{
+        if rs.iter().all(Option::is_some)&&match k{Reg(_)=>true,Slot(s)=>init.contains(s)}{Some(*k)}else{None}
+    }).collect();
+    loop{
+        let next:BTreeSet<_>=valid.iter().filter(|k|rules[*k].iter().all(|r|r.as_ref().is_some_and(|deps|deps.iter().all(|d|valid.contains(d))))).copied().collect();
+        if next==valid{break;}valid=next;
+    }
+    valid.into_iter().filter_map(|k|match k{Reg(r)=>Some(r),_=>None}).collect()
+}
+pub fn derive(f:&cir::Function)->Proofs{let mut p=Proofs::default();let mut defs=LengthDefs::default();defs.scan(&f.body);walk(&f.body,&f.body,&defs,&mut p);p.integral=integral_regs(f);p}

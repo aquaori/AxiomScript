@@ -11,9 +11,11 @@ const validName=n=>/^[A-Za-z_][A-Za-z0-9_]*$/.test(n);
 export function sdkSources(result,backend){
  const exports=backend==='cir'?result.exports:result.functions.filter(f=>f.exported);
  if(!exports.length||exports.some(f=>!validName(f.name)||!['num','bool'].includes(f.ret)||f.params.some(k=>!['num','bool','buffer'].includes(k))))throw Error('unsupported SDK ABI');
- const publicNames=['abi_version',...exports.map(f=>f.name),...(result.batch_exports||[]).flatMap(f=>[f.name+'_batch',...(f.soa?[f.name+'_soa']:[])])];if(new Set(publicNames).size!==publicNames.length)throw Error('SDK public symbol collision');
+ const hasOwnedBuffers=exports.some(f=>f.params.includes('buffer'));const publicNames=['abi_version',...(hasOwnedBuffers?['buffer_create','buffer_destroy','buffer_view']:[]),...exports.flatMap(f=>[f.name,...(f.params.includes('buffer')?[f.name+'_ctx']:[])]),...(result.batch_exports||[]).flatMap(f=>[f.name+'_batch',...(f.soa?[f.name+'_soa']:[])])];if(new Set(publicNames).size!==publicNames.length)throw Error('SDK public symbol collision');
  const header=['#ifndef AXS_SDK_V1_H','#define AXS_SDK_V1_H','#include <stdint.h>','#if defined(_WIN32) && defined(AXS_SDK_BUILD_DLL)','#define AXS_API __declspec(dllexport)','#elif defined(_WIN32) && defined(AXS_SDK_USE_DLL)','#define AXS_API __declspec(dllimport)','#else','#define AXS_API','#endif','#ifdef __cplusplus','extern "C" {','#endif','enum { AXS_OK=0, AXS_BAD_ARGUMENT=10, AXS_NATIVE_ERROR=11 };','AXS_API uint32_t axs_sdk_abi_version(void);'];
  const body=['#include "axs_sdk.h"','#include <stddef.h>','uint32_t axs_sdk_abi_version(void){return 1;}'];
+ const hasBuffers=exports.some(f=>f.params.includes('buffer'));
+ if(hasBuffers){header.push('typedef struct axs_sdk_buffer axs_sdk_buffer;','AXS_API int32_t axs_sdk_buffer_create(uint32_t length,axs_sdk_buffer **out);','AXS_API void axs_sdk_buffer_destroy(axs_sdk_buffer *handle);','AXS_API int32_t axs_sdk_buffer_view(axs_sdk_buffer *handle,double **data,uint32_t *length);');body.push('#include <stdlib.h>','struct axs_sdk_buffer{double *data;uint32_t length;};','int32_t axs_sdk_buffer_create(uint32_t length,axs_sdk_buffer **out){if(!out||length>10000000u)return AXS_BAD_ARGUMENT;*out=NULL;axs_sdk_buffer*h=calloc(1,sizeof(*h));if(!h)return AXS_NATIVE_ERROR;h->data=calloc(length?length:1,sizeof(double));if(!h->data){free(h);return AXS_NATIVE_ERROR;}h->length=length;*out=h;return AXS_OK;}','void axs_sdk_buffer_destroy(axs_sdk_buffer*h){if(h){free(h->data);free(h);}}','int32_t axs_sdk_buffer_view(axs_sdk_buffer*h,double **data,uint32_t *length){if(!h||!data||!length)return AXS_BAD_ARGUMENT;*data=h->data;*length=h->length;return AXS_OK;}');}
  const checked=backend==='graph'||result.checked_native,sym=backend==='graph'?'axs_graph_checked_':checked?'axs_checked_':'axs_fn_';
  const batch=result.batch_exports||[];
  for(const f of exports){
@@ -26,6 +28,7 @@ export function sdkSources(result,backend){
   }
   if(checked)body.push('int32_t status=0;');
   body.push(ct(f.ret)+' v='+sym+f.name+'('+[...(checked?['&status']:[]),...vals].join(',')+');'+(checked?'if(status)return AXS_NATIVE_ERROR;':'')+'*out=v;return AXS_OK;}');
+  if(f.params.includes('buffer')){const args=f.params.map((k,i)=>k==='buffer'?'axs_sdk_buffer *a'+i:ct(k)+' a'+i),vals=f.params.flatMap((k,i)=>k==='buffer'?['a'+i+'->data','a'+i+'->length']:['a'+i]),proto='int32_t axs_sdk_'+f.name+'_ctx('+[...args,ct(f.ret)+' *out'].join(', ')+')';header.push('AXS_API '+proto+';');body.push(proto+'{');for(const [i,k] of f.params.entries())if(k==='buffer')body.push('if(!a'+i+')return AXS_BAD_ARGUMENT;');body.push('return axs_sdk_'+f.name+'('+[...vals,'out'].join(',')+');}');}
  }
  if(batch.length)body.push('static int overlap(const double*a,uint64_t n,const double*b,uint64_t m){if(!n||!m)return 0;uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;return x<=y?(uint64_t)(y-x)<n*8u:(uint64_t)(x-y)<m*8u;}');
  for(const f of batch){
@@ -47,7 +50,7 @@ export function buildSDK(file,out,{backend='cir',entries,valueEntries,opt='3',tr
  out=path.resolve(out);fs.mkdirSync(out,{recursive:true});
  const r=backend==='cir'?compileIR(file,{entries,valueEntries,batch:true,scalarInline:true,joint:true,boundedMaps:true}):compileRegionGraph(file,{entries,dynamicMaps,referenceLoops,optionalRecords,integerStorage:true});
  if(backend==='cir')invoke(['--verify-cir'],JSON.stringify(r.cir));
- if(triple&&(r.checked_native||/\b(?:malloc|free)\b/.test(r.llvm)))throw Error('cross SDK only supports freestanding unchecked CIR');
+ if(triple&&(r.checked_native||r.exports.some(f=>f.params.includes('buffer'))||/\b(?:malloc|free)\b/.test(r.llvm)))throw Error('cross SDK only supports freestanding unchecked CIR');
  const s=sdkSources(r,backend),src=path.join(out,backend==='cir'?'kernel.ll':'kernel.c'),wrap=path.join(out,'abi.c');
  fs.writeFileSync(src,backend==='cir'?r.llvm:r.c);fs.writeFileSync(wrap,s.body);fs.writeFileSync(path.join(out,'axs_sdk.h'),s.header);
  const flags=['-O'+opt,'-fno-fast-math','-ffp-contract=off',...(triple?['--target='+triple,'-ffreestanding']:[]),...(simd?['-march=native']:[]),...(process.platform==='win32'?[]:['-fPIC'])];

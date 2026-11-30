@@ -47,5 +47,6 @@ try{
  }
  fs.writeFileSync(file,cases[1][1]);const g=path.join(dir,'graph');buildSDK(file,g,{backend:'graph',dynamicMaps:true,entries:['run']});
  const gc=path.join(dir,'graph.c');fs.writeFileSync(gc,'#include "axs_sdk.h"\n#include <assert.h>\nint main(void){double x;assert(axs_sdk_run(0,&x)==0&&x==0);return 0;}');run(process.env.CLANG||'clang',['-I',g,gc,path.join(g,'libaxs.a'),'-lm','-o',gc+'.exe']);run(gc+'.exe');checks++;
+ fs.writeFileSync(file,'export function update(a:Float64Array,x:number):number{a[0]=x;return a[0]??0;} export function read(a:Float64Array):number{return a[0]??0;}');const owned=path.join(dir,'owned-sdk');buildSDK(file,owned);const oc=path.join(dir,'owned.c');fs.writeFileSync(oc,'#include "axs_sdk.h"\n#include <assert.h>\nint main(void){axs_sdk_buffer *h=0;double v=0,*data=0;uint32_t n=0;assert(axs_sdk_buffer_create(4,&h)==0);assert(axs_sdk_update_ctx(h,23,&v)==0&&v==23);assert(axs_sdk_read_ctx(h,&v)==0&&v==23);assert(axs_sdk_buffer_view(h,&data,&n)==0&&n==4&&data[0]==23);axs_sdk_buffer_destroy(h);return 0;}');run(process.env.CLANG||'clang',['-I',owned,oc,path.join(owned,'libaxs.a'),'-lm','-o',oc+'.exe']);run(oc+'.exe');checks++;
  console.log('G14_TEST '+JSON.stringify({checks,static:true,shared:true,cxx:true,wasm:true,aarch64Object:process.platform==='linux',graphSDK:true}));
 }finally{fs.rmSync(dir,{recursive:true,force:true});}

@@ -44,6 +44,7 @@ impl<'a> Emitter<'a>{
         self.line(format!("%t{range} = and i1 %t{lo}, %t{hi}"));
         self.line(format!("%t{safe} = select i1 %t{range}, double %r{i}, double 0.000000e+00"));
         self.line(format!("%t{int} = fptoui double %t{safe} to i32"));
+        if self.induction.integral.contains(&i){return (int,range);}
         self.line(format!("%t{back} = uitofp i32 %t{int} to double"));
         self.line(format!("%t{exact} = fcmp oeq double %t{back}, %r{i}"));
         self.line(format!("%t{valid} = and i1 %t{range}, %t{exact}"));
@@ -71,6 +72,7 @@ impl<'a> Emitter<'a>{
         self.line(format!("%t{ok} = and i1 %t{range}, %t{cap}"));
         self.line(format!("%t{safe} = select i1 %t{ok}, double %r{}, double 0.000000e+00",index.reg));
         self.line(format!("%t{i} = fptoui double %t{safe} to i32"));
+        if self.induction.integral.contains(&index.reg){return (i,ok);}
         self.line(format!("%t{back} = uitofp i32 %t{i} to double"));
         self.line(format!("%t{exact} = fcmp oeq double %t{back}, %r{}",index.reg));
         self.line(format!("%t{valid} = and i1 %t{ok}, %t{exact}"));(i,valid)
@@ -358,7 +360,7 @@ impl<'a> Emitter<'a>{
     }
     fn function(&mut self,f:&Function,p:&'a FunctionPlan,attr:Option<usize>){
         self.plan=Some(p);self.induction=if self.use_induction||self.zero_elision{crate::induction::derive(f)}else{crate::induction::Proofs::default()};
-        if !self.use_induction{self.induction.slots.clear();self.induction.safe.clear();self.induction.steps.clear();self.induction.compares.clear();self.induction.bound_loads.clear();}
+        if !self.use_induction{self.induction.integral.clear();self.induction.slots.clear();self.induction.safe.clear();self.induction.steps.clear();self.induction.compares.clear();self.induction.bound_loads.clear();}
         if !self.zero_elision{self.induction.zero_elided.clear();}
         let params=f.params.iter().map(|v|if v.kind==Kind::Buffer{format!("ptr %p{}, i32 %n{}",v.reg,v.reg)}else{format!("{} %{}{}",abi(v.kind),if v.kind==Kind::Num{"r"}else{"a"},v.reg)}).collect::<Vec<_>>().join(", ");
         let linkage=if f.exported{""}else{"internal "};
