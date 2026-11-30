@@ -3,10 +3,11 @@
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {ts} from './compiler.mjs';
-export function extractHIR(file,{entries}={}) {
+export function extractHIR(file,{entries,valueEntries=[]}={}) {
+  if(!Array.isArray(valueEntries)||new Set(valueEntries).size!==valueEntries.length||valueEntries.some(x=>typeof x!=='string'))throw Error('invalid value entries');
   if(entries!==undefined&&(!Array.isArray(entries)||!entries.length||new Set(entries).size!==entries.length||entries.some(x=>typeof x!=='string'||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(x))))throw Error('invalid selected entries');
   file=path.resolve(file);
-  const program=ts.createProgram([file],{strict:true,noEmit:true,target:ts.ScriptTarget.ES2022,types:[],skipLibCheck:true});
+  const program=ts.createProgram([file],{strict:true,noEmit:true,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,moduleResolution:ts.ModuleResolutionKind.Node10,types:[],skipLibCheck:true});
   const entry=program.getSourceFile(file);
   let sf=entry;
   if(!sf)throw Error('AXS frontend: file not found');
@@ -65,7 +66,7 @@ export function extractHIR(file,{entries}={}) {
     const functionName=moduleId===0?nameNode.text:'__axs_mod_'+moduleId+'_'+nameNode.text;
     funcs.set(sym,functionName);
     const exported=source===entry&&(entries?entries.includes(nameNode.text):!!owner.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword));
-    const valueABI=exported&&ts.getJSDocTags(owner).some(t=>t.tagName.text==='axsValue')&&n.parameters.some(p=>!primitive(p.type));
+    const valueABI=exported&&(valueEntries.includes(nameNode.text)||ts.getJSDocTags(owner).some(t=>t.tagName.text==='axsValue'))&&n.parameters.some(p=>!primitive(p.type));
     if(valueABI)valueFns.add(functionName);
     rows.push({n,source,functionName,exported,valueABI});
   }
@@ -87,6 +88,7 @@ export function extractHIR(file,{entries}={}) {
     fail(n,'only plain synchronous functions, literal constants and type declarations are supported');
    }
   }
+  for(const name of valueEntries)if(!rows.some(r=>r.functionName===name&&r.valueABI))throw Error('unknown or non-record value entry '+name);
   let activeRows=rows;
   if(entries){
     const byName=new Map(rows.map(row=>[row.functionName,row]));
@@ -315,5 +317,5 @@ export function extractHIR(file,{entries}={}) {
     }else functions.push({name:functionName,exported,params,ret,body:body(n)});
   }
   const sources=modules.map(src=>({path:path.relative(process.cwd(),src.fileName),sha256:createHash('sha256').update(src.text).digest('hex')}));
-  return {version:1,functions,inline_functions,dependencies:{sources,imports,selected:entries||null},value_abi:valueAbi};
+  return {version:1,functions,inline_functions,dependencies:{sources,imports,selected:entries||null,valueEntries},value_abi:valueAbi};
 }
