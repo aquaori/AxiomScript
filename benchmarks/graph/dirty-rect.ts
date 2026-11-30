@@ -3,14 +3,14 @@
 // full-redraw threshold, not the UI scheduler or rendering.
 interface Rect {minX:number;minY:number;maxX:number;maxY:number;next:Rect|null}
 export function run(n:number):number{
- let total=0;
+ let total=0;let dense=false;
  for(let frame=0;frame<n;frame++){
   let head:Rect|null=null;let count=0;let full=false;
-  let x=0;let y=0;
+  dense=!dense;let x=0;let y=0;
   for(let i=0;i<24;i++){
    x+=3;if(x>20){x=0;y+=3;}if(y>12){y=0;}
    let minX=x;let minY=y;let maxX=x+2;let maxY=y+2;
-   if(i>12){maxX+=3;maxY+=3;}
+   if(dense){maxX+=8;maxY+=8;}else if(i>12){maxX+=3;maxY+=3;}
    let prev:Rect|null=null;let cur:Rect|null=head;
    while(cur!==null){
     const next:Rect|null=cur.next;
