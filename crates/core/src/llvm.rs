@@ -173,7 +173,7 @@ impl<'a> Emitter<'a>{
                     self.line(format!("%t{empty} = icmp eq i64 %t{bytes}, 0"));self.line(format!("%t{size} = select i1 %t{empty}, i64 8, i64 %t{bytes}"));
                     let name=format!("%t{p}");
                     init_pred=self.checked_alloc(&name,&format!("%t{size}"),&format!("%owned_p{object}"));name
-                }else{format!("%owned_data{object}")};
+                }else{let group=self.plan.unwrap().owned_regions.iter().position(|g|g.members.contains(object)).expect("verified owned region");format!("%owned_region{group}")};
                 self.line(format!("store ptr {ptr}, ptr %owned_p{object}, align 8"));
                 if self.induction.zero_elided.contains(object){continue;}
                 self.line(format!("br label %owned_zero{id}"));self.label(&format!("owned_zero{id}"));
@@ -376,7 +376,7 @@ impl<'a> Emitter<'a>{
         for id in &p.owned_sites{
             self.line(format!("%owned_p{id} = alloca ptr, align 8"));self.line(format!("%owned_n{id} = alloca i32, align 4"));
             if self.checked{self.line(format!("store ptr null, ptr %owned_p{id}, align 8"));}
-            if let Some(cap)=p.owned_stack.get(id){self.line(format!("%owned_data{id} = alloca [{cap} x double], align 8"));}
+
         }
         if self.checked{
             for (&id,o) in &p.objects{if o.place==Place::Heap{
@@ -384,6 +384,7 @@ impl<'a> Emitter<'a>{
                 self.line(format!("store ptr null, ptr %live_p{id}, align 8"));
             }}
         }
+        for (i,g) in p.owned_regions.iter().enumerate(){self.line(format!("%owned_region{i} = alloca [{} x double], align 8",g.bytes/8));}
         for (slot,k) in slots{if self.induction.slots.contains(&slot){self.line(format!("%s{slot} = alloca i32, align 4"));}else{self.line(format!("%s{slot} = alloca {}, align {}",ty(k),alignment(k)));}}
         for (region,r) in p.regions.iter().enumerate(){self.line(format!("%region{region} = alloca [{} x i8], align 8",r.bytes));}
         for (&id,o) in &p.objects{if o.place==Place::Scalar{for (i,f) in o.fields.iter().enumerate(){self.line(format!("%o{id}f{i} = alloca {}, align {}",ty(f.kind),alignment(f.kind)));}}}
