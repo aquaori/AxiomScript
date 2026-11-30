@@ -1,0 +1,248 @@
+{
+  "version": 1,
+  "compilerCheckpoint": "94f9e55047ba947cd532e37f88957bcb7dc3823e",
+  "seed": 3831339033,
+  "policy": "Metadata-only stratified selection after compiler checkpoint; no source inspection or compiler feedback used to select files. Fixed prospective evaluation, not externally blinded or representative of all TS. JetStream source compilation probes are not a benchmark score. TS full checkout preserves relative dependencies; external package/type diagnostics classified separately. Keep all cases in denominators. Before any source access or evaluation, corrected .test-d.ts filtering and sampled distinct JetStream top-level workload groups to avoid file-count dominance. Supersedes initial manifest 7f60b81; no performance outcome used.",
+  "frames": [
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "prefix": "workloads/",
+      "eligible": 431,
+      "count": 12,
+      "workloadGroups": 46
+    },
+    {
+      "repository": "remeda/remeda",
+      "ref": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+      "group": "external-ts",
+      "prefix": "packages/remeda/src/",
+      "eligible": 243,
+      "count": 8
+    },
+    {
+      "repository": "immerjs/immer",
+      "ref": "b80ac34777bbab332d0aa3ded8dc81dc246c1eb9",
+      "group": "external-ts",
+      "prefix": "src/",
+      "eligible": 16,
+      "count": 8
+    }
+  ],
+  "sources": [
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/segmentation/async-task.js",
+      "blob": "35460e5fe0658986baec5ca71f39d128558b3089"
+    },
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/Octane/deltablue.js",
+      "blob": "1169e32a54326fb1f47f459dbd16318e40e8a1cb"
+    },
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/bigint/bigdenary-bundle.js",
+      "blob": "1b3dcabb1c2a985b406569346e2a746bc034bba8"
+    },
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/threejs/benchmark.js",
+      "blob": "3a2898198948ce0fe2b96b695561de6aaea3f9c1"
+    },
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/RexBench/OfflineAssembler/registers.js",
+      "blob": "2fd932be3d67ef13ddcf8b452b5b41c870030aaf"
+    },
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/SeaMonster/stanford-crypto-pbkdf2.js",
+      "blob": "a7815454fd12c7e04c8007377cbf3e1f1c76bc06"
+    },
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/j2cl-box2d-wasm/build/Box2dBenchmark_j2wasm_entry.js",
+      "blob": "7dca4248646636a843bc5fda83d77c217294545b"
+    },
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/hash-map/hash-map.js",
+      "blob": "7f4d7462d7c596d99ae29b8ebb2f99b8c764f2f4"
+    },
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/raytrace-private-class-fields/raytrace-private-class-fields.js",
+      "blob": "e536a57b4cc2c40115da3f8657d36538429d5e15"
+    },
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/doxbee-async/doxbee-async.js",
+      "blob": "e505a5ff886e3db21a2d65e2092acf95b5ddca80"
+    },
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/typescript-lib/src/mock/sys.js",
+      "blob": "a3b9738f70494c9b7f2b1e1fa9229da953c20aaf"
+    },
+    {
+      "repository": "WebKit/JetStream",
+      "ref": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+      "group": "standard-js",
+      "path": "workloads/ARES-6/Air/util.js",
+      "blob": "712d99979f89a85ffe5d92a049d6e13eae32f06b"
+    },
+    {
+      "repository": "remeda/remeda",
+      "ref": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+      "group": "external-ts",
+      "path": "packages/remeda/src/internal/types/StrictFunction.ts",
+      "blob": "f9a7e06a81b9df77388ea2dfc7d35fdd69a337b8"
+    },
+    {
+      "repository": "remeda/remeda",
+      "ref": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+      "group": "external-ts",
+      "path": "packages/remeda/src/forEachObj.ts",
+      "blob": "74c836b6a9a617381670aeaeb3d6c2268c57657b"
+    },
+    {
+      "repository": "remeda/remeda",
+      "ref": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+      "group": "external-ts",
+      "path": "packages/remeda/src/internal/types/WidePropertyKey.ts",
+      "blob": "1b6a7666f004bf625457222cc08c7f4748471c44"
+    },
+    {
+      "repository": "remeda/remeda",
+      "ref": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+      "group": "external-ts",
+      "path": "packages/remeda/src/partialLastBind.ts",
+      "blob": "1cb61a1a8024d946ca5e71e8f17afb6406d3ddf3"
+    },
+    {
+      "repository": "remeda/remeda",
+      "ref": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+      "group": "external-ts",
+      "path": "packages/remeda/src/sortedIndexBy.ts",
+      "blob": "557246a4c021936c20da470357655461b1c0a6ef"
+    },
+    {
+      "repository": "remeda/remeda",
+      "ref": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+      "group": "external-ts",
+      "path": "packages/remeda/src/nthBy.ts",
+      "blob": "34eaaa3ea9bfd2d7de93db77ee2709780fa6fd10"
+    },
+    {
+      "repository": "remeda/remeda",
+      "ref": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+      "group": "external-ts",
+      "path": "packages/remeda/src/toLowerCase.ts",
+      "blob": "6a646fd76d909f43af0c5f7fb2bd021da07992b0"
+    },
+    {
+      "repository": "remeda/remeda",
+      "ref": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+      "group": "external-ts",
+      "path": "packages/remeda/src/internal/types/StringLength.ts",
+      "blob": "487ce67ebad1940f53b925d04364b2aa96e19ab7"
+    },
+    {
+      "repository": "immerjs/immer",
+      "ref": "b80ac34777bbab332d0aa3ded8dc81dc246c1eb9",
+      "group": "external-ts",
+      "path": "src/plugins/arrayMethods.ts",
+      "blob": "4c189700993dc681499b76f3abb0ec668fcc352f"
+    },
+    {
+      "repository": "immerjs/immer",
+      "ref": "b80ac34777bbab332d0aa3ded8dc81dc246c1eb9",
+      "group": "external-ts",
+      "path": "src/types/types-internal.ts",
+      "blob": "8ff912bd96e401c9e321d59680c84e8a25efe65d"
+    },
+    {
+      "repository": "immerjs/immer",
+      "ref": "b80ac34777bbab332d0aa3ded8dc81dc246c1eb9",
+      "group": "external-ts",
+      "path": "src/plugins/patches.ts",
+      "blob": "c7c254b9b16702d0dcc6f98e1fe3b6c3fda7f6be"
+    },
+    {
+      "repository": "immerjs/immer",
+      "ref": "b80ac34777bbab332d0aa3ded8dc81dc246c1eb9",
+      "group": "external-ts",
+      "path": "src/utils/env.ts",
+      "blob": "dee4b06a35d336c293717dd77fc645eb470bb3c6"
+    },
+    {
+      "repository": "immerjs/immer",
+      "ref": "b80ac34777bbab332d0aa3ded8dc81dc246c1eb9",
+      "group": "external-ts",
+      "path": "src/utils/plugins.ts",
+      "blob": "3cc89200a43c2fe694ffda2d43ec5c28f81ebf46"
+    },
+    {
+      "repository": "immerjs/immer",
+      "ref": "b80ac34777bbab332d0aa3ded8dc81dc246c1eb9",
+      "group": "external-ts",
+      "path": "src/utils/common.ts",
+      "blob": "b1ec571d22a3d670e905f8713347f6608472c739"
+    },
+    {
+      "repository": "immerjs/immer",
+      "ref": "b80ac34777bbab332d0aa3ded8dc81dc246c1eb9",
+      "group": "external-ts",
+      "path": "src/core/proxy.ts",
+      "blob": "d2f4ff4ea7549b6b468b4a305705273a158924f3"
+    },
+    {
+      "repository": "immerjs/immer",
+      "ref": "b80ac34777bbab332d0aa3ded8dc81dc246c1eb9",
+      "group": "external-ts",
+      "path": "src/core/immerClass.ts",
+      "blob": "7b67aba0b1bc5a7ca9948cdfebf7fa23e27c0282"
+    }
+  ],
+  "generated": {
+    "families": [
+      "numeric-branch",
+      "alias-join",
+      "mixed-shape",
+      "nested-lifetime",
+      "owned-array",
+      "closure",
+      "map",
+      "exception"
+    ],
+    "perFamily": 4
+  },
+  "stressInputs": [
+    100000,
+    1000000
+  ]
+}

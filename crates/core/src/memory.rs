@@ -26,6 +26,8 @@ pub struct FunctionPlan{
     pub frame_bytes:usize,pub unshared_bytes:usize,pub heap_sites:usize,pub elided_sites:usize,
     pub strategy:String,
     #[serde(default)]pub owned_sites:Vec<usize>, #[serde(default)]pub owned_frame_bytes:usize,
+    #[serde(default)]pub owned_stack:BTreeMap<usize,usize>,
+    #[serde(default)]pub owned_regions:Vec<Region>,
 }
 #[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
 pub struct ModulePlan{pub version:u32,pub mode:Mode,pub frame_budget:usize,pub functions:Vec<FunctionPlan>}
@@ -35,14 +37,15 @@ fn pair(a:usize,b:usize)->(usize,usize){(a.min(b),a.max(b))}
 fn scan(xs:&[Inst],live:&mut BTreeSet<usize>,f:&mut Facts,weight:u64){
     for x in xs{
         let access=match x{
-            Inst::Alloc{object}=>Some((*object,32)),
+            Inst::Alloc{object}|Inst::OwnedAlloc{object,..}=>Some((*object,32)),
+            Inst::OwnedLoad{object,..}|Inst::OwnedStore{object,..}=>Some((*object,1)),
             Inst::Store{object,value,..} if value.scalar().is_some()=>Some((*object,1)),
             Inst::Load{object,..}|Inst::IndexLoad{object,..}|Inst::IndexStore{object,..}=>Some((*object,1)),
             _=>None,
         };
         if let Some((id,cost))=access{let h=f.hot.entry(id).or_default();*h=h.saturating_add(weight.saturating_mul(cost));}
         match x{
-        Inst::OwnedAlloc{object,..}=>{f.owned.insert(*object);f.fields.entry(*object).or_default();live.insert(*object);}
+        Inst::OwnedAlloc{object,..}=>{f.owned.insert(*object);f.fields.entry(*object).or_default();for &id in live.iter(){f.conflicts.insert(pair(id,*object));}live.insert(*object);}
         Inst::Alloc{object}=>{
             f.fields.entry(*object).or_default();
             for &id in live.iter(){f.conflicts.insert(pair(id,*object));}
@@ -131,18 +134,68 @@ fn select_groups(groups:&[Region],f:&Facts,budget:usize)->BTreeSet<usize>{
     for i in ids{if groups[i].bytes<=left{left-=groups[i].bytes;selected.insert(i);}}
     selected
 }
+// Infer a finite upper bound from all definitions of a numeric slot.
+// Cycles, parameters, arithmetic and unknown definitions deliberately fall back
+// to the already checked runtime capacity. This does not prove length validity.
+fn owned_caps(f:&cir::Function)->BTreeMap<usize,usize>{
+    #[derive(Default)]
+    struct Defs{numbers:BTreeMap<usize,u64>,loads:BTreeMap<usize,usize>,selects:BTreeMap<usize,(usize,usize)>,stores:BTreeMap<usize,Vec<usize>>,sites:BTreeMap<usize,usize>}
+    fn scan(xs:&[Inst],d:&mut Defs){for x in xs{match x{
+        Inst::Number{dst,bits}=>{d.numbers.insert(*dst,*bits);}
+        Inst::SlotLoad{slot,dst}=>{d.loads.insert(dst.reg,*slot);}
+        Inst::SlotInit{slot,value}|Inst::SlotStore{slot,value}=>{d.stores.entry(*slot).or_default().push(value.reg);}
+        Inst::Select{dst,yes,no,..}=>{d.selects.insert(dst.reg,(yes.reg,no.reg));}
+        Inst::OwnedAlloc{object,length}=>{d.sites.insert(*object,length.reg);}
+        Inst::If{yes,no,..}|Inst::Join{yes,no,..}=>{scan(yes,d);scan(no,d);}
+        Inst::Loop{header,body,..}=>{scan(header,d);scan(body,d);}
+        _=>{}
+    }}}
+    fn bound(r:usize,d:&Defs,active:&mut BTreeSet<usize>,fuel:&mut usize)->Option<usize>{
+        if *fuel==0||!active.insert(r){return None;}*fuel-=1;
+        let result=(||{
+            if let Some(bits)=d.numbers.get(&r){
+                let n=f64::from_bits(*bits);
+                if n.is_nan(){return Some(0);}
+                if n> -1.0&&n<(cir::OWNED_CAP+1) as f64{return Some(n.max(0.0).trunc() as usize);}
+                return None;
+            }
+            if let Some((a,b))=d.selects.get(&r){return Some(bound(*a,d,active,fuel)?.max(bound(*b,d,active,fuel)?));}
+            let slot=d.loads.get(&r)?;
+            let mut cap=0;
+            for v in d.stores.get(slot)?{cap=cap.max(bound(*v,d,active,fuel)?);}
+            Some(cap)
+        })();
+        active.remove(&r);result
+    }
+    let mut d=Defs::default();scan(&f.body,&mut d);
+    d.sites.iter().map(|(&id,&r)|(id,bound(r,&d,&mut BTreeSet::new(),&mut 4096).unwrap_or(cir::OWNED_CAP).max(1))).collect()
+}
+fn owned_placement(f:&cir::Function,facts:&Facts,mode:Mode,target:Target,budget:usize)->Res<(BTreeMap<usize,usize>,Vec<Region>)>{
+    let mut caps=owned_caps(f);
+    if target==Target::Wasm{for cap in caps.values_mut(){*cap=cir::OWNED_CAP;}}
+    if mode==Mode::Heap&&target==Target::Native{return Ok((BTreeMap::new(),Vec::new()));}
+    let objects:BTreeMap<_,_>=caps.iter().map(|(&id,&cap)|(id,Object{fields:vec![],bytes:cap*8,place:Place::Elided})).collect();
+    let ids:Vec<_>=caps.keys().copied().collect();
+    let groups=if ids.len()<=14{exact_groups(&ids,&objects,facts)}else{greedy_groups(&ids,&objects,facts)};
+    let selected=select_groups(&groups,facts,budget);
+    if target==Target::Wasm&&selected.len()!=groups.len(){return Err("owned WASM arrays exceed frame budget".into());}
+    let regions:Vec<_>=groups.into_iter().enumerate().filter_map(|(i,g)|selected.contains(&i).then_some(g)).collect();
+    let stack=regions.iter().flat_map(|g|g.members.iter().map(|&id|(id,caps[&id]))).collect();
+    Ok((stack,regions))
+}
 fn calculate(p:&mut FunctionPlan){
     p.unshared_bytes=p.objects.values().map(|o|o.bytes).sum();
     p.frame_bytes=p.owned_frame_bytes+p.regions.iter().map(|r|r.bytes).sum::<usize>()+p.objects.values().filter(|o|o.place==Place::Scalar).map(|o|o.fields.len()*8).sum::<usize>();
-    p.heap_sites=p.objects.values().filter(|o|o.place==Place::Heap).count()+if p.owned_frame_bytes==0{p.owned_sites.len()}else{0};
+    p.heap_sites=p.objects.values().filter(|o|o.place==Place::Heap).count()+p.owned_sites.len()-p.owned_stack.len();
     p.elided_sites=p.objects.values().filter(|o|o.place==Place::Elided).count()-p.owned_sites.len();
 }
 fn plan_function(f:&cir::Function,mode:Mode,target:Target,budget:usize)->Res<FunctionPlan>{
     let fct=facts(f);
-    let owned_frame_bytes=if target==Target::Wasm{fct.owned.len().checked_mul(cir::OWNED_CAP*8).ok_or("owned frame overflow")?}else{0};
+    let (owned_stack,owned_regions)=owned_placement(f,&fct,mode,target,budget)?;
+    let owned_frame_bytes=owned_regions.iter().map(|r|r.bytes).sum::<usize>();
     let budget=budget.checked_sub(owned_frame_bytes).ok_or("owned WASM arrays exceed frame budget")?;
     let mut p=FunctionPlan{name:f.name.clone(),objects:fct.fields.iter().map(|(&id,fs)|(id,layout(fs))).collect(),
-        regions:Vec::new(),frame_bytes:0,unshared_bytes:0,heap_sites:0,elided_sites:0,strategy:String::new(),owned_sites:fct.owned.iter().copied().collect(),owned_frame_bytes};
+        regions:Vec::new(),frame_bytes:0,unshared_bytes:0,heap_sites:0,elided_sites:0,strategy:String::new(),owned_sites:fct.owned.iter().copied().collect(),owned_frame_bytes,owned_stack,owned_regions};
     let ids:Vec<_>=p.objects.iter().filter(|(_,o)|o.bytes>0).map(|(&id,_)|id).collect();
     let exact=ids.len()<=14;
     let mut groups=if exact{exact_groups(&ids,&p.objects,&fct)}else{greedy_groups(&ids,&p.objects,&fct)};
@@ -208,11 +261,52 @@ fn occupancy(xs:&[Inst],p:&FunctionPlan,active:&mut BTreeMap<usize,usize>,back:&
     }}
     Ok(())
 }
+// Replay actual occupancy independently of interference coloring.
+fn owned_occupancy(xs:&[Inst],membership:&BTreeMap<usize,usize>,active:&mut BTreeMap<usize,usize>,back:&BTreeMap<usize,usize>)->Res<()>{
+    for x in xs{match x{
+        Inst::OwnedAlloc{object,..}=>if let Some(&region)=membership.get(object){
+            if active.insert(region,*object).is_some(){return Err("overlapping live owned arrays share a region".into());}
+        },
+        Inst::Release{drop,..}=>for id in drop{if let Some(region)=membership.get(id){
+            if active.remove(region)!=Some(*id){return Err("invalid owned region release".into());}
+        }},
+        Inst::Join{yes,no,..}=>{
+            for arm in [yes,no]{let mut a=active.clone();owned_occupancy(arm,membership,&mut a,back)?;
+                if a!=*active{return Err("owned occupancy changes at join".into());}}
+        },
+        Inst::If{yes,no,..}=>{for arm in [yes,no]{owned_occupancy(arm,membership,&mut active.clone(),back)?;}},
+        Inst::Loop{header,body,..}=>{
+            let mut h=active.clone();owned_occupancy(header,membership,&mut h,active)?;
+            if h!=*active{return Err("owned occupancy changes at header".into());}
+            owned_occupancy(body,membership,&mut active.clone(),active)?;
+        },
+        Inst::Continue|Inst::Break=>if active!=back{return Err("owned occupancy changes at loop exit".into());},
+        Inst::Return{..}=>if !active.is_empty(){return Err("owned region remains occupied at return".into());},
+        _=>{}
+    }}
+    Ok(())
+}
 pub fn verify(m:&Verified<'_>,target:Target,mode:Mode,budget:usize,p:&ModulePlan)->Res<()>{
     if p.version!=1||p.mode!=mode||p.frame_budget!=budget||budget>64*1024*1024||p.functions.len()!=m.module().functions.len(){return Err("memory plan version, mode or function count mismatch".into());}
     for (f,plan) in m.module().functions.iter().zip(&p.functions){
         let fact=facts(f);
-        let owned_frame_bytes=if target==Target::Wasm{fact.owned.len().checked_mul(cir::OWNED_CAP*8).ok_or("owned frame overflow")?}else{0};
+        let caps=owned_caps(f);
+        let mut membership=BTreeMap::new();
+        let mut owned_frame_bytes=0usize;
+        for (i,g) in plan.owned_regions.iter().enumerate(){
+            if g.members.is_empty(){return Err("empty owned stack region".into());}
+            let mut bytes=0;
+            for id in &g.members{
+                let cap=*caps.get(id).ok_or("unknown owned stack site")?;
+                let cap=if target==Target::Wasm{cir::OWNED_CAP}else{cap};
+                if plan.owned_stack.get(id)!=Some(&cap)||membership.insert(*id,i).is_some(){return Err("invalid owned stack capacity or placement".into());}
+                bytes=bytes.max(cap*8);
+            }
+            if g.bytes!=bytes{return Err("invalid owned stack region capacity".into());}
+            owned_frame_bytes=owned_frame_bytes.checked_add(bytes).ok_or("owned frame overflow")?;
+        }
+        if membership.len()!=plan.owned_stack.len()||target==Target::Wasm&&membership.len()!=caps.len()||mode==Mode::Heap&&!membership.is_empty(){return Err("invalid owned stack partition".into());}
+        owned_occupancy(&f.body,&membership,&mut BTreeMap::new(),&BTreeMap::new())?;
         if plan.owned_sites!=fact.owned.iter().copied().collect::<Vec<_>>()||plan.owned_frame_bytes!=owned_frame_bytes||owned_frame_bytes>budget{return Err("invalid owned array storage accounting".into());}
         if f.name!=plan.name||plan.objects.len()!=fact.fields.len(){return Err("memory plan object set mismatch".into());}
         for (&id,expected) in &fact.fields{
@@ -279,6 +373,34 @@ mod tests{
         let mut facts=Facts::default();facts.hot.extend([(0,3),(1,100),(2,4)]);
         assert_eq!(select_groups(&groups,&facts,16),BTreeSet::from([1]));
         assert_eq!(select_groups(&groups,&facts,24),BTreeSet::from([1,2]));
+    }
+    fn owned_module(overlap:bool)->cir::Module{
+        let v=Scalar{reg:0,kind:Kind::Num};
+        let mut body=vec![Inst::OwnedAlloc{object:0,length:v}];
+        if !overlap{body.push(Inst::Release{roots:vec![],drop:vec![0]});}
+        body.push(Inst::OwnedAlloc{object:1,length:v});
+        body.push(Inst::Release{roots:vec![],drop:if overlap{vec![0,1]}else{vec![1]}});
+        body.push(Inst::Return{value:v});
+        cir::Module{version:1,functions:vec![cir::Function{name:"f".into(),exported:true,params:vec![v],ret:Kind::Num,body}]}
+    }
+    #[test]fn owned_region_reuse_and_overlap_rejection(){
+        let m=owned_module(false);let v=cir_verify::verify(&m).unwrap();
+        for target in [Target::Native,Target::Wasm]{
+            let p=synthesize(&v,target,Mode::Auto,cir::OWNED_CAP*8).unwrap();
+            let f=&p.functions[0];assert_eq!(f.owned_regions.len(),1);
+            assert_eq!(f.owned_regions[0].members.len(),2);
+            assert_eq!(f.frame_bytes,cir::OWNED_CAP*8);assert_eq!(f.heap_sites,0);
+        }
+        let m=owned_module(true);let v=cir_verify::verify(&m).unwrap();
+        let mut p=synthesize(&v,Target::Native,Mode::Auto,cir::OWNED_CAP*16).unwrap();
+        assert_eq!(p.functions[0].owned_regions.len(),2);
+        let f=&mut p.functions[0];
+        f.owned_regions=vec![Region{members:vec![0,1],bytes:cir::OWNED_CAP*8}];
+        f.owned_frame_bytes=cir::OWNED_CAP*8;calculate(f);
+        assert!(verify(&v,Target::Native,Mode::Auto,cir::OWNED_CAP*16,&p).unwrap_err().contains("overlapping live owned arrays"));
+        let p=synthesize(&v,Target::Native,Mode::Auto,cir::OWNED_CAP*8).unwrap();
+        assert_eq!(p.functions[0].heap_sites,1);
+        assert!(synthesize(&v,Target::Wasm,Mode::Auto,cir::OWNED_CAP*8).is_err());
     }
     #[test]fn frame_budget_fallback(){
         let m=module();let v=cir_verify::verify(&m).unwrap();

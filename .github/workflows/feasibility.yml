@@ -1,0 +1,48 @@
+name: AXS standalone feasibility study
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  feasibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build pinned AXS compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld time
+          npm ci --ignore-scripts --no-audit --no-fund
+          cargo build --locked --release --bins
+      - name: Install optional comparison engines
+        run: |
+          npm install --prefix "$RUNNER_TEMP/axs-comparators" --no-audit --no-fund assemblyscript@0.27.31 bun || true
+          echo "$RUNNER_TEMP/axs-comparators/node_modules/.bin" >> "$GITHUB_PATH"
+          if [ -f "$RUNNER_TEMP/axs-comparators/node_modules/assemblyscript/bin/asc.js" ]; then
+            echo "AXS_ASC=$RUNNER_TEMP/axs-comparators/node_modules/assemblyscript/bin/asc.js" >> "$GITHUB_ENV"
+          fi
+      - name: Install scriptc with Node 24 (leave benchmark Node 22 unchanged)
+        run: |
+          npm install --prefix "$RUNNER_TEMP/axs-comparators" --no-audit --no-fund node@24
+          export PATH="$RUNNER_TEMP/axs-comparators/node_modules/.bin:$PATH"
+          node --version
+          npm install --prefix "$RUNNER_TEMP/axs-comparators" --no-audit --no-fund scriptc@0.4.17
+          scriptc --version
+          # Remove the Node 24 shim from comparator PATH; use setup-node Node 22 for V8.
+          rm "$RUNNER_TEMP/axs-comparators/node_modules/.bin/node"
+      - name: Independent process performance and allocation ablation
+        run: node benchmarks/feasibility/run.mjs
+      - name: Controlled owned-array lowering ablation
+        run: node benchmarks/feasibility/ablation.mjs
+      - name: Dynamic region graph and engineering workload
+        run: node benchmarks/graph/run.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: axs-feasibility
+          path: build/feasibility/

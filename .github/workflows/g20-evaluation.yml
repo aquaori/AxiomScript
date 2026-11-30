@@ -1,0 +1,41 @@
+name: AXS G20 current native frozen evaluation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/g20-evaluation.yml'
+      - 'benchmarks/g4/run.mjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  frozen:
+    strategy:
+      fail-fast: false
+      matrix:
+        holdout: ['0','1']
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.5'
+      - name: Build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm time
+          npm ci --ignore-scripts --no-audit --no-fund
+          cargo build --locked --release --bins
+          npm install --prefix build/g4 --no-audit --no-fund --ignore-scripts @thi.ng/api@8.12.28
+      - name: Current strict native versus V8
+        env:
+          G4_MODE: g20
+          G4_HOLDOUT: '${{ matrix.holdout }}'
+        run: node benchmarks/g4/run.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: axs-g20-frozen-${{ matrix.holdout }}
+          path: build/g4/

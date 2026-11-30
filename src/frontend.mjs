@@ -3,24 +3,51 @@
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {ts} from './compiler.mjs';
-export function extractHIR(file) {
+import {inferCheckedJS} from './js-inference.mjs';
+import {projectScope,staticInitializer} from './project-modules.mjs';
+export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boundedMaps=false,dynamicMaps=false,optionalRecords=false,nativeClasses=false,finiteStringKeys=false,narrowArrays=false,nativeVectors=false,inferJS=false,denseArrays=false,projectRoot,projectConfig,persistentClass,persistentRowCoalesce=false,persistentHeaderCache=false,nativeBitwise=false}={}) {
+  if(!Array.isArray(valueEntries)||new Set(valueEntries).size!==valueEntries.length||valueEntries.some(x=>typeof x!=='string'))throw Error('invalid value entries');
+  if(entries!==undefined&&(!Array.isArray(entries)||!entries.length||new Set(entries).size!==entries.length||entries.some(x=>typeof x!=='string'||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(x))))throw Error('invalid selected entries');
   file=path.resolve(file);
-  const program=ts.createProgram([file],{strict:true,noEmit:true,target:ts.ScriptTarget.ES2022,types:[],skipLibCheck:true});
+  const project=projectScope(ts,file,projectRoot,projectConfig,entries);
+  const options={strict:true,noEmit:true,allowImportingTsExtensions:true,allowJs:true,checkJs:true,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,moduleResolution:ts.ModuleResolutionKind.Node10,types:[],skipLibCheck:true,...project?.options};
+  const host=ts.createCompilerHost(options);
+  if(project)host.getCurrentDirectory=()=>project.config?path.dirname(project.config):project.root;
+  // Explicit relative JS imports refer to the actual runtime implementation
+  // when it exists. Do not let an adjacent declaration file substitute for
+  // executable source. All selected JS bodies remain subject to checkJs.
+  const cache=ts.createModuleResolutionCache(host.getCurrentDirectory(),host.getCanonicalFileName,options);
+  host.resolveModuleNames=(names,containingFile)=>names.map(spec=>{
+    // Declaration modules must retain TypeScript's declaration-to-declaration
+    // resolution. Their .js specifiers describe types, not executable imports.
+    if(!/\.d\.(?:ts|mts|cts)$/.test(containingFile)&&/^\.\.?\//.test(spec)&&/\.(?:js|mjs|cjs)$/.test(spec)){
+      const actual=path.resolve(path.dirname(containingFile),spec);
+      if(host.fileExists(actual))return {resolvedFileName:actual,extension:actual.endsWith('.mjs')?ts.Extension.Mjs:actual.endsWith('.cjs')?ts.Extension.Cjs:ts.Extension.Js,isExternalLibraryImport:false};
+    }
+    return ts.resolveModuleName(spec,containingFile,options,host,cache).resolvedModule;
+  });
+  const initialProgram=ts.createProgram([file],options,host);
+  const inferredJS=inferJS?inferCheckedJS(ts,file,options,host,initialProgram):null;
+  const program=inferredJS?.program??initialProgram;
   const entry=program.getSourceFile(file);
   let sf=entry;
   if(!sf)throw Error('AXS frontend: file not found');
   const checker=program.getTypeChecker();
   const diagnostics=ts.getPreEmitDiagnostics(program);
-  if(diagnostics.length)throw Error(ts.formatDiagnosticsWithColorAndContext(diagnostics,{getCanonicalFileName:f=>f,getCurrentDirectory:()=>process.cwd(),getNewLine:()=>'\n'}));
+  const diagnosticFailure=ds=>{if(ds.length)throw Error(ts.formatDiagnosticsWithColorAndContext(ds,{getCanonicalFileName:f=>f,getCurrentDirectory:()=>process.cwd(),getNewLine:()=>'\n'}));};
+  if(!inferJS||!entries)diagnosticFailure(diagnostics);
   const span=n=>{const src=n.getSourceFile();const p=src.getLineAndCharacterOfPosition(n.getStart(src));return path.relative(process.cwd(),src.fileName)+':'+(p.line+1)+':'+(p.character+1);};
   const fail=(n,msg)=>{throw Error('AXS100 '+span(n)+': '+msg);};
   const syms=new Map(), funcs=new Map();let next=0;
   function id(n,shorthand=false) {
-    const sym=shorthand?checker.getShorthandAssignmentValueSymbol(n):checker.getSymbolAtLocation(n);
+    const sym=shorthand?checker.getShorthandAssignmentValueSymbol(ts.isShorthandPropertyAssignment(n)?n:n.parent):checker.getSymbolAtLocation(n);
     if(!sym)fail(n,'unresolved binding');
     if(!syms.has(sym))syms.set(sym,next++);
     return syms.get(sym);
   }
+  const optionalPrefix='__axs_optional_';
+  const optionalField=(t,key)=>{const p=t&&checker.getPropertyOfType(t,key);if(!p||!(p.flags&ts.SymbolFlags.Optional))return false;const d=p.valueDeclaration||p.declarations?.[0];if(!d)return false;const v=checker.getTypeOfSymbolAtLocation(p,d),parts=v.isUnion()?v.types:[v];return parts.some(x=>x.flags&ts.TypeFlags.NumberLike)&&parts.every(x=>x.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.Undefined));};
+  if(optionalRecords){function reserved(n){if((ts.isIdentifier(n)||ts.isStringLiteral(n))&&n.text.startsWith(optionalPrefix))fail(n,'reserved optional-field marker');ts.forEachChild(n,reserved);}reserved(entry);}
   const num=x=>{if(!Number.isFinite(x))throw Error('AXS non-finite literal');const b=Buffer.alloc(8);b.writeDoubleBE(x);return {op:'num',bits:b.toString('hex')};};
   const kind=n=>{
     if(n?.kind===ts.SyntaxKind.NumberKeyword)return 'num';
@@ -30,40 +57,1025 @@ export function extractHIR(file) {
   };
   const name=n=>{if(ts.isIdentifier(n)||ts.isStringLiteral(n)){if(n.text.startsWith('$axs$'))fail(n,'reserved internal field');return n.text;}fail(n,'fixed field name required');};
   const index=n=>{if(!ts.isNumericLiteral(n)||!Number.isSafeInteger(Number(n.text))||Number(n.text)<0||Number(n.text)>4095)fail(n,'fixed array index must be an integer literal in 0..4095');return Number(n.text);};
+  const arrayType=n=>{const t=checker.getTypeAtLocation(n);return checker.isArrayType(t)||checker.isTupleType(t);};
   const fixedIndex=n=>ts.isNumericLiteral(n)&&Number.isSafeInteger(Number(n.text))&&Number(n.text)>=0&&Number(n.text)<=4095;
   const builtin=n=>checker.getSymbolAtLocation(n)?.declarations?.every(d=>program.isSourceFileDefaultLibrary(d.getSourceFile()));
   const bufferType=n=>!!n&&ts.isTypeReferenceNode(n)&&ts.isIdentifier(n.typeName)&&n.typeName.text==='Float64Array'&&!n.typeArguments&&builtin(n.typeName);
   const primitive=n=>[ts.SyntaxKind.NumberKeyword,ts.SyntaxKind.BooleanKeyword].includes(n?.kind)||bufferType(n);
-  const modules=[],seen=new Set(),imports=[];
+  const paramType=p=>p.type||ts.getJSDocType(p);
+  const exactScalar=t=>t?.flags===ts.TypeFlags.Number?'num':t?.flags===ts.TypeFlags.Boolean?'bool':null;
+  const paramKind=p=>{const t=paramType(p);if(t)return primitive(t)?kind(t):project?exactScalar(checker.getTypeFromTypeNode(t)):null;const inferred=checker.getTypeAtLocation(p.name);if(inferred.flags&ts.TypeFlags.NumberLike)return 'num';if(inferred.flags&ts.TypeFlags.BooleanLike||inferred.isUnion()&&inferred.types.every(x=>x.flags&ts.TypeFlags.BooleanLike))return 'bool';return null;};
+  const scalarParam=p=>paramKind(p)!==null;
+  const modules=[],seen=new Set(),initializing=new Set(),initOrder=[],imports=[],rows=[],constants=new Map(),staticValues=new Map(),deferredClasses=new Map(),valueFns=new Set(),valueAbi=[];
+  const classes=new Map(),methods=new Map(),stringKeys=new Map();let thisId=null;
+  let persistentSpec=null,activePersistent=null,persistentLocals=new Map(),persistentLogical=null;
+  let tupleBindings=new Map(),nullableRecords=new Map(),nullableReads=new WeakSet(),aggregateOutput=null;
+  let recordBindings=new Map(),recordArrays=new Map(),recordViews=new Map(),closures=new Map(),maps=new Map(),narrow=new Map(),views=new Map(),unions=new Map(),vectors=new Map(),vectorCallbacks=[],hoistedVars=new Map();
   function visit(src){
-    if(seen.has(src))return;seen.add(src);modules.push(src);
-    for(const n of src.statements)if(ts.isImportDeclaration(n)){
-      if(!ts.isStringLiteral(n.moduleSpecifier)||!/^\.\.?\//.test(n.moduleSpecifier.text)||!n.importClause||n.importClause.name||!n.importClause.namedBindings||!ts.isNamedImports(n.importClause.namedBindings)||n.attributes)fail(n,'only named relative TS imports are supported');
-      const target=checker.getSymbolAtLocation(n.moduleSpecifier)?.declarations?.find(ts.isSourceFile);
-      if(!target||target.isDeclarationFile||!target.fileName.endsWith('.ts'))fail(n,'relative import must resolve to a TS source module');
+    if(project&&initializing.has(src))fail(src,'cyclic runtime module initialization unsupported');
+    if(seen.has(src))return;seen.add(src);initializing.add(src);modules.push(src);
+    const dependency=(n,spec)=>{
+      if(!spec||!ts.isStringLiteral(spec)||!project&&!/^\.\.?\//.test(spec.text)||n.attributes)fail(n,'only checked relative source modules are supported');
+      const target=checker.getSymbolAtLocation(spec)?.declarations?.find(ts.isSourceFile);
+      if(!target||target.isDeclarationFile||!/\.(?:ts|js|mjs|cjs)$/.test(target.fileName))fail(n,'relative import must resolve to a checked JS/TS source module');
+      if(project&&!project.contains(target.fileName))fail(n,'runtime import outside closed project source scope');
       imports.push({from:path.relative(process.cwd(),src.fileName),to:path.relative(process.cwd(),target.fileName)});
       visit(target);
+    };
+    for(const n of src.statements){
+      if(ts.isImportDeclaration(n)){
+        if(n.importClause?.isTypeOnly)continue;
+        if(!n.importClause||(!n.importClause.name&&!n.importClause.namedBindings)||(n.importClause.namedBindings&&!ts.isNamedImports(n.importClause.namedBindings)))fail(n,'only named/default relative source imports are supported');
+        if(!project&&n.importClause.namedBindings&&ts.isNamedImports(n.importClause.namedBindings)&&!n.importClause.name&&n.importClause.namedBindings.elements.length&&n.importClause.namedBindings.elements.every(e=>e.isTypeOnly))continue;
+        dependency(n,n.moduleSpecifier);
+      }else if(ts.isExportDeclaration(n)){
+        if(n.isTypeOnly||!project&&n.exportClause&&ts.isNamedExports(n.exportClause)&&n.exportClause.elements.length&&n.exportClause.elements.every(e=>e.isTypeOnly))continue;
+        // Re-export barrels do not bypass source checking; every runtime
+        // dependency is visited and its top-level initialization audited.
+        if(src===entry)fail(n,'entry re-export ABI is not supported');
+        if(n.exportClause&&!ts.isNamedExports(n.exportClause))fail(n,'namespace export unsupported');
+        if(n.moduleSpecifier)dependency(n,n.moduleSpecifier);
+      }
     }
+    initializing.delete(src);initOrder.push(src);
   }
   visit(entry);
   const resolve=n=>{const sym=checker.getSymbolAtLocation(n);return sym&&(sym.flags&ts.SymbolFlags.Alias)?checker.getAliasedSymbol(sym):sym;};
-  for(const [moduleId,source] of modules.entries()){
+  function literal(n){
+    if(ts.isParenthesizedExpression(n))return literal(n.expression);
+    if(ts.isNumericLiteral(n))return num(Number(n.text.replaceAll('_','')));
+    if(n.kind===ts.SyntaxKind.TrueKeyword||n.kind===ts.SyntaxKind.FalseKeyword)return {op:'bool',value:n.kind===ts.SyntaxKind.TrueKeyword};
+    if(ts.isPrefixUnaryExpression(n)&&n.operator===ts.SyntaxKind.MinusToken&&ts.isNumericLiteral(n.operand))return num(-Number(n.operand.text.replaceAll('_','')));
+    return null;
+  }
+  function register(n,nameNode,owner,source,moduleId){
+    const anonymous=!nameNode&&source!==entry&&ts.isFunctionDeclaration(n)&&n.modifiers?.some(m=>m.kind===ts.SyntaxKind.DefaultKeyword);
+    if(!anonymous&&(!nameNode||!ts.isIdentifier(nameNode))||!n.body)fail(n,'only named function implementations are supported');
+    const unsupported=!!(n.typeParameters||n.asteriskToken||n.modifiers?.some(m=>![ts.SyntaxKind.ExportKeyword,ts.SyntaxKind.DefaultKeyword].includes(m.kind)));
+    if(unsupported&&!project)fail(n,'only plain synchronous functions are supported');
+    const sym=anonymous?checker.getExportsOfModule(checker.getSymbolAtLocation(source)).find(x=>x.getName()==='default'):checker.getSymbolAtLocation(nameNode);
+    if(!sym||funcs.has(sym)||constants.has(sym))fail(n,'duplicate or unresolved function');
+    const localName=anonymous?'__default_'+next++:nameNode.text;
+    if(localName.startsWith('__axs_mod_')||localName.startsWith('__axs_closure_')||localName.startsWith('__axs_persist_'))fail(n,'reserved function name');
+    const functionName=moduleId===0?localName:'__axs_mod_'+moduleId+'_'+localName;
+    funcs.set(sym,functionName);
+    const exported=source===entry&&(entries?entries.includes(nameNode.text):!!owner.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword));
+    const valueABI=exported&&(valueEntries.includes(nameNode.text)||ts.getJSDocTags(owner).some(t=>t.tagName.text==='axsValue'))&&(n.parameters.some(p=>!scalarParam(p))||!returnKind(n));
+    if(valueABI)valueFns.add(functionName);
+    rows.push({n,source,functionName,exported,valueABI,unsupported});
+  }
+  // Persistent scalar-record class. Host owns the header and data buffers;
+  // native methods borrow them synchronously, never retain a pointer.
+  // No observable field/reference identity, dynamic dispatch, constructor
+  // side effects or unbounded per-invocation append is admitted.
+  function registerPersistent(n,source){
+    if(!project||source!==entry||persistentSpec||!n.name||n.name.text!==persistentClass||n.typeParameters||n.heritageClauses?.length||n.modifiers?.some(m=>m.kind!==ts.SyntaxKind.ExportKeyword))fail(n,'persistent class requires a closed project entry class');
+    const spec={className:n.name.text,fields:[],vector:null,methods:[]},names=new Set();
+    const privateField=m=>m.modifiers?.some(x=>x.kind===ts.SyntaxKind.PrivateKeyword)&&m.modifiers.every(x=>[ts.SyntaxKind.PrivateKeyword,ts.SyntaxKind.ReadonlyKeyword].includes(x.kind));
+    for(const member of n.members){
+      if(ts.isConstructorDeclaration(member)){if(!member.body||member.parameters.length||member.body.statements.length||member.modifiers?.length)fail(member,'persistent constructor must be implicit or empty');continue;}
+      if(!member.name||!ts.isIdentifier(member.name)||names.has(member.name.text)||['constructor','dispose','__proto__','prototype'].includes(member.name.text))fail(member,'invalid persistent member name');
+      const key=member.name.text;names.add(key);
+      if(ts.isPropertyDeclaration(member)){
+        if(!privateField(member)||!member.initializer||member.questionToken||member.exclamationToken)fail(member,'persistent fields must be private initialized data');
+        const type=checker.getTypeAtLocation(member.name);
+        if(checker.isArrayType(type)&&ts.isArrayLiteralExpression(member.initializer)&&!member.initializer.elements.length){
+          if(spec.vector)fail(member,'persistent class currently supports one record vector');
+          const elem=checker.getTypeArguments(type)[0],fields=checker.getPropertiesOfType(elem).map(f=>({name:f.getName(),kind:checker.getTypeOfSymbolAtLocation(f,member).flags===ts.TypeFlags.Number&&!(f.flags&ts.SymbolFlags.Optional)&&/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(f.getName())&&f.getName()!=='__proto__'?'num':null}));
+          if(!(elem.flags&ts.TypeFlags.Object)||checker.getIndexInfosOfType(elem).length||!fields.length||fields.length>32||fields.some(f=>!f.kind))fail(member,'persistent vector requires flat numeric records');
+          spec.vector={name:key,fields,width:fields.length,maxElements:Math.floor(10000000/fields.length)};
+        }else{
+          const init=literal(member.initializer);
+          if(!init||!['num','bool'].includes(init.op))fail(member,'persistent scalar field requires number/boolean literal');
+          spec.fields.push({name:key,kind:init.op,initial:init.op==='bool'?Number(init.value):Buffer.from(init.bits,'hex').readDoubleBE(),offset:spec.fields.length});
+        }
+      }else if(ts.isMethodDeclaration(member)){
+        if(!member.body||member.typeParameters||member.asteriskToken||member.modifiers?.some(x=>x.kind!==ts.SyntaxKind.PublicKeyword)||member.parameters.some(p=>!ts.isIdentifier(p.name)||p.questionToken||p.dotDotDotToken||p.modifiers?.length))fail(member,'persistent method must be public synchronous with fixed parameters');
+        const functionName='__axs_persist_'+spec.className+'_'+key;
+        if(!entries?.includes(functionName))fail(member,'persistent class requires every public method selected');
+        rows.push({n:member,source,functionName,exported:true,valueABI:true,persistent:spec,method:key});
+      }else fail(member,'unsupported persistent member');
+    }
+    if(!spec.vector)fail(n,'persistent class requires one numeric record vector');
+    spec.countOffset=spec.fields.length;spec.headerLength=spec.fields.length+1;persistentSpec=spec;
+  }
+  // Closed classes: statically resolved constructors and methods, no
+  // prototype mutation, structural method dispatch, inheritance or escaping
+  // callable identity. Represent an instance as a region-owned record.
+  function registerClass(n,source,moduleId){
+    if(!n.name||n.typeParameters||n.heritageClauses?.length||n.modifiers?.length)fail(n,'native class requires a local non-generic closed class');
+    const sym=resolve(n.name),c={name:'__axs_class_'+next++,source,fields:[],ctor:null,methods:[],symbol:sym};
+    if(!sym||classes.has(sym))fail(n,'duplicate class');
+    const names=new Set();
+    const addField=(at,key,value)=>{if(names.has(key)||['__proto__','constructor','prototype'].includes(key))fail(at,'duplicate or reserved class member');names.add(key);c.fields.push({name:key,value});};
+    const allowedMods=(x,allowed)=>!(x.modifiers||[]).some(m=>!allowed.includes(m.kind));
+    const visibility=[ts.SyntaxKind.PublicKeyword,ts.SyntaxKind.PrivateKeyword,ts.SyntaxKind.ProtectedKeyword,ts.SyntaxKind.ReadonlyKeyword];
+    const parameter=p=>ts.isIdentifier(p.name)&&!p.initializer&&!p.questionToken&&!p.dotDotDotToken&&scalarParam(p)&&!bufferType(paramType(p))&&allowedMods(p,visibility);
+    for(const m of n.members){
+      if(ts.isConstructorDeclaration(m)){
+        if(c.ctor||!m.body||m.typeParameters||!allowedMods(m,[])||!m.parameters.every(parameter)||m.body.statements.length)fail(m,'native class constructor requires scalar parameters and an empty body; use parameter properties');
+        c.ctor=m;
+      }else if(ts.isPropertyDeclaration(m)){
+        if(!ts.isIdentifier(m.name)||!allowedMods(m,visibility)||m.questionToken||m.exclamationToken||!m.initializer)fail(m,'native class field requires a scalar literal initializer');
+        const v=literal(m.initializer);if(!v)fail(m,'native class field requires a numeric/boolean literal');addField(m,m.name.text,v);
+      }else if(ts.isMethodDeclaration(m)){
+        if(!ts.isIdentifier(m.name)||!m.body||m.typeParameters||m.asteriskToken||!allowedMods(m,visibility.slice(0,3))||!m.parameters.every(p=>parameter(p)&&!p.modifiers?.length)||names.has(m.name.text)||['constructor','__proto__','prototype'].includes(m.name.text))fail(m,'unsupported closed class method');
+        names.add(m.name.text);
+        const ms=resolve(m.name),row={n:m,c,source,name:c.name+'_method_'+next++,receiver:next++};if(!ms||methods.has(ms))fail(m,'duplicate method');
+        methods.set(ms,row);methods.set(m,row);c.methods.push(row);
+      }else fail(m,'unsupported native class member');
+    }
+    if(c.ctor)for(const p of c.ctor.parameters)if(p.modifiers?.length)addField(p,p.name.text,{op:'var',id:id(p.name)});
+    if(!c.fields.length)fail(n,'native class needs at least one data field');
+    classes.set(sym,c);
+  }
+  // Restrict method dispatch to exact constructor-origin const bindings
+  // (and this within a known method). Structural typing or type assertion
+  // cannot establish constructor identity.
+  function classOrigin(n,depth=0){
+    if(depth>32)return null;
+    if(ts.isParenthesizedExpression(n))return classOrigin(n.expression,depth+1);
+    if(n.kind===ts.SyntaxKind.ThisKeyword)return activeClass;
+    if(ts.isNewExpression(n)&&ts.isIdentifier(n.expression))return classes.get(resolve(n.expression))||null;
+    if(ts.isIdentifier(n)){
+      const d=resolve(n)?.valueDeclaration;
+      if(d&&ts.isVariableDeclaration(d)&&d.initializer&&(d.parent.flags&ts.NodeFlags.Const))return classOrigin(d.initializer,depth+1);
+    }
+    return null;
+  }
+  const methodOf=n=>{const sym=resolve(n);return methods.get(sym)||methods.get(sym?.valueDeclaration)||sym?.declarations?.map(d=>methods.get(d)).find(Boolean);};
+  const callMethod=n=>methods.get(checker.getResolvedSignature(n)?.declaration)||methodOf(n.expression.name);
+  let activeClass=null;
+  // Postorder is ES module dependency-before-importer initialization.
+  // Cycles are rejected in project mode; references to later declarations
+  // in a module are not evaluated and fail rather than bypassing TDZ.
+  for(const source of project?initOrder:modules){
+   const moduleId=modules.indexOf(source);
    sf=source;
    for(const n of sf.statements) {
-    if(ts.isInterfaceDeclaration(n)||ts.isTypeAliasDeclaration(n)||ts.isImportDeclaration(n))continue;
-    if(!ts.isFunctionDeclaration(n)||!n.name||!n.body||n.typeParameters||n.asteriskToken||n.modifiers?.some(m=>m.kind!==ts.SyntaxKind.ExportKeyword))fail(n,'only plain synchronous functions and type declarations are supported');
-    const sym=checker.getSymbolAtLocation(n.name);
-    if(!sym||funcs.has(sym))fail(n,'duplicate or unresolved function');
-    if(n.name.text.startsWith('__axs_mod_'))fail(n,'reserved function name');
-    funcs.set(sym,moduleId===0?n.name.text:'__axs_mod_'+moduleId+'_'+n.name.text);
+    if(ts.isInterfaceDeclaration(n)||ts.isTypeAliasDeclaration(n)||ts.isImportDeclaration(n)||ts.isExportDeclaration(n))continue;
+    if(ts.isFunctionDeclaration(n)){register(n,n.name,n,source,moduleId);continue;}
+    if(persistentClass&&source===entry&&ts.isClassDeclaration(n)&&n.name?.text===persistentClass){registerPersistent(n,source);continue;}
+    if(project&&ts.isClassDeclaration(n)){
+      // Deferring a class is only safe if class creation itself is inert.
+      // Constructor/instance fields are not executed until a new expression,
+      // which is rejected for deferred classes. Simple known class bases are
+      // allowed; computed names, decorators and static members are not.
+      if(!n.name||n.modifiers?.some(m=>![ts.SyntaxKind.ExportKeyword,ts.SyntaxKind.DefaultKeyword,ts.SyntaxKind.AbstractKeyword].includes(m.kind))||
+        n.heritageClauses?.some(h=>h.token===ts.SyntaxKind.ExtendsKeyword&&(h.types.length!==1||!ts.isIdentifier(h.types[0].expression)||!deferredClasses.has(resolve(h.types[0].expression))))||
+        n.members.some(m=>ts.isClassStaticBlockDeclaration(m)||m.name&&ts.isComputedPropertyName(m.name)||m.modifiers?.some(x=>x.kind===ts.SyntaxKind.StaticKeyword||x.kind===ts.SyntaxKind.Decorator)||m.parameters?.some(p=>p.modifiers?.some(x=>x.kind===ts.SyntaxKind.Decorator))))fail(n,'project class initialization is not proven inert');
+      deferredClasses.set(resolve(n.name),n);continue;
+    }
+    if(nativeClasses&&ts.isClassDeclaration(n)){registerClass(n,source,moduleId);continue;}
+    if(ts.isVariableStatement(n)&&(n.declarationList.flags&ts.NodeFlags.Const)&&!n.modifiers?.some(m=>m.kind!==ts.SyntaxKind.ExportKeyword)){
+      for(const d of n.declarationList.declarations){
+        if(!ts.isIdentifier(d.name)||!d.initializer)fail(d,'top-level const requires an identifier and initializer');
+        if(ts.isArrowFunction(d.initializer)){register(d.initializer,d.name,n,source,moduleId);continue;}
+        const sym=checker.getSymbolAtLocation(d.name);
+        if(!sym||constants.has(sym)||staticValues.has(sym)||funcs.has(sym))fail(d,'duplicate or unresolved top-level binding');
+        if(project){
+          const v=staticInitializer(ts,d.initializer,resolve,staticValues,builtin);
+          if(!v)fail(d,'top-level initializer is not proven inert');
+          staticValues.set(sym,v);
+          if(v.kind==='number')constants.set(sym,num(v.value));
+          if(v.kind==='boolean')constants.set(sym,{op:'bool',value:v.value});
+        }else{
+          const v=literal(d.initializer);if(!v)fail(d,'top-level constants require immutable numeric or boolean literals');constants.set(sym,v);
+        }
+      }
+      continue;
+    }
+    fail(n,'only plain synchronous functions, literal constants and type declarations are supported');
    }
+  }
+  if(persistentClass&&!persistentSpec)throw Error('persistent class not found');
+  for(const name of valueEntries)if(!rows.some(r=>r.functionName===name&&r.valueABI))throw Error('unknown or non-record value entry '+name);
+  let activeRows=rows;
+  if(entries){
+    const byName=new Map(rows.map(row=>[row.functionName,row]));
+    for(const name of entries)if(!byName.get(name)?.exported)throw Error('unknown selected entry '+name);
+    const reachable=new Set(),todo=[...entries];
+    // Every function identity referenced in selected bodies is reachable,
+    // even when its use is unsupported by the later lowering. Class bodies
+    // are emitted independently, so their dependencies are also roots.
+    function visitReferences(n){
+      if(project&&ts.isTypeNode(n))return;
+      const symbol=ts.isShorthandPropertyAssignment(n)?checker.getShorthandAssignmentValueSymbol(n):ts.isIdentifier(n)?resolve(n):null;
+      if(symbol){const target=funcs.get(symbol);if(target&&!reachable.has(target))todo.push(target);if(project&&(deferredClasses.has(symbol)||staticValues.has(symbol)&&!constants.has(symbol)))fail(n,'selected body references unsupported project state or class');}
+      ts.forEachChild(n,visitReferences);
+    }
+    if(inferJS&&!project)for(const source of modules)for(const n of source.statements)if(ts.isClassDeclaration(n)||ts.isTypeAliasDeclaration(n)||ts.isInterfaceDeclaration(n))visitReferences(n);
+    while(todo.length){
+      const name=todo.pop();if(reachable.has(name))continue;reachable.add(name);
+      const row=byName.get(name);if(!row)throw Error('invalid call graph');
+      function visitCalls(n){
+        if(ts.isCallExpression(n)&&ts.isIdentifier(n.expression)){
+          const target=funcs.get(resolve(n.expression));if(target&&!reachable.has(target))todo.push(target);
+        }
+        ts.forEachChild(n,visitCalls);
+      }
+      if(row.unsupported)fail(row.n,'selected function requires unsupported generic, generator or async semantics');
+      if(inferJS||project)visitReferences(row.n);else visitCalls(row.n.body);
+    }
+    activeRows=rows.filter(row=>reachable.has(row.functionName));
+  }
+  // Scope only noImplicitAny-family diagnostics to the closed executable
+  // slice. Do not waive type mismatches, syntax errors, module errors,
+  // top-level initialization, or any diagnostic in a selected function.
+  // The complete module graph and all top-level statements were audited
+  // above; omitted function bodies produce no executable HIR.
+  let excludedImplicitAny=0,excludedDeadBooleanArithmetic=0;
+  if(inferJS&&entries){
+    const selected=new Set(activeRows),dead=rows.filter(row=>!selected.has(row)&&row.source!==entry&&/\.(?:js|mjs|cjs)$/.test(row.source.fileName));
+    const codes=new Set([7005,7006,7008,7010,7015,7022,7023,7024,7031,7034,7053]);
+    const remaining=diagnostics.filter(d=>{
+      if(!d.file||d.start===undefined)return true;
+      const row=dead.find(row=>row.source===d.file&&d.start>=row.n.getStart(row.source)&&d.start+(d.length??0)<=row.n.end);
+      if(!row)return true;
+      if(codes.has(d.code)){excludedImplicitAny++;return false;}
+      // JS permits boolean-to-number arithmetic. Only an exact boolean
+      // operand inside a non-emitted body may exclude this diagnostic.
+      if([2362,2363].includes(d.code)&&d.start>=row.n.body.getStart(row.source)){
+        let operand=null;
+        function locate(n){
+          if(n.getStart(row.source)>d.start||n.end<d.start+(d.length??0))return;
+          if(ts.isBinaryExpression(n)){
+            const x=d.code===2362?n.left:n.right;
+            if(x.getStart(row.source)===d.start&&x.end===d.start+(d.length??0))operand=x;
+          }
+          ts.forEachChild(n,locate);
+        }
+        locate(row.n.body);
+        if(operand){const t=checker.getTypeAtLocation(operand);if(t.flags&ts.TypeFlags.BooleanLike||t.isUnion()&&t.types.every(x=>x.flags&ts.TypeFlags.BooleanLike)){excludedDeadBooleanArithmetic++;return false;}}
+      }
+      return true;
+    });
+    diagnosticFailure(remaining);
+  }
+  function returnKind(n){
+    if(n.type)return primitive(n.type)?kind(n.type):project?exactScalar(checker.getTypeFromTypeNode(n.type)):null;
+    const sig=checker.getSignatureFromDeclaration(n);
+    if(!sig)return null;
+    const t=checker.getReturnTypeOfSignature(sig);
+    if(t.flags&ts.TypeFlags.NumberLike)return 'num';
+    if(t.flags&ts.TypeFlags.BooleanLike)return 'bool';
+    return null;
+  }
+  // Flat, required scalar tuple / fresh record boundary. No identity
+  // preservation, arbitrary getters, variadic tuple or nested reference ABI.
+  const scalarType=t=>t.flags===ts.TypeFlags.Number?'num':t.flags&ts.TypeFlags.BooleanLike||t.isUnion()&&t.types.every(x=>x.flags&ts.TypeFlags.BooleanLike)?'bool':null;
+  function tupleLayout(t){
+    if(!checker.isTupleType(t))return null;
+    const elements=checker.getTypeArguments(t),flags=t.target.elementFlags;
+    if(!elements.length||elements.length>32||!flags||flags.some(f=>f!==ts.ElementFlags.Required))return null;
+    const fields=elements.map((e,i)=>({name:String(i),kind:scalarType(e)}));
+    return fields.every(f=>f.kind)?fields:null;
+  }
+  function outputLayout(n){
+    const sig=checker.getSignatureFromDeclaration(n);if(!sig)return null;
+    let t=checker.getReturnTypeOfSignature(sig),nullable=false;
+    if(t.isUnion()){
+      const types=t.types.filter(x=>!(x.flags&ts.TypeFlags.Null));
+      if(types.length!==1||types.length===t.types.length)return null;
+      nullable=true;t=types[0];
+    }
+    const tuple=tupleLayout(t);
+    if(tuple)return {kind:'tuple',fields:tuple,nullable};
+    if(!nullable&&checker.isArrayType(t)&&checker.getTypeArguments(t)[0]?.flags===ts.TypeFlags.Number)return {kind:'numeric_array',maxElements:10000000};
+    if(!(t.flags&ts.TypeFlags.Object)||checker.isArrayType(t)||checker.isTupleType(t)||checker.getSignaturesOfType(t,ts.SignatureKind.Call).length||checker.getIndexInfosOfType(t).length)return null;
+    const props=checker.getPropertiesOfType(t);
+    if(!props.length||props.length>32)return null;
+    const fields=props.map(f=>({name:f.getName(),kind:!(f.flags&ts.SymbolFlags.Optional)&&/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(f.getName())&&f.getName()!=='__proto__'?scalarType(checker.getTypeOfSymbolAtLocation(f,n)):null}));
+    return fields.every(f=>f.kind)?{kind:'record',fields,nullable}:null;
+  }
+  // A fresh dense numeric result may be streamed into a caller-owned
+  // buffer. Its logical length is independent of capacity. A short buffer
+  // receives a prefix; the logical facade retries using identical snapshots.
+  // Reject all uses that can observe array identity, elements or mutation
+  // beyond append/length, and all external borrowed input buffers.
+  function resultVector(n){
+    if(!ts.isBlock(n.body))fail(n,'dynamic result requires a block body');
+    let candidate=null,decl=null;
+    function collect(x){
+      if(x!==n&&ts.isFunctionLike(x))fail(x,'dynamic result does not permit nested functions');
+      if(ts.isReturnStatement(x)){
+        if(!x.expression||!ts.isIdentifier(x.expression))fail(x,'dynamic result must return a single local vector');
+        const s=resolve(x.expression);if(candidate&&candidate!==s)fail(x,'dynamic result requires one allocation identity');candidate=s;
+      }
+      ts.forEachChild(x,collect);
+    }
+    collect(n.body);
+    if(!candidate)fail(n,'dynamic result has no return');
+    decl=candidate.valueDeclaration;
+    if(!decl||!ts.isVariableDeclaration(decl)||!ts.isIdentifier(decl.name)||!(decl.parent.flags&ts.NodeFlags.Const)||!decl.initializer||!ts.isArrayLiteralExpression(decl.initializer)||decl.initializer.elements.length||!ts.isVariableStatement(decl.parent.parent)||decl.parent.parent.parent!==n.body)fail(n,'dynamic result requires a top-level const empty array');
+    function check(x){
+      if(ts.isIdentifier(x)&&resolve(x)===candidate){
+        const par=x.parent;
+        if(par===decl||ts.isReturnStatement(par)&&par.expression===x)return;
+        if(ts.isPropertyAccessExpression(par)&&par.expression===x&&!par.questionDotToken){
+          if(par.name.text==='length')return;
+          if(par.name.text==='push'&&ts.isCallExpression(par.parent)&&par.parent.expression===par&&!par.parent.questionDotToken&&!par.parent.typeArguments&&ts.isExpressionStatement(par.parent.parent)&&par.parent.arguments.every(a=>!ts.isSpreadElement(a)&&!!(checker.getTypeAtLocation(a).flags&ts.TypeFlags.NumberLike)))return;
+        }
+        fail(x,'dynamic result permits only direct push, length and return');
+      }
+      ts.forEachChild(x,check);
+    }
+    check(n.body);return {symbol:candidate,decl,length:next++};
+  }
+  // A nullable snapshot is encoded as presence + scalar fields. Reading
+  // its fields requires a separate, syntactic must-present control-flow
+  // check; TypeScript assertions/narrowing alone are insufficient.
+  function nullTest(n){
+    while(ts.isParenthesizedExpression(n))n=n.expression;
+    if(ts.isIdentifier(n)&&nullableRecords.has(resolve(n)))return {sym:resolve(n),yes:true};
+    if(ts.isPrefixUnaryExpression(n)&&n.operator===ts.SyntaxKind.ExclamationToken){const x=nullTest(n.operand);return x?{...x,yes:!x.yes}:null;}
+    if(ts.isBinaryExpression(n)&&[ts.SyntaxKind.EqualsEqualsEqualsToken,ts.SyntaxKind.ExclamationEqualsEqualsToken].includes(n.operatorToken.kind)){
+      const x=n.left.kind===ts.SyntaxKind.NullKeyword?n.right:n.right.kind===ts.SyntaxKind.NullKeyword?n.left:null;
+      if(x&&ts.isIdentifier(x)&&nullableRecords.has(resolve(x)))return {sym:resolve(x),yes:n.operatorToken.kind===ts.SyntaxKind.ExclamationEqualsEqualsToken};
+    }
+    return null;
+  }
+  function branchFacts(facts,test,yes){
+    const result=new Set(facts);if(test){if(test.yes===yes)result.add(test.sym);else result.delete(test.sym);}return result;
+  }
+  function condition(n){const t=nullTest(n);if(!t)return expr(n);const v=variable(nullableRecords.get(t.sym));return t.yes?v:{op:'unary',operator:'!',value:v};}
+  function checkNullable(n){
+    function read(x,facts){
+      if(ts.isPropertyAccessExpression(x)&&ts.isIdentifier(x.expression)&&nullableRecords.has(resolve(x.expression))){
+        if(!facts.has(resolve(x.expression)))fail(x,'nullable snapshot read requires dominating presence test');nullableReads.add(x);
+      }
+      if(ts.isConditionalExpression(x)){
+        read(x.condition,facts);const t=nullTest(x.condition);read(x.whenTrue,branchFacts(facts,t,true));read(x.whenFalse,branchFacts(facts,t,false));return;
+      }
+      if(ts.isFunctionLike(x))fail(x,'nullable snapshot cannot enter nested function');
+      ts.forEachChild(x,c=>read(c,facts));
+    }
+    function statement(x,facts){
+      if(ts.isBlock(x)){let current=facts;for(const child of x.statements){if(current===null)break;current=statement(child,current);}return current;}
+      if(ts.isReturnStatement(x)){if(x.expression)read(x.expression,facts);return null;}
+      if(ts.isIfStatement(x)){
+        read(x.expression,facts);const t=nullTest(x.expression),a=statement(x.thenStatement,branchFacts(facts,t,true)),b=x.elseStatement?statement(x.elseStatement,branchFacts(facts,t,false)):branchFacts(facts,t,false);
+        return a===null?b:b===null?a:new Set([...a].filter(x=>b.has(x)));
+      }
+      if(ts.isWhileStatement(x)){read(x.expression,facts);statement(x.statement,facts);return facts;}
+      if(ts.isForStatement(x)){for(const e of [x.initializer,x.condition,x.incrementor])if(e)read(e,facts);statement(x.statement,facts);return facts;}
+      read(x,facts);return facts;
+    }
+    if(ts.isBlock(n.body))statement(n.body,new Set());else read(n.body,new Set());
+  }
+  // Snapshot aggregates may be materialized for a statically resolved
+  // helper only if its parameter has no identity/mutation/escape use.
+  // Each materialization is local; no host object is reconstructed as a
+  // live reference. The independently checked HIR still validates fields.
+  function snapshotArg(e,target,i){
+    if(!ts.isIdentifier(e))return null;
+    const sym=resolve(e),tuple=tupleBindings.get(sym),record=recordBindings.get(sym);
+    if(!tuple&&!record)return null;
+    if(nullableRecords.has(sym))fail(e,'nullable snapshot helper forwarding unsupported');
+    const row=rows.find(r=>r.functionName===target),p=row?.n.parameters[i];
+    if(!p||!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken)fail(e,'snapshot helper requires a fixed plain parameter');
+    const ps=resolve(p.name);
+    const writeTarget=x=>{const par=x.parent;return ts.isBinaryExpression(par)&&par.left===x&&par.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&par.operatorToken.kind<=ts.SyntaxKind.LastAssignment||ts.isDeleteExpression(par)||ts.isPrefixUnaryExpression(par)&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(par.operator)||ts.isPostfixUnaryExpression(par);};
+    function check(x){
+      if(ts.isIdentifier(x)&&resolve(x)===ps){
+        const par=x.parent;
+        if(tuple&&ts.isElementAccessExpression(par)&&par.expression===x&&!par.questionDotToken&&fixedIndex(par.argumentExpression)&&Number(par.argumentExpression.text)<tuple.length&&!writeTarget(par))return;
+        if(ts.isPropertyAccessExpression(par)&&par.expression===x&&!par.questionDotToken&&!writeTarget(par)&&(tuple?par.name.text==='length':record.has(par.name.text)))return;
+        if(tuple&&ts.isVariableDeclaration(par)&&par.initializer===x&&ts.isArrayBindingPattern(par.name)&&par.name.elements.length<=tuple.length&&par.name.elements.every(a=>ts.isOmittedExpression(a)||ts.isIdentifier(a.name)&&!a.initializer&&!a.dotDotDotToken))return;
+        fail(x,'snapshot helper parameter identity, mutation or escape is unsupported');
+      }
+      if(ts.isFunctionLike(x))fail(x,'snapshot helper nested function not supported');
+      ts.forEachChild(x,check);
+    }
+    check(row.n.body);
+    return tuple?{op:'array',items:tuple.map(f=>variable(f.id))}:{op:'object',fields:[...record].map(([name,f])=>({name,value:variable(f.id)}))};
+  }
+  // A map followed by a Math.min/max spread over an immutable literal
+  // array is a fixed, statically enumerable read. Prove all array uses,
+  // reject arbitrary callbacks/aliases and preserve element order.
+  function mappedSpread(n){
+    if(!ts.isSpreadElement(n)||!ts.isCallExpression(n.expression))return null;
+    const call=n.expression,prop=call.expression;
+    if(!ts.isPropertyAccessExpression(prop)||prop.name.text!=='map'||!ts.isIdentifier(prop.expression)||call.arguments.length!==1||call.questionDotToken||prop.questionDotToken||call.typeArguments)return null;
+    const sym=resolve(prop.expression),d=sym?.valueDeclaration;
+    if(!d||!ts.isVariableDeclaration(d)||!(d.parent.flags&ts.NodeFlags.Const)||!d.initializer||!ts.isArrayLiteralExpression(d.initializer)||!d.initializer.elements.length||d.initializer.elements.length>32||d.initializer.elements.some(x=>ts.isOmittedExpression(x)||ts.isSpreadElement(x)))return null;
+    const callback=call.arguments[0];
+    if(!ts.isArrowFunction(callback)||callback.parameters.length!==1||!ts.isIdentifier(callback.parameters[0].name)||callback.parameters[0].initializer||callback.parameters[0].dotDotDotToken||callback.modifiers?.length||callback.typeParameters||!ts.isPropertyAccessExpression(callback.body)||callback.body.questionDotToken||!ts.isIdentifier(callback.body.expression)||resolve(callback.body.expression)!==resolve(callback.parameters[0].name)||!(checker.getTypeAtLocation(callback.body).flags&ts.TypeFlags.NumberLike))return null;
+    let owner=d;while(owner&&!ts.isFunctionLike(owner))owner=owner.parent;
+    if(!owner)return null;
+    function check(x){
+      if(ts.isIdentifier(x)&&resolve(x)===sym){
+        if(x===d.name)return;
+        const a=x.parent,c=a.parent,spread=c.parent,outer=spread.parent;
+        if(ts.isPropertyAccessExpression(a)&&a.expression===x&&a.name.text==='map'&&!a.questionDotToken&&ts.isCallExpression(c)&&c.expression===a&&!c.questionDotToken&&ts.isSpreadElement(spread)&&spread.expression===c&&ts.isCallExpression(outer)&&outer.arguments.includes(spread)&&ts.isPropertyAccessExpression(outer.expression)&&ts.isIdentifier(outer.expression.expression)&&outer.expression.expression.text==='Math'&&builtin(outer.expression.expression)&&['min','max'].includes(outer.expression.name.text))return;
+        fail(x,'mapped spread array must remain immutable and unaliased');
+      }
+      ts.forEachChild(x,check);
+    }
+    check(owner.body);
+    return d.initializer.elements.map((_,i)=>({op:'get',object:{op:'get_index',object:variable(id(prop.expression)),index:i},field:name(callback.body.name)}));
+  }
+  // Lambda lifting for nonescaping local const arrows. Explicit arguments
+  // are evaluated first, then scalar captures are read at the call site,
+  // preserving capture-by-binding semantics for synchronous direct calls.
+  // No closure identity, heap environment or general function value exists.
+  function prepareClosures(owner){
+    const local=new Map(),rows=[];
+    function scan(n){
+      if(ts.isVariableDeclaration(n)&&n.initializer&&ts.isArrowFunction(n.initializer)){
+        const a=n.initializer;
+        if(!ts.isIdentifier(n.name)||!(n.parent.flags&ts.NodeFlags.Const)||a.modifiers?.length||a.typeParameters||
+          a.parameters.some(p=>!ts.isIdentifier(p.name)||!paramType(p)||!scalarParam(p)||bufferType(paramType(p))||p.initializer||p.questionToken||p.dotDotDotToken))fail(n,'local closure requires const and scalar parameters');
+        const ret=returnKind(a);
+        if(!['num','bool'].includes(ret))fail(n,'local closure requires scalar return');
+        const expression=ts.isBlock(a.body)?a.body.statements.length===1&&ts.isReturnStatement(a.body.statements[0])?a.body.statements[0].expression:null:a.body;
+        if(!expression)fail(n,'local closure requires an expression or single return');
+        const sym=resolve(n.name),row={symbol:sym,decl:n,arrow:a,expression,ret,name:'__axs_closure_'+next++,captures:[]};
+        if(!sym||local.has(sym))fail(n,'duplicate local closure');
+        local.set(sym,row);rows.push(row);return;
+      }
+      if(n!==owner&&ts.isFunctionLike(n))return;
+      ts.forEachChild(n,scan);
+    }
+    scan(owner.body);
+    // Only direct ordinary calls of the const binding are legal. In
+    // particular, aliasing, storing, comparison, passing and returning it
+    // would observe or escape a function object and must be rejected.
+    function uses(n){
+      if(ts.isShorthandPropertyAssignment(n)&&local.has(checker.getShorthandAssignmentValueSymbol(n)))fail(n,'local closure cannot escape');
+      if(ts.isIdentifier(n)&&local.has(resolve(n))){
+        const row=local.get(resolve(n));
+        if(n!==row.decl.name){
+          const p=n.parent;
+          if(!ts.isCallExpression(p)||p.expression!==n||p.questionDotToken||p.typeArguments||n.getStart()<row.decl.end)fail(n,'local closure only supports direct calls after declaration');
+          for(let a=n.parent;a&&a!==owner;a=a.parent)if(ts.isFunctionLike(a))fail(n,'nested closure calls are unsupported');
+        }
+      }
+      ts.forEachChild(n,uses);
+    }
+    uses(owner.body);
+    for(const row of rows){
+      const params=new Set(row.arrow.parameters.map(p=>resolve(p.name))),captures=new Map();
+      function capture(n){
+        if(ts.isFunctionLike(n)||ts.isAwaitExpression(n)||ts.isYieldExpression(n)||n.kind===ts.SyntaxKind.ThisKeyword||n.kind===ts.SyntaxKind.SuperKeyword)fail(n,'unsupported nested or dynamic closure context');
+        if(ts.isIdentifier(n)&&!(ts.isPropertyAccessExpression(n.parent)&&n.parent.name===n)&&!(ts.isPropertyAssignment(n.parent)&&n.parent.name===n)){
+          const sym=resolve(n);
+          if(!params.has(sym)&&!constants.has(sym)&&!funcs.has(sym)&&!builtin(n)){
+            const d=sym?.valueDeclaration;
+            if(!d||!(ts.isVariableDeclaration(d)||ts.isParameter(d))||!ts.isIdentifier(d.name)||local.has(sym))fail(n,'closure capture must be a local scalar');
+            let parent=d.parent;while(parent&&parent!==owner&&!ts.isFunctionLike(parent))parent=parent.parent;
+            if(parent!==owner)fail(n,'closure capture must belong to the enclosing function');
+            const t=checker.getTypeAtLocation(d.name),k=t.flags&ts.TypeFlags.NumberLike?'num':(t.flags&ts.TypeFlags.BooleanLike)||t.isUnion()&&t.types.every(x=>x.flags&ts.TypeFlags.BooleanLike)?'bool':null;
+            if(!k)fail(n,'closure capture must be number or boolean');
+            captures.set(sym,{id:id(d.name),kind:k});
+          }
+        }
+        ts.forEachChild(n,capture);
+      }
+      capture(row.expression);row.captures=[...captures.values()];
+    }
+    return {local,rows};
+  }
+  // Restricted dense Map lowering. Prove the keys occupy a finite integral
+  // interval. No Map identity, iteration, escaping reference or dynamic key
+  // is accepted. Preserve order of key/value evaluation and occupancy.
+  function prepareMaps(owner){
+    const result=new Map();
+    if(!boundedMaps&&!dynamicMaps)return result;
+    function find(n){
+      if(n!==owner&&ts.isFunctionLike(n))return;
+      if(ts.isVariableDeclaration(n)&&n.initializer&&ts.isNewExpression(n.initializer)){
+        const e=n.initializer;
+        if(ts.isIdentifier(e.expression)&&(e.expression.text==='Map'||dynamicMaps&&e.expression.text==='Set')&&builtin(e.expression)){
+          const set=e.expression.text==='Set',keyKind=e.typeArguments?.[0]?.kind===ts.SyntaxKind.StringKeyword&&dynamicMaps&&finiteStringKeys?'string':'number';if(!ts.isIdentifier(n.name)||!(n.parent.flags&ts.NodeFlags.Const)||e.arguments?.length||e.typeArguments?.length!==(set?1:2)||e.typeArguments.some((t,i)=>t.kind!==(i===0&&keyKind==='string'?ts.SyntaxKind.StringKeyword:ts.SyntaxKind.NumberKeyword)))fail(n,'native collection requires numeric keys or opt-in finite string keys, numeric values');
+          result.set(resolve(n.name),{decl:n,values:next++,present:next++,size:next++,head:next++,capacity:1,dynamic:dynamicMaps,set,keyKind});
+        }
+      }
+      ts.forEachChild(n,find);
+    }
+    find(owner);
+    function keyBound(n,depth=0){
+      if(depth>8)fail(n,'bounded Map key alias depth');
+      while(ts.isParenthesizedExpression(n))n=n.expression;
+      if(ts.isNumericLiteral(n)){const x=Number(n.text);if(Number.isSafeInteger(x)&&x>=0&&x<4096)return x+1;}
+      if(ts.isIdentifier(n)){
+        const d=resolve(n)?.valueDeclaration;
+        if(d&&ts.isVariableDeclaration(d)&&d.initializer&&(d.parent.flags&ts.NodeFlags.Const))return keyBound(d.initializer,depth+1);
+      }
+      if(ts.isBinaryExpression(n)&&n.operatorToken.kind===ts.SyntaxKind.PercentToken&&ts.isIdentifier(n.left)&&ts.isNumericLiteral(n.right)){
+        const k=Number(n.right.text),sym=resolve(n.left),d=sym?.valueDeclaration,loop=d?.parent?.parent;
+        if(Number.isSafeInteger(k)&&k>0&&k<=4096&&d&&ts.isVariableDeclaration(d)&&d.initializer&&ts.isNumericLiteral(d.initializer)&&Number(d.initializer.text)===0&&loop&&ts.isForStatement(loop)&&loop.initializer===d.parent&&d.parent.declarations.length===1&&loop.incrementor&&(ts.isPostfixUnaryExpression(loop.incrementor)||ts.isPrefixUnaryExpression(loop.incrementor))&&loop.incrementor.operator===ts.SyntaxKind.PlusPlusToken&&resolve(loop.incrementor.operand)===sym){
+          // The modulo expression must execute in the induction variable's
+          // loop body; no other write to that binding is allowed.
+          let ancestor=n;while(ancestor&&ancestor!==loop.statement)ancestor=ancestor.parent;
+          if(!ancestor)fail(n,'bounded Map key must be inside induction loop');
+          let safe=true;
+          function scan(x){
+            if(ts.isIdentifier(x)&&resolve(x)===sym&&x!==d.name&&x!==loop.incrementor.operand){
+              const p=x.parent;
+              if((ts.isBinaryExpression(p)&&p.left===x&&p.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&p.operatorToken.kind<=ts.SyntaxKind.LastAssignment)||((ts.isPrefixUnaryExpression(p)||ts.isPostfixUnaryExpression(p))&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(p.operator)))safe=false;
+            }
+            ts.forEachChild(x,scan);
+          }
+          scan(loop);if(safe)return k;
+        }
+      }
+      fail(n,'bounded Map key requires literal or nonnegative canonical induction modulo literal <=4096');
+    }
+    function uses(n){
+      if(ts.isIdentifier(n)&&result.has(resolve(n))){
+        const m=result.get(resolve(n));if(n!==m.decl.name){
+          const p=n.parent;
+          if(!ts.isPropertyAccessExpression(p)||p.expression!==n||p.questionDotToken)fail(n,'bounded Map cannot escape');
+          if(p.name.text!=='size'){
+            const c=p.parent;
+            const method=p.name.text,allowed=m.dynamic?(m.set?['add','has','delete','clear']:['set','get','has','delete','clear']):['set','get','delete'];
+            if(!ts.isCallExpression(c)||c.expression!==p||c.questionDotToken||c.typeArguments||!allowed.includes(method)||c.arguments.length!==(method==='set'?2:method==='clear'?0:1)||c.arguments.some(ts.isSpreadElement))fail(p,'unsupported native collection operation');
+            if(p.name.text==='get'){
+              if(!ts.isBinaryExpression(c.parent)||c.parent.left!==c||c.parent.operatorToken.kind!==ts.SyntaxKind.QuestionQuestionToken)fail(c,'bounded Map get requires explicit nullish fallback');
+            }else if((!m.dynamic||['set','add','clear'].includes(method))&&!ts.isExpressionStatement(c.parent))fail(c,'collection mutation must be a standalone statement');
+            if(!m.dynamic)m.capacity=Math.max(m.capacity,keyBound(c.arguments[0]));
+          }else if(ts.isBinaryExpression(p.parent)&&p.parent.left===p&&p.parent.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&p.parent.operatorToken.kind<=ts.SyntaxKind.LastAssignment)fail(p,'Map size is readonly');
+        }
+      }
+      ts.forEachChild(n,uses);
+    }
+    uses(owner);return result;
+  }
+  // Only closed literal strings are represented by injective numeric IDs.
+  // No general coercion, concatenation, indexing, string ABI, or mutable
+  // aliases. IDs cannot be observed as user values.
+  function mapKey(n,m,depth=0){
+    if(m.keyKind!=='string')return expr(n);
+    if(depth>32)fail(n,'finite string key depth');
+    if(ts.isParenthesizedExpression(n))return mapKey(n.expression,m,depth+1);
+    if(ts.isStringLiteral(n)||ts.isNoSubstitutionTemplateLiteral(n)){
+      if(!stringKeys.has(n.text))stringKeys.set(n.text,stringKeys.size+1);
+      return num(stringKeys.get(n.text));
+    }
+    if(ts.isConditionalExpression(n))return {op:'conditional',cond:expr(n.condition),yes:mapKey(n.whenTrue,m,depth+1),no:mapKey(n.whenFalse,m,depth+1)};
+    fail(n,'string key requires closed literal or conditional literal domain');
+  }
+  const mapCall=n=>ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)?maps.get(resolve(n.expression.expression)):null;
+  const variable=id=>({op:'var',id});
+  // G19: local immutable finite discriminated records. Every alternative
+  // is normalized to a single shape, with a private numeric tag and dummy
+  // scalar slots for absent fields. The latter are never observable: the
+  // source checker must narrow each field read, and the binding cannot
+  // escape, be mutated, enumerated or used as an object value.
+  const scalarKind=t=>t.flags&ts.TypeFlags.NumberLike?'num':(t.flags&ts.TypeFlags.BooleanLike)||t.isUnion()&&t.types.every(x=>x.flags&ts.TypeFlags.BooleanLike)?'bool':null;
+  const zeroKind=k=>k==='num'?num(0):{op:'bool',value:false};
+  const stringId=v=>{if(!stringKeys.has(v))stringKeys.set(v,stringKeys.size+1);return num(stringKeys.get(v));};
+  const stringLiteral=n=>ts.isStringLiteral(n)||ts.isNoSubstitutionTemplateLiteral(n);
+  function prepareUnions(owner){
+    const out=new Map();if(!graphNumeric||!finiteStringKeys)return out;
+    const safeKey=k=>/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(k)&&!['__proto__','constructor','prototype'].includes(k)&&!k.startsWith(optionalPrefix);
+    function scan(n){
+      if(n!==owner&&ts.isFunctionLike(n))return;
+      if(ts.isVariableDeclaration(n)&&ts.isIdentifier(n.name)&&n.initializer&&(n.parent.flags&ts.NodeFlags.Const)){
+        // Declared type, not initializer flow type, determines the family.
+        const t=n.type?checker.getTypeFromTypeNode(n.type):checker.getTypeAtLocation(n.name);
+        if(t.isUnion()&&t.types.length>=2&&t.types.length<=16&&t.types.every(x=>x.flags&ts.TypeFlags.Object)){
+          const variants=t.types.map(x=>new Map(checker.getPropertiesOfType(x).map(p=>[p.getName(),{p,t:checker.getTypeOfSymbolAtLocation(p,n)}])));
+          const keys=[...variants[0].keys()].filter(k=>safeKey(k)&&variants.every(v=>v.has(k)&&!(v.get(k).p.flags&ts.SymbolFlags.Optional)&&v.get(k).t.flags&ts.TypeFlags.StringLiteral));
+          const tag=keys.find(k=>new Set(variants.map(v=>v.get(k).t.value)).size===variants.length);
+          if(tag){
+            const all=new Map([[tag,'num']]),byTag=new Map();
+            for(const v of variants){
+              const fields=new Map();
+              for(const [k,p] of v){if(!safeKey(k)||p.p.flags&ts.SymbolFlags.Optional)fail(n,'finite union requires required plain scalar fields');if(k===tag)continue;const kind=scalarKind(p.t);if(!kind||all.has(k)&&all.get(k)!==kind)fail(n,'finite union field must have consistent scalar kind');fields.set(k,kind);all.set(k,kind);}
+              byTag.set(v.get(tag).t.value,fields);
+            }
+            if(all.size>32)fail(n,'finite union shape limit');
+            out.set(resolve(n.name),{decl:n,id:id(n.name),tag,all,byTag});
+          }
+        }
+      }ts.forEachChild(n,scan);
+    }scan(owner.body);
+    function uses(n){
+      if(ts.isShorthandPropertyAssignment(n)&&out.has(checker.getShorthandAssignmentValueSymbol(n)))fail(n,'finite union cannot escape');
+      if(ts.isIdentifier(n)&&out.has(resolve(n))&&n!==out.get(resolve(n)).decl.name){
+        const u=out.get(resolve(n)),p=n.parent,q=p.parent;
+        if(!ts.isPropertyAccessExpression(p)||p.expression!==n||p.questionDotToken||!u.all.has(p.name.text))fail(n,'finite union identity, alias or escape unsupported');
+        for(let a=p.parent;a&&a!==owner;a=a.parent)if(ts.isFunctionLike(a))fail(n,'finite union closure escape unsupported');
+        if(ts.isDeleteExpression(q)||ts.isBinaryExpression(q)&&q.left===p&&q.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&q.operatorToken.kind<=ts.SyntaxKind.LastAssignment||(ts.isPrefixUnaryExpression(q)||ts.isPostfixUnaryExpression(q))&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(q.operator))fail(p,'finite union fields are immutable');
+        if(p.name.text===u.tag){
+          if(!ts.isBinaryExpression(q)||!['===','!=='].includes(q.operatorToken.getText(sf))||!stringLiteral(q.left===p?q.right:q.left))fail(p,'finite union tag supports strict literal comparison only');
+        }else{
+          const type=checker.getTypeAtLocation(p.expression),parts=type.isUnion()?type.types:[type];
+          if(!parts.every(v=>{const d=checker.getPropertyOfType(v,u.tag);if(!d)return false;const dt=checker.getTypeOfSymbolAtLocation(d,p);return !!(dt.flags&ts.TypeFlags.StringLiteral)&&u.byTag.get(dt.value)?.has(p.name.text);}))fail(p,'finite union field requires discriminant narrowing');
+        }
+      }ts.forEachChild(n,uses);
+    }uses(owner.body);return out;
+  }
+  function unionAccess(n){
+    return ts.isPropertyAccessExpression(n)&&ts.isIdentifier(n.expression)?unions.get(resolve(n.expression)):null;
+  }
+  function unionValue(n,u){
+    if(ts.isParenthesizedExpression(n))return unionValue(n.expression,u);
+    if(ts.isConditionalExpression(n))return {op:'conditional',cond:expr(n.condition),yes:unionValue(n.whenTrue,u),no:unionValue(n.whenFalse,u)};
+    if(!ts.isObjectLiteralExpression(n))fail(n,'finite union initializer requires literal or conditional literals');
+    const fields=[],seen=new Set(),tag=n.properties.find(p=>ts.isPropertyAssignment(p)&&name(p.name)===u.tag);
+    if(!tag||!stringLiteral(tag.initializer)||!u.byTag.has(tag.initializer.text))fail(n,'finite union literal tag required');
+    const shape=u.byTag.get(tag.initializer.text);
+    for(const p of n.properties){
+      if(!ts.isPropertyAssignment(p)&&!ts.isShorthandPropertyAssignment(p))fail(p,'finite union literal data fields required');
+      const k=name(p.name);if(seen.has(k)||k!==u.tag&&!shape.has(k))fail(p,'finite union literal has unexpected or duplicate field');seen.add(k);
+      if(k===u.tag){if(p!==tag)fail(p,'invalid finite union tag');fields.push({name:k,value:stringId(tag.initializer.text)});}
+      else if(ts.isPropertyAssignment(p))fields.push({name:k,value:expr(p.initializer)});
+      else {if(p.objectAssignmentInitializer)fail(p,'invalid shorthand');fields.push({name:k,value:{op:'var',id:id(p,true)}});}
+    }
+    if(seen.size!==shape.size+1)fail(n,'finite union literal missing field');
+    for(const [k,kind] of u.all)if(!seen.has(k))fields.push({name:k,value:zeroKind(kind)});
+    return {op:'object',fields};
+  }
+  const loadMap=(id,key)=>({op:'index_or',object:variable(id),index:key,fallback:num(0)});
+  const occupied=(m,key)=>({op:'binary',operator:'!==',left:loadMap(m.present,key),right:num(0)});
+  function unassert(n){while(ts.isParenthesizedExpression(n)||ts.isNonNullExpression(n))n=n.expression;return n;}
+  const narrowKinds={Uint8Array:'to_u8',Uint16Array:'to_u16',Uint32Array:'to_u32',Int8Array:'to_i8',Int16Array:'to_i16',Int32Array:'to_i32',Float32Array:'to_f32'};
+  const convert=(op,value)=>({op:'unary',operator:op,value});
+  function prepareNarrow(owner){
+    const out=new Map();if(!narrowArrays)return out;
+    function scan(n){
+      if(n!==owner&&ts.isFunctionLike(n))return;
+      if(ts.isVariableDeclaration(n)&&n.initializer&&ts.isNewExpression(n.initializer)&&ts.isIdentifier(n.initializer.expression)&&Object.hasOwn(narrowKinds,n.initializer.expression.text)&&builtin(n.initializer.expression)){
+        const e=n.initializer,arg=e.arguments?.[0];
+        if(!ts.isIdentifier(n.name)||!(n.parent.flags&ts.NodeFlags.Const)||e.typeArguments||e.arguments?.length!==1||!arg)fail(n,'narrow typed array requires local const and fixed length or literal');
+        const len=fixedIndex(arg)?Number(arg.text):ts.isArrayLiteralExpression(arg)&&arg.elements.length<=4096&&!arg.elements.some(e=>ts.isOmittedExpression(e)||ts.isSpreadElement(e))?arg.elements.length:null;
+        if(len===null)fail(n,'narrow typed array requires fixed length or dense literal');
+        out.set(resolve(n.name),{decl:n,op:narrowKinds[e.expression.text],len});
+      }
+      ts.forEachChild(n,scan);
+    }scan(owner.body);
+    function uses(n){
+      if(ts.isIdentifier(n)&&out.has(resolve(n))){
+        const a=out.get(resolve(n));if(n!==a.decl.name){
+          const p=n.parent;
+          if(ts.isElementAccessExpression(p)&&p.expression===n&&!p.questionDotToken){
+            const parent=p.parent,write=ts.isBinaryExpression(parent)&&parent.left===p&&parent.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&parent.operatorToken.kind<=ts.SyntaxKind.LastAssignment;
+            if(write&&(!fixedIndex(p.argumentExpression)||Number(p.argumentExpression.text)>=a.len||parent.operatorToken.kind!==ts.SyntaxKind.EqualsToken))fail(p,'narrow typed array write requires fixed in-bounds assignment');
+            if((ts.isPrefixUnaryExpression(parent)||ts.isPostfixUnaryExpression(parent))&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(parent.operator))fail(p,'unsupported typed array update');
+            if(ts.isDeleteExpression(parent))fail(p,'typed array delete unsupported');
+          }else if(ts.isPropertyAccessExpression(p)&&p.expression===n&&p.name.text==='length'&&!p.questionDotToken){
+            if(ts.isBinaryExpression(p.parent)&&p.parent.left===p&&p.parent.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&p.parent.operatorToken.kind<=ts.SyntaxKind.LastAssignment)fail(p,'length is readonly');
+          }else fail(n,'narrow typed array identity, alias, method or view escape unsupported');
+          for(let q=n.parent;q&&q!==owner;q=q.parent)if(ts.isFunctionLike(q))fail(n,'narrow array cannot escape into closure');
+        }
+      }ts.forEachChild(n,uses);
+    }uses(owner.body);return out;
+  }
+  // Fixed, nonescaping DataView over a fresh ArrayBuffer. The physical
+  // byte cells are existing verified fixed-array numeric storage. Integer
+  // byte conversions use exact binary64 arithmetic and existing ToUint ops.
+  const viewKinds={Int8:1,Uint8:1,Int16:2,Uint16:2,Int32:4,Uint32:4};
+  function viewCall(n,table=views){
+    if(!ts.isCallExpression(n)||!ts.isPropertyAccessExpression(n.expression)||!ts.isIdentifier(n.expression.expression))return null;
+    const v=table.get(resolve(n.expression.expression));if(!v)return null;if(v.kind!=='view')fail(n,'ArrayBuffer methods unsupported');
+    const method=n.expression.name.text,m=/^(get|set)(Int8|Uint8|Int16|Uint16|Int32|Uint32)$/.exec(method);
+    if(!m||n.questionDotToken||n.expression.questionDotToken||n.typeArguments||n.arguments.some(ts.isSpreadElement))fail(n,'unsupported DataView operation');
+    const write=m[1]==='set',width=viewKinds[m[2]],base=write?2:1,args=n.arguments;
+    if(args.length<base||args.length>base+(width>1?1:0)||!fixedIndex(args[0]))fail(n,'DataView requires fixed offset and optional literal endian');
+    const offset=Number(args[0].text),endian=args[base];
+    if(offset+width>v.len)fail(n,'DataView access out of bounds');
+    if(endian&&endian.kind!==ts.SyntaxKind.TrueKeyword&&endian.kind!==ts.SyntaxKind.FalseKeyword)fail(n,'DataView endian must be boolean literal');
+    if(write&&!ts.isExpressionStatement(n.parent))fail(n,'DataView setter must be a statement');
+    return {...v,write,width,signed:m[2].startsWith('Int'),offset,little:endian?.kind===ts.SyntaxKind.TrueKeyword};
+  }
+  function viewProperty(n,table=views){
+    if(!ts.isPropertyAccessExpression(n)||!ts.isIdentifier(n.expression))return null;
+    const v=table.get(resolve(n.expression));if(!v)return null;
+    if(n.questionDotToken||!['byteLength',...(v.kind==='view'?['byteOffset']:[])].includes(n.name.text))return null;
+    const p=n.parent;if(ts.isBinaryExpression(p)&&p.left===n&&p.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&p.operatorToken.kind<=ts.SyntaxKind.LastAssignment||ts.isDeleteExpression(p)||(ts.isPostfixUnaryExpression(p)||ts.isPrefixUnaryExpression(p))&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(p.operator))fail(n,'readonly binary view property');
+    return num(n.name.text==='byteLength'?v.len:v.base);
+  }
+  function prepareViews(owner){
+    const out=new Map();if(!narrowArrays)return out;
+    const isCtor=(n,k)=>n&&ts.isNewExpression(n)&&ts.isIdentifier(n.expression)&&n.expression.text===k&&builtin(n.expression);
+    const bufferLen=(n)=>{const len=n.arguments?.[0];if(n.typeArguments||n.arguments?.length!==1||!len||!fixedIndex(len)||Number(len.text)===0)fail(n,'ArrayBuffer requires fixed nonempty length');return Number(len.text);};
+    const localConst=n=>ts.isIdentifier(n.name)&&(n.parent.flags&ts.NodeFlags.Const);
+    function scan(n){
+      if(n!==owner&&ts.isFunctionLike(n))return;
+      if(ts.isVariableDeclaration(n)&&n.initializer){
+        const e=n.initializer;
+        if(isCtor(e,'ArrayBuffer')){
+          if(!localConst(n))fail(n,'ArrayBuffer requires local const');
+          const len=bufferLen(e);out.set(resolve(n.name),{kind:'buffer',decl:n,id:id(n.name),len,base:0,owns:true,storageLen:len});
+        }else if(isCtor(e,'DataView')){
+          const buf=e.arguments?.[0];
+          if(!localConst(n)||e.typeArguments||!e.arguments||e.arguments.length<1||e.arguments.length>3)fail(n,'DataView requires local const and fixed buffer slice');
+          const backing=isCtor(buf,'ArrayBuffer')?{id:id(n.name),len:bufferLen(buf),owns:true}:ts.isIdentifier(buf)?out.get(resolve(buf)):null;
+          if(!backing||backing.kind&&backing.kind!=='buffer')fail(n,'DataView requires fresh or local fixed ArrayBuffer');
+          const offset=e.arguments[1],length=e.arguments[2];if(offset&&!fixedIndex(offset)||length&&!fixedIndex(length))fail(n,'DataView slice must use fixed integer offset/length');
+          const base=offset?Number(offset.text):0,len=length?Number(length.text):backing.len-base;
+          if(base>backing.len||len<0||base+len>backing.len)fail(n,'DataView slice out of bounds');
+          out.set(resolve(n.name),{kind:'view',decl:n,id:backing.id,len,base,owns:!backing.kind,storageLen:backing.len});
+        }
+      }ts.forEachChild(n,scan);
+    }scan(owner.body);
+    function uses(n){
+      if(ts.isIdentifier(n)&&out.has(resolve(n))){
+        const v=out.get(resolve(n));if(n!==v.decl.name){
+          const p=n.parent,q=p.parent;
+          if(v.kind==='buffer'&&isCtor(p,'DataView')&&p.arguments?.[0]===n&&ts.isVariableDeclaration(q)&&out.get(resolve(q.name))?.kind==='view'){/* verified slice shares backing storage */}
+          else if(ts.isPropertyAccessExpression(p)&&p.expression===n&&(viewProperty(p,out)||ts.isCallExpression(q)&&q.expression===p&&viewCall(q,out))){/* fixed view access */}
+          else fail(n,'binary buffer/view alias, escape or property unsupported');
+          for(let k=n.parent;k&&k!==owner;k=k.parent)if(ts.isFunctionLike(k))fail(n,'binary buffer/view cannot escape into closure');
+        }
+      }ts.forEachChild(n,uses);
+    }uses(owner.body);return out;
+  }
+  const arith=(operator,left,right)=>({op:'binary',operator,left,right});
+  function readView(v){
+    let result=num(0);
+    for(let k=0;k<v.width;k++){
+      const byte={op:'get_index',object:variable(v.id),index:v.base+v.offset+(v.little?k:v.width-1-k)};
+      result=arith('+',result,arith('*',byte,num(256**k)));
+    }
+    return v.signed?convert('to_i'+(v.width*8),result):result;
+  }
+  function writeView(n,v){
+    const value=next++,body=[node(n,{op:'let',id:value,mutable:false,value:convert('to_u32',expr(n.arguments[1]))})];
+    for(let k=0;k<v.width;k++)body.push(node(n,{op:'set_index',object:variable(v.id),index:v.base+v.offset+(v.little?k:v.width-1-k),value:convert('to_u8',arith('/',variable(value),num(256**k)))}));
+    return node(n,{op:'block',body});
+  }
+  // Dense numeric dynamic arrays: local identity is not exposed; only
+  // push, pop with nullish fallback, indexed fallback, length and pure
+  // scalar reduction are initially supported. Reject holes/aliases.
+  function prepareVectors(owner){
+    const out=new Map();if(!nativeVectors)return out;
+    function scan(n){
+      if(n!==owner&&ts.isFunctionLike(n))return;
+      if(ts.isVariableDeclaration(n)&&ts.isIdentifier(n.name)&&n.initializer&&ts.isArrayLiteralExpression(n.initializer)&&(n.parent.flags&ts.NodeFlags.Const)){
+        const t=checker.getTypeAtLocation(n.name);const element=checker.isArrayType(t)?checker.getTypeArguments(t)[0]:null;
+        if(element&&(element.flags&ts.TypeFlags.Number)&&!n.initializer.elements.some(e=>ts.isOmittedExpression(e)||ts.isSpreadElement(e)))out.set(resolve(n.name),{decl:n,id:id(n.name),used:false,fixedLen:n.initializer.elements.length});
+      }ts.forEachChild(n,scan);
+    }scan(owner.body);
+    // Opt into dynamic storage only when a supported dynamic method is used.
+    function mark(n){if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)){
+      const v=out.get(resolve(n.expression.expression));if(v&&['push','pop','reduce','sort'].includes(n.expression.name.text)){v.used=true;if(['push','pop'].includes(n.expression.name.text))v.fixedLen=null;}
+    }if(ts.isForOfStatement(n)&&ts.isIdentifier(n.expression)){const v=out.get(resolve(n.expression));if(v)v.used=true;}ts.forEachChild(n,mark);}mark(owner.body);
+    for(const [k,v] of out)if(!v.used)out.delete(k);
+    function uses(n){
+      if(ts.isIdentifier(n)&&out.has(resolve(n))){
+        const a=out.get(resolve(n));if(n!==a.decl.name){
+          const p=n.parent;
+          if(ts.isForOfStatement(p)&&p.expression===n&&!p.awaitModifier){/* local dense iterator */}
+          else if(ts.isElementAccessExpression(p)&&p.expression===n&&!p.questionDotToken){
+            const q=p.parent;
+            if(ts.isBinaryExpression(q)&&q.left===p&&q.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&q.operatorToken.kind<=ts.SyntaxKind.LastAssignment||ts.isDeleteExpression(q)||(ts.isPrefixUnaryExpression(q)||ts.isPostfixUnaryExpression(q))&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(q.operator))fail(p,'vector indexed writes unsupported');
+            if(!(a.fixedLen!==null&&fixedIndex(p.argumentExpression)&&Number(p.argumentExpression.text)<a.fixedLen)&&(!ts.isBinaryExpression(q)||q.left!==p||q.operatorToken.kind!==ts.SyntaxKind.QuestionQuestionToken))fail(p,'vector indexed read needs explicit nullish fallback or proven fixed index');
+          }else if(ts.isPropertyAccessExpression(p)&&p.expression===n&&!p.questionDotToken){
+            const q=p.parent,method=p.name.text;
+            if(method==='length'){
+              if(ts.isBinaryExpression(q)&&q.left===p&&q.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&q.operatorToken.kind<=ts.SyntaxKind.LastAssignment)fail(p,'vector length write unsupported');
+              if((ts.isPostfixUnaryExpression(q)||ts.isPrefixUnaryExpression(q))&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(q.operator))fail(p,'vector length update unsupported');
+            }else{
+              if(!ts.isCallExpression(q)||q.expression!==p||q.questionDotToken||q.typeArguments||q.arguments.some(ts.isSpreadElement)||!['push','pop','reduce','sort'].includes(method))fail(p,'unsupported vector method');
+              if(method==='push'&&!ts.isExpressionStatement(q.parent))fail(q,'vector push currently requires statement call');
+              if(method==='pop'&&(q.arguments.length!==0||!ts.isExpressionStatement(q.parent)&&(!ts.isBinaryExpression(q.parent)||q.parent.left!==q||q.parent.operatorToken.kind!==ts.SyntaxKind.QuestionQuestionToken)))fail(q,'vector pop needs explicit nullish fallback or discarded result');
+              if(method==='reduce'&&(q.arguments.length!==2||!ts.isArrowFunction(q.arguments[0])))fail(q,'vector reduce requires scalar arrow and explicit initial value');
+              if(method==='sort'&&(!ts.isExpressionStatement(q.parent)||q.arguments.length!==1||!ts.isArrowFunction(q.arguments[0])))fail(q,'vector sort requires discarded result and numeric comparator');
+            }
+          }else fail(n,'dynamic vector alias, escape or iteration unsupported');
+          for(let q=n.parent;q&&q!==owner;q=q.parent)if(ts.isFunctionLike(q))fail(n,'dynamic vector cannot escape into closure');
+        }
+      }ts.forEachChild(n,uses);
+    }uses(owner.body);return out;
+  }
+  const vectorCall=n=>ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)?vectors.get(resolve(n.expression.expression)):null;
+  function sortDirection(n){
+    if(n.modifiers?.length||n.typeParameters||n.parameters.length!==2||n.parameters.some(p=>!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken||paramKind(p)!=='num'))fail(n,'sort requires two numeric comparator parameters');
+    let b=ts.isBlock(n.body)?n.body.statements.length===1&&ts.isReturnStatement(n.body.statements[0])?n.body.statements[0].expression:null:n.body;
+    while(b&&ts.isParenthesizedExpression(b))b=b.expression;
+    if(!b||!ts.isBinaryExpression(b)||b.operatorToken.kind!==ts.SyntaxKind.MinusToken||!ts.isIdentifier(b.left)||!ts.isIdentifier(b.right))fail(n,'sort only supports a-b or b-a comparator');
+    const a=resolve(n.parameters[0].name),z=resolve(n.parameters[1].name),l=resolve(b.left),r=resolve(b.right);
+    if(l===a&&r===z)return false;if(l===z&&r===a)return true;
+    fail(n,'sort only supports a-b or b-a comparator');
+  }
+  function reduceCallback(n){
+    if(n.modifiers?.length||n.typeParameters||n.parameters.length!==2||n.parameters.some(p=>!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken||paramKind(p)!=='num'))fail(n,'reduce callback requires two numeric parameters');
+    const b=ts.isBlock(n.body)?n.body.statements.length===1&&ts.isReturnStatement(n.body.statements[0])?n.body.statements[0].expression:null:n.body;
+    if(!b||returnKind(n)!=='num')fail(n,'reduce callback requires scalar numeric expression');
+    const params=new Set(n.parameters.map(p=>resolve(p.name)));
+    // No captures, calls, property reads, mutation or allocation. The
+    // independently audited scalar HIR can be called once per dense item.
+    function check(x){
+      if(ts.isIdentifier(x)){if(!params.has(resolve(x)))fail(x,'reduce callback cannot capture');return;}
+      if(ts.isNumericLiteral(x)||x.kind===ts.SyntaxKind.TrueKeyword||x.kind===ts.SyntaxKind.FalseKeyword)return;
+      if(ts.isParenthesizedExpression(x))return check(x.expression);
+      if(ts.isPrefixUnaryExpression(x)&&[ts.SyntaxKind.MinusToken,ts.SyntaxKind.ExclamationToken,ts.SyntaxKind.TildeToken].includes(x.operator))return check(x.operand);
+      if(ts.isBinaryExpression(x)&&['+','-','*','/','%','<','>','<=','>=','===','!==','&&','||','**','&','|','^','<<','>>','>>>'].includes(x.operatorToken.getText(sf))){check(x.left);check(x.right);return;}
+      if(ts.isConditionalExpression(x)){check(x.condition);check(x.whenTrue);check(x.whenFalse);return;}
+      fail(x,'reduce callback must be pure scalar expression');
+    }check(b);
+    const name='__axs_vec_reduce_'+next++;vectorCallbacks.push({name,exported:false,params:n.parameters.map(p=>({id:id(p.name),kind:'num'})),ret:'num',body:[{span:span(b),op:'return',value:expr(b)}]});return name;
+  }
+  function recordView(n){
+    n=unassert(n);
+    if(ts.isIdentifier(n))return recordViews.get(resolve(n))||null;
+    if(ts.isElementAccessExpression(n)&&!n.questionDotToken&&ts.isIdentifier(n.expression)){
+      const a=recordArrays.get(resolve(n.expression));
+      if(a)return {array:a,index:expr(n.argumentExpression)};
+    }
+    return null;
+  }
+  // Persistent state operations use only existing verified buffer loads,
+  // stores and scalar control flow. An invalid logical row becomes a
+  // checked record-load failure, not a fabricated value.
+  const pThis=n=>!!activePersistent&&ts.isPropertyAccessExpression(n)&&!n.questionDotToken&&n.expression.kind===ts.SyntaxKind.ThisKeyword;
+  const pVector=n=>pThis(n)&&n.name.text===activePersistent.spec.vector.name;
+  const pField=n=>pThis(n)?activePersistent.spec.fields.find(f=>f.name===n.name.text):null;
+  const pLength=n=>!!activePersistent&&ts.isPropertyAccessExpression(n)&&!n.questionDotToken&&n.name.text==='length'&&pVector(n.expression);
+  function pCall(n){return activePersistent&&ts.isCallExpression(n)&&!n.questionDotToken&&!n.typeArguments&&ts.isPropertyAccessExpression(n.expression)&&!n.expression.questionDotToken&&pVector(n.expression.expression)?n.expression.name.text:null;}
+  const pHeader=()=>variable(activePersistent.header),pData=()=>variable(activePersistent.data);
+  const pHeaderRead=i=>({op:'record_load',buffer:pHeader(),index:num(i),stride:1,field:0});
+  const pCount=()=>activePersistent.countId===null?pHeaderRead(activePersistent.spec.countOffset):variable(activePersistent.countId);
+  const pCapacity=()=>arith('/',{op:'get',object:pData(),field:'length'},num(activePersistent.spec.vector.width));
+  const pCountSet=(n,value)=>{
+    const id=activePersistent.countId,write=v=>node(n,{op:'set_dynamic_index',object:pHeader(),index:num(activePersistent.spec.countOffset),value:v});
+    return id===null?write(value):node(n,{op:'block',body:[node(n,{op:'assign',id,value}),write(variable(id))]});
+  };
+  const pAsNumber=v=>({op:'conditional',cond:v,yes:num(1),no:num(0)});
+  const pRowIndex=i=>({op:'conditional',cond:arith('&&',arith('>=',structuredClone(i),num(0)),arith('<',structuredClone(i),pCount())),yes:structuredClone(i),no:num(-1)});
+  const pReadAt=(i,k)=>({op:'record_load',buffer:pData(),index:i,stride:activePersistent.spec.vector.width,field:k});
+  const pRead=(i,k)=>pReadAt(pRowIndex(i),k);
+  // A sequence of scalar reads of one record cannot change its header or
+  // backing extent. Materialize the checked logical row index exactly
+  // once; the CIR LLVM emitter shares the dominating physical bounds
+  // check for all fields on that SSA register. No hoist across writes.
+  function pRowReads(n,i,shape){
+    if(!persistentRowCoalesce)return {prefix:[],values:shape.map((_,k)=>pRead(i,k))};
+    const row=next++;
+    return {prefix:[node(n,{op:'let',id:row,mutable:false,value:pRowIndex(i)})],values:shape.map((_,k)=>pReadAt(variable(row),k))};
+  }
+  const pWrite=(n,i,k,v)=>node(n,{op:'set_dynamic_index',object:pData(),index:arith('+',arith('*',structuredClone(i),num(activePersistent.spec.vector.width)),num(k)),value:v});
+  function pRecordShape(n){
+    const t=checker.getTypeAtLocation(n),props=checker.getPropertiesOfType(t);
+    if(!(t.flags&ts.TypeFlags.Object)||checker.isArrayType(t)||checker.isTupleType(t)||checker.getIndexInfosOfType(t).length||!props.length||props.length>32)return null;
+    const fields=props.map(f=>({name:f.getName(),kind:checker.getTypeOfSymbolAtLocation(f,n).flags===ts.TypeFlags.Number&&!(f.flags&ts.SymbolFlags.Optional)&&/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(f.getName())&&f.getName()!=='__proto__'?'num':null}));
+    return fields.every(f=>f.kind)?fields:null;
+  }
+  function pBindRecord(n,sym,shape,values,mutable){
+    const fields=new Map(shape.map(f=>[f.name,{id:next++,kind:f.kind}]));
+    recordBindings.set(sym,fields);if(mutable)persistentLocals.set(sym,fields);
+    return [...fields.values()].map((f,i)=>node(n,{op:'let',id:f.id,mutable,value:values[i]}));
+  }
+  function pRecordValues(n,value,shape){
+    if(ts.isIdentifier(value)){
+      const fields=recordBindings.get(resolve(value));
+      if(fields){
+        if(fields.size!==shape.length||[...fields.keys()].some((k,i)=>k!==shape[i].name)||shape.some(f=>fields.get(f.name)?.kind!==f.kind))fail(value,'persistent record shape mismatch');
+        const i=activePersistent.paramSymbols.get(resolve(value));if(i!==undefined)persistentLogical[i].exactOwn=true;
+        return {prefix:[],values:shape.map(f=>variable(fields.get(f.name).id))};
+      }
+    }
+    // Structural TS types alone cannot prove the observable own-key layout.
+    // Admit only fresh exact literals or a resolved helper whose every
+    // return is such a literal, never a record hidden behind a narrower type.
+    const exactKeys=(v,allowSpread)=>{
+      v=unassert(v);if(!ts.isObjectLiteralExpression(v))return false;
+      const keys=[];
+      for(const p of v.properties){
+        if(ts.isSpreadAssignment(p)&&allowSpread&&ts.isIdentifier(p.expression)){
+          const f=recordBindings.get(resolve(p.expression));if(!f)return false;keys.push(...f.keys());
+        }else if((ts.isPropertyAssignment(p)||ts.isShorthandPropertyAssignment(p))&&ts.isIdentifier(p.name))keys.push(p.name.text);
+        else return false;
+      }
+      return keys.length===shape.length&&keys.every((k,i)=>k===shape[i].name);
+    };
+    let exact=exactKeys(value,true);
+    if(!exact&&ts.isCallExpression(value)&&ts.isIdentifier(value.expression)){
+      const decl=resolve(value.expression)?.valueDeclaration;
+      const body=decl?.body??decl?.initializer?.body;
+      if(body){
+        if(!ts.isBlock(body))exact=exactKeys(body,false);
+        else {let seen=0,ok=true;const visit=x=>{if(ts.isFunctionLike(x)){ok=false;return;}if(ts.isReturnStatement(x)){seen++;if(!x.expression||!exactKeys(x.expression,false))ok=false;}else ts.forEachChild(x,visit);};visit(body);exact=ok&&seen>0;}
+      }
+    }
+    if(!exact)fail(value,'persistent record requires proven exact own-key layout');
+    const tmp=next++;
+    return {prefix:[node(n,{op:'let',id:tmp,mutable:false,value:expr(value)})],values:shape.map(f=>({op:'get',object:variable(tmp),field:f.name}))};
+  }
+  function pSpread(prop){
+    if(!activePersistent||!ts.isSpreadAssignment(prop)||!ts.isIdentifier(prop.expression))return null;
+    const sym=resolve(prop.expression),fields=recordBindings.get(sym);if(!fields||nullableRecords.has(sym))fail(prop,'persistent spread requires flat snapshot record');
+    const i=activePersistent.paramSymbols.get(sym);if(i!==undefined)persistentLogical[i].exactOwn=true;
+    return [...fields].map(([name,f])=>({name,value:variable(f.id)}));
+  }
+  function pDeclaration(d,flags){
+    if(!activePersistent||!ts.isIdentifier(d.name)||!d.initializer)return null;
+    const value=unassert(d.initializer),sym=resolve(d.name),mutable=!!(flags&ts.NodeFlags.Let);
+    if(ts.isElementAccessExpression(value)&&pVector(value.expression)&&!value.questionDotToken){
+      const i=next++,shape=activePersistent.spec.vector.fields;
+      if(mutable)fail(d,'persistent row snapshots must be const');
+      const r=pRowReads(d,variable(i),shape);return [node(d,{op:'let',id:i,mutable:false,value:expr(value.argumentExpression)}),...r.prefix,...pBindRecord(d,sym,shape,r.values,false)];
+    }
+    if(pCall(value)==='reduce'){
+      if(value.arguments.length!==2)fail(value,'persistent reduce requires callback and initial value');
+      const cb=value.arguments[0];
+      if(!ts.isArrowFunction(cb)||cb.parameters.length!==2||cb.parameters.some(p=>!ts.isIdentifier(p.name)||p.initializer||p.dotDotDotToken)||ts.isBlock(cb.body)||returnKind(cb)!=='num')fail(cb,'persistent reduce requires scalar expression callback');
+      const acc=id(cb.parameters[0].name),i=next++,shape=activePersistent.spec.vector.fields,item=resolve(cb.parameters[1].name);
+      const r=pRowReads(cb,variable(i),shape),body=[...r.prefix,...pBindRecord(cb,item,shape,r.values,false)];
+      body.push(node(cb,{op:'assign',id:acc,value:expr(cb.body)}),node(d,{op:'assign',id:i,value:arith('+',variable(i),num(1))}));
+      return [node(d,{op:'let',id:acc,mutable:true,value:expr(value.arguments[1])}),node(d,{op:'let',id:i,mutable:true,value:num(0)}),node(d,{op:'while',cond:arith('<',variable(i),pCount()),body}),node(d,{op:'let',id:id(d.name),mutable,value:variable(acc)})];
+    }
+    // Scalarize mutable fresh flat record locals; all identity/alias
+    // uses are rejected by ordinary record snapshot restrictions.
+    if(mutable){
+      const shape=pRecordShape(d.name);
+      if(shape){const r=pRecordValues(d,value,shape);return [...r.prefix,...pBindRecord(d,sym,shape,r.values,true)];}
+    }
+    return null;
+  }
+  function pEffect(n){
+    if(!activePersistent)return null;
+    if(ts.isBinaryExpression(n)&&n.operatorToken.kind===ts.SyntaxKind.EqualsToken){
+      const f=pField(n.left);
+      if(f){const v=expr(n.right);return node(n,{op:'set_dynamic_index',object:pHeader(),index:num(f.offset),value:f.kind==='bool'?pAsNumber(v):v});}
+      if(pLength(n.left)){
+        if(!ts.isNumericLiteral(n.right)||Number(n.right.text)!==0)fail(n,'persistent length assignment only supports clear to zero');
+        return pCountSet(n,num(0));
+      }
+      const fields=ts.isIdentifier(n.left)?persistentLocals.get(resolve(n.left)):null;
+      if(fields){
+        const shape=[...fields].map(([name,f])=>({name,kind:f.kind})),r=pRecordValues(n,n.right,shape),temps=r.values.map(value=>({id:next++,value}));
+        return node(n,{op:'block',body:[...r.prefix,...temps.map(t=>node(n,{op:'let',id:t.id,mutable:false,value:t.value})),...[...fields.values()].map((f,i)=>node(n,{op:'assign',id:f.id,value:variable(temps[i].id)}))]});
+      }
+    }
+    const method=pCall(n),shape=activePersistent.spec.vector.fields;
+    if(method==='push'){
+      if(n.arguments.length!==1||ts.isSpreadElement(n.arguments[0]))fail(n,'persistent push requires one record');
+      const r=pRecordValues(n,n.arguments[0],shape),i=next++,temps=r.values.map(value=>({id:next++,value}));
+      return node(n,{op:'block',body:[...r.prefix,...temps.map(t=>node(n,{op:'let',id:t.id,mutable:false,value:t.value})),node(n,{op:'let',id:i,mutable:false,value:pCount()}),...temps.map((t,k)=>pWrite(n,variable(i),k,variable(t.id))),pCountSet(n,arith('+',variable(i),num(1)))]});
+    }
+    if(method==='splice'){
+      if(n.arguments.length!==2||!ts.isNumericLiteral(n.arguments[1])||Number(n.arguments[1].text)!==1)fail(n,'persistent splice requires one valid index and delete count one');
+      const arg=next++,i=next++,j=next++,end=next++,from=arith('+',variable(j),num(1));
+      let body;
+      if(persistentHeaderCache){
+        const reads=pRowReads(n,from,shape),temps=reads.values.map(value=>({id:next++,value}));
+        body=[...reads.prefix,...temps.map(t=>node(n,{op:'let',id:t.id,mutable:false,value:t.value})),...temps.map((t,k)=>pWrite(n,variable(j),k,variable(t.id)))];
+      }else body=shape.map((_,k)=>pWrite(n,variable(j),k,pRead(from,k)));
+      body.push(node(n,{op:'assign',id:j,value:arith('+',variable(j),num(1))}));
+      const v=variable(arg),integer={op:'conditional',cond:arith('===',v,structuredClone(v)),yes:{op:'unary',operator:'trunc',value:v},no:num(0)},idx=variable(i);
+      // splice(start,1): truncate, normalize negative indices, clamp;
+      // a start at or beyond length is a no-op.
+      return node(n,{op:'block',body:[node(n,{op:'let',id:arg,mutable:false,value:expr(n.arguments[0])}),node(n,{op:'let',id:i,mutable:true,value:integer}),node(n,{op:'assign',id:i,value:{op:'conditional',cond:arith('<',idx,num(0)),yes:arith('max',num(0),arith('+',pCount(),idx)),no:arith('min',pCount(),idx)}}),node(n,{op:'if',cond:arith('<',idx,pCount()),yes:[node(n,{op:'let',id:end,mutable:false,value:arith('-',pCount(),num(1))}),node(n,{op:'let',id:j,mutable:true,value:idx}),node(n,{op:'while',cond:arith('<',variable(j),variable(end)),body}),pCountSet(n,variable(end))],no:[]})]});
+    }
+    if(method)fail(n,'unsupported persistent vector operation '+method);
+    return null;
+  }
+  function pReturn(n,loop){
+    const p=activePersistent;
+    if(loop)fail(n,'persistent early return inside loop unsupported');
+    if(p.kind==='void'){if(n.expression)fail(n,'persistent void return requires no expression');return [node(n,{op:'return',value:num(1)})];}
+    if(p.kind==='bool'){if(!n.expression)fail(n,'persistent boolean return value required');return [node(n,{op:'return',value:pAsNumber(expr(n.expression))})];}
+    const v=n.expression;
+    if(!v||pCall(v)!=='map'||v.arguments.length!==1)fail(n,'persistent record array output requires direct map copy');
+    const cb=v.arguments[0];
+    if(!ts.isArrowFunction(cb)||cb.parameters.length!==1||!ts.isIdentifier(cb.parameters[0].name)||cb.parameters[0].initializer||cb.parameters[0].dotDotDotToken)fail(cb,'persistent copy callback requires one record');
+    const body=unassert(cb.body);
+    if(!ts.isObjectLiteralExpression(body)||body.properties.length!==1||!ts.isSpreadAssignment(body.properties[0])||!ts.isIdentifier(body.properties[0].expression)||resolve(body.properties[0].expression)!==resolve(cb.parameters[0].name))fail(cb,'persistent copy callback must clone record');
+    const i=next++,w=p.spec.vector.width;
+    let writes;
+    const put=(v,k)=>node(n,{op:'set_dynamic_index',object:variable(p.output),index:arith('+',arith('*',variable(i),num(w)),num(k)),value:v});
+    if(persistentHeaderCache){const reads=pRowReads(n,variable(i),p.spec.vector.fields),temps=reads.values.map(value=>({id:next++,value}));writes=[...reads.prefix,...temps.map(t=>node(n,{op:'let',id:t.id,mutable:false,value:t.value})),...temps.map((t,k)=>put(variable(t.id),k))];}
+    else writes=p.spec.vector.fields.map((_,k)=>put(pRead(variable(i),k),k));
+    writes.push(node(n,{op:'assign',id:i,value:arith('+',variable(i),num(1))}));
+    return [node(n,{op:'if',cond:arith('!==',{op:'get',object:variable(p.output),field:'length'},arith('*',pCount(),num(w))),yes:[node(n,{op:'return',value:num(-1)})],no:[]}),node(n,{op:'let',id:i,mutable:true,value:num(0)}),node(n,{op:'while',cond:arith('<',variable(i),pCount()),body:writes}),node(n,{op:'return',value:pCount()})];
+  }
+  function pSetup(n,spec,method){
+    const sig=checker.getSignatureFromDeclaration(n),t=checker.getReturnTypeOfSignature(sig);
+    const kind=t.flags&ts.TypeFlags.Void?'void':returnKind(n)==='bool'?'bool':checker.isArrayType(t)?'records':null;
+    if(!kind||kind==='records'&&(n.body.statements.length!==1||!ts.isReturnStatement(n.body.statements[0])))fail(n,'persistent methods require void, boolean or direct record copy result');
+    let appendBound=0;
+    function scan(x,depth=0){
+      if(pCall(x)==='push'){if(depth)fail(x,'persistent append in loop/callback lacks a finite reservation proof');appendBound++;}
+      const nextDepth=depth+(ts.isForStatement(x)||ts.isForOfStatement(x)||ts.isForInStatement(x)||ts.isWhileStatement(x)||ts.isDoStatement(x)||ts.isFunctionLike(x)?1:0);
+      ts.forEachChild(x,c=>scan(c,nextDepth));
+    }
+    const state={spec,method,kind,header:next++,data:next++,countId:persistentHeaderCache?next++:null,output:kind==='records'?next++:null,paramSymbols:new Map(n.parameters.map((p,i)=>[resolve(p.name),i]))};
+    activePersistent=state;scan(n.body);state.appendBound=appendBound;return state;
+  }
+  function pGuards(n,p){
+    const bad=value=>node(n,{op:'if',cond:value,yes:[node(n,{op:'return',value:num(-1)})],no:[]});
+    const size={op:'get',object:pData(),field:'length'},count=pCount(),w=num(p.spec.vector.width);
+    return [bad(arith('!==',{op:'get',object:pHeader(),field:'length'},num(p.spec.headerLength))),
+      ...(p.countId===null?[]:[node(n,{op:'let',id:p.countId,mutable:true,value:pHeaderRead(p.spec.countOffset)})]),
+      bad(arith('!==',arith('%',size,w),num(0))),
+      bad({op:'unary',operator:'!',value:arith('&&',arith('>=',count,num(0)),arith('&&',arith('===',count,{op:'unary',operator:'trunc',value:count}),arith('<=',arith('+',count,num(p.appendBound)),pCapacity())))}),
+      ...p.spec.fields.filter(f=>f.kind==='bool').map(f=>{const v=pHeaderRead(f.offset);return bad(arith('&&',arith('!==',v,num(0)),arith('!==',v,num(1))));})];
   }
   function expr(n){
     if(ts.isParenthesizedExpression(n))return expr(n.expression);
+    if(activePersistent){if(pLength(n))return pCount();const f=pField(n);if(f){const v=pHeaderRead(f.offset);return f.kind==='bool'?arith('!==',v,num(0)):v;}if(pThis(n)||n.kind===ts.SyntaxKind.ThisKeyword)fail(n,'persistent state identity cannot escape');}
+    if((ts.isPrefixUnaryExpression(n)||ts.isBinaryExpression(n))&&nullTest(n))return condition(n);
     if(ts.isNumericLiteral(n))return num(Number(n.text.replaceAll('_','')));
     if(n.kind===ts.SyntaxKind.TrueKeyword||n.kind===ts.SyntaxKind.FalseKeyword)return {op:'bool',value:n.kind===ts.SyntaxKind.TrueKeyword};
     if(n.kind===ts.SyntaxKind.NullKeyword)return {op:'null'};
-    if(ts.isIdentifier(n))return {op:'var',id:id(n)};
+    if(ts.isIdentifier(n)){const sym=resolve(n);if(maps.has(sym))fail(n,'bounded Map cannot escape');if(vectors.has(sym))fail(n,'dynamic vector cannot escape');if(views.has(sym))fail(n,'DataView cannot escape');if(unions.has(sym))fail(n,'finite union cannot escape');if(closures.has(sym))fail(n,'local closure cannot escape');if(tupleBindings.has(sym)||recordBindings.has(sym)||recordViews.has(sym)||recordArrays.has(sym))fail(n,'value ABI record may only be read through scalar fields');const c=constants.get(sym);return c?structuredClone(c):{op:'var',id:id(n)};}
+    if(nativeClasses&&n.kind===ts.SyntaxKind.ThisKeyword){if(thisId===null)fail(n,'this outside native class method');return variable(thisId);}
+    if(nativeClasses&&ts.isNewExpression(n)&&ts.isIdentifier(n.expression)&&classes.has(resolve(n.expression))){const c=classes.get(resolve(n.expression)),args=n.arguments??[];if(n.typeArguments||args.length!==(c.ctor?.parameters.length??0)||args.some(ts.isSpreadElement))fail(n,'invalid native constructor arguments');return {op:'call',function:c.name+'_new',args:args.map(expr)};}
     if(ts.isNewExpression(n)&&ts.isIdentifier(n.expression)&&n.expression.text==='Float64Array'&&builtin(n.expression)&&!n.typeArguments&&n.arguments?.length===1){
       const arg=n.arguments[0];
       if(fixedIndex(arg))return {op:'typed_array',items:[],length:Number(arg.text)};
@@ -72,56 +1084,213 @@ export function extractHIR(file) {
       fail(n,'Float64Array requires a numeric length or dense literal initializer');
     }
     if(ts.isArrayLiteralExpression(n)){if(n.elements.length>4096||n.elements.some(e=>ts.isOmittedExpression(e)||ts.isSpreadElement(e)))fail(n,'only dense fixed arrays');return {op:'array',items:n.elements.map(expr)};}
-    if(ts.isElementAccessExpression(n)&&!n.questionDotToken)return {op:'get_index',object:expr(n.expression),index:index(n.argumentExpression)};
+    if(ts.isElementAccessExpression(n)&&!n.questionDotToken){
+      const tuple=ts.isIdentifier(n.expression)?tupleBindings.get(resolve(n.expression)):null;
+      if(tuple){const i=index(n.argumentExpression);if(i>=tuple.length)fail(n,'tuple index out of bounds');return variable(tuple[i].id);}
+      const v=ts.isIdentifier(n.expression)?vectors.get(resolve(n.expression)):null;
+      if(v){if(v.fixedLen===null||!fixedIndex(n.argumentExpression)||Number(n.argumentExpression.text)>=v.fixedLen)fail(n,'vector read requires proven fixed index');return {op:'vec_get',id:v.id,index:num(Number(n.argumentExpression.text)),fallback:num(0)};}
+      if(graphNumeric&&denseArrays&&arrayType(n.expression)&&!fixedIndex(n.argumentExpression))return {op:'array_get',object:expr(n.expression),index:expr(n.argumentExpression)};
+      return {op:'get_index',object:expr(n.expression),index:index(n.argumentExpression)};
+    }
     if(ts.isObjectLiteralExpression(n)){
-      return {op:'object',fields:n.properties.map(p=>{
+      const fields=n.properties.flatMap(p=>{
+        const spread=pSpread(p);if(spread)return spread;
         if(ts.isPropertyAssignment(p))return {name:name(p.name),value:expr(p.initializer)};
         if(ts.isShorthandPropertyAssignment(p)&&!p.objectAssignmentInitializer)return {name:p.name.text,value:{op:'var',id:id(p,true)}};
         fail(p,'unsupported object member');
-      })};
+      });
+      if(activePersistent&&new Set(fields.map(f=>f.name)).size!==fields.length)fail(n,'persistent spread requires distinct fields');
+      if(optionalRecords){const t=checker.getContextualType(n);if(t){for(const p of checker.getPropertiesOfType(t)){const key=p.getName();if(!(p.flags&ts.SymbolFlags.Optional))continue;if(!optionalField(t,key)||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(key)||key==='__proto__')fail(n,'optional records require statically declared optional numeric fields');const present=fields.some(f=>f.name===key);if(!present)fields.push({name:key,value:num(0)});fields.push({name:optionalPrefix+key,value:{op:'bool',value:present}});}}}
+      return {op:'object',fields};
     }
-    if(ts.isPropertyAccessExpression(n)&&!n.questionDotToken)return {op:'get',object:expr(n.expression),field:name(n.name)};
-    if(ts.isPrefixUnaryExpression(n)&&[ts.SyntaxKind.MinusToken,ts.SyntaxKind.ExclamationToken].includes(n.operator))
-      return {op:'unary',operator:n.operator===ts.SyntaxKind.MinusToken?'-':'!',value:expr(n.operand)};
-    if(ts.isConditionalExpression(n))return {op:'conditional',cond:expr(n.condition),yes:expr(n.whenTrue),no:expr(n.whenFalse)};
+    if(ts.isPropertyAccessExpression(n)&&!n.questionDotToken){
+      if(aggregateOutput?.kind==='numeric_array'&&ts.isIdentifier(n.expression)&&resolve(n.expression)===aggregateOutput.vector.symbol){if(n.name.text!=='length')fail(n,'dynamic output length only');return variable(aggregateOutput.vector.length);}
+      const tuple=ts.isIdentifier(n.expression)?tupleBindings.get(resolve(n.expression)):null;if(tuple){if(n.name.text!=='length')fail(n,'tuple supports only fixed indexed reads and length');return num(tuple.length);}
+      const u=unionAccess(n);if(u)return {op:'get',object:variable(u.id),field:n.name.text};
+      const binaryProperty=viewProperty(n);if(binaryProperty)return binaryProperty;
+      if(nativeClasses&&methodOf(n.name))fail(n,'native method value cannot escape');
+      const vec=ts.isIdentifier(n.expression)?vectors.get(resolve(n.expression)):null;if(vec){if(n.name.text!=='length')fail(n,'unsupported vector property');return {op:'vec_size',id:vec.id};}
+      const map=ts.isIdentifier(n.expression)?maps.get(resolve(n.expression)):null;
+      if(map){if(n.name.text!=='size')fail(n,'unsupported Map property');return map.dynamic?{op:'map_size',id:map.head}:variable(map.size);}
+      const array=ts.isIdentifier(n.expression)?recordArrays.get(resolve(n.expression)):null;
+      if(array){
+        if(n.name.text!=='length')fail(n,'record array supports only length and indexed scalar fields');
+        return {op:'binary',operator:'/',left:{op:'get',object:{op:'var',id:array.id},field:'length'},right:num(array.fields.length)};
+      }
+      const view=recordView(n.expression);
+      if(view){
+        const field=view.array.fields.findIndex(f=>f.name===n.name.text);
+        if(field<0)fail(n,'unknown packed record field');
+        return {op:'record_load',buffer:{op:'var',id:view.array.id},index:view.index,stride:view.array.fields.length,field};
+      }
+      const record=ts.isIdentifier(n.expression)?recordBindings.get(resolve(n.expression)):null;
+      if(record){
+        if(nullableRecords.has(resolve(n.expression))&&!nullableReads.has(n))fail(n,'nullable snapshot read requires dominating presence test');
+        const field=record.get(n.name.text);if(!field)fail(n,'unknown scalar value ABI field');
+        return {op:'var',id:field.id};
+      }
+      if(graphNumeric&&denseArrays&&n.name.text==='length'&&arrayType(n.expression))return {op:'array_length',object:expr(n.expression)};
+      return {op:'get',object:expr(n.expression),field:name(n.name)};
+    }
+    if(ts.isPrefixUnaryExpression(n)&&([ts.SyntaxKind.MinusToken,ts.SyntaxKind.ExclamationToken].includes(n.operator)||(graphNumeric||nativeBitwise)&&n.operator===ts.SyntaxKind.TildeToken))
+      return {op:'unary',operator:n.operator===ts.SyntaxKind.MinusToken?'-':n.operator===ts.SyntaxKind.TildeToken?'~':'!',value:expr(n.operand)};
+    if(ts.isConditionalExpression(n))return {op:'conditional',cond:condition(n.condition),yes:expr(n.whenTrue),no:expr(n.whenFalse)};
     if(ts.isBinaryExpression(n)){
       const op=n.operatorToken.getText(sf);
+      if(op==='==='||op==='!=='){const l=unionAccess(n.left),r=unionAccess(n.right);if(l&&n.left.name.text===l.tag&&stringLiteral(n.right))return arith(op,expr(n.left),stringId(n.right.text));if(r&&n.right.name.text===r.tag&&stringLiteral(n.left))return arith(op,stringId(n.left.text),expr(n.right));}
       if(op==='??'){
         let left=n.left;while(ts.isParenthesizedExpression(left))left=left.expression;
+        const vec=vectorCall(left);if(vec&&left.expression.name.text==='pop')return {op:'vec_pop',id:vec.id,fallback:expr(n.right)};
+        if(ts.isElementAccessExpression(left)&&ts.isIdentifier(left.expression)&&vectors.has(resolve(left.expression)))return {op:'vec_get',id:vectors.get(resolve(left.expression)).id,index:expr(left.argumentExpression),fallback:expr(n.right)};
+        const m=mapCall(left);
+        if(m&&left.expression.name.text==='get'){const key=mapKey(left.arguments[0],m);if(m.dynamic)return {op:'map_get',id:m.head,key,fallback:expr(n.right)};return {op:'conditional',cond:occupied(m,key),yes:loadMap(m.values,structuredClone(key)),no:expr(n.right)};}
+        if(optionalRecords&&ts.isPropertyAccessExpression(left)&&!left.questionDotToken&&optionalField(checker.getTypeAtLocation(left.expression),left.name.text))return {op:'get_optional',object:expr(left.expression),field:left.name.text,fallback:expr(n.right)};
         if(!ts.isElementAccessExpression(left)||left.questionDotToken)fail(n,'nullish fallback currently requires a local indexed numeric array');
         return {op:'index_or',object:expr(left.expression),index:expr(left.argumentExpression),fallback:expr(n.right)};
       }
+      if(optionalRecords&&op==='in'&&ts.isStringLiteral(n.left)&&optionalField(checker.getTypeAtLocation(n.right),n.left.text))return {op:'has_optional',object:expr(n.right),field:n.left.text};
       if(op==='**'&&(!ts.isNumericLiteral(n.right)||Number(n.right.text)!==2))fail(n,'only exponent 2 supported');
-      if(!['+','-','*','/','<','>','<=','>=','===','!==','&&','||','**'].includes(op))fail(n,'unsupported expression operator '+op);
+      if(!['+','-','*','/','%','<','>','<=','>=','===','!==','&&','||','**'].includes(op)&&!((graphNumeric||nativeBitwise)&&['&','|','^','<<','>>','>>>'].includes(op)))fail(n,'unsupported expression operator '+op);
       return {op:'binary',operator:op,left:expr(n.left),right:expr(n.right)};
     }
-    if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)&&n.expression.expression.text==='Math'&&['min','max'].includes(n.expression.name.text)&&n.arguments.length===2&&!n.questionDotToken&&!n.expression.questionDotToken&&!n.typeArguments){
+    if(ts.isCallExpression(n)){const v=viewCall(n);if(v){if(v.write)fail(n,'DataView setter has no scalar value');return readView(v);}}
+    if(ts.isCallExpression(n)){const v=vectorCall(n);if(v&&n.expression.name.text==='reduce')return {op:'vec_reduce',id:v.id,function:reduceCallback(n.arguments[0]),initial:expr(n.arguments[1])};}
+    if(nativeClasses&&ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&callMethod(n)){const m=callMethod(n);const sig=checker.getSignatureFromDeclaration(m.n);if(checker.getReturnTypeOfSignature(sig).flags&ts.TypeFlags.Void&&!ts.isExpressionStatement(n.parent))fail(n,'void method cannot be used as a value');if(classOrigin(n.expression.expression)!==m.c||n.questionDotToken||n.expression.questionDotToken||n.typeArguments||n.arguments.length!==m.n.parameters.length||n.arguments.some(ts.isSpreadElement))fail(n,'method requires exact closed class receiver and ordinary call');return {op:'call',function:m.name,args:[expr(n.expression.expression),...n.arguments.map(expr)]};}
+    if(ts.isCallExpression(n)){const m=mapCall(n);if(m?.dynamic&&['has','delete'].includes(n.expression.name.text))return {op:n.expression.name.text==='has'?'map_has':'map_remove',id:m.head,key:mapKey(n.arguments[0],m)};}
+    if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)&&n.expression.expression.text==='Math'&&['abs','sqrt','floor','ceil','trunc','round'].includes(n.expression.name.text)&&n.arguments.length===1&&!n.questionDotToken&&!n.expression.questionDotToken&&!n.typeArguments){
+      if(!builtin(n.expression.expression)||n.arguments.some(ts.isSpreadElement))fail(n,'Math must resolve to the standard library with scalar argument');
+      return {op:'unary',operator:n.expression.name.text,value:expr(n.arguments[0])};
+    }
+    if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)&&n.expression.expression.text==='Math'&&['min','max'].includes(n.expression.name.text)&&n.arguments.length>0&&!n.questionDotToken&&!n.expression.questionDotToken&&!n.typeArguments){
+      if(!builtin(n.expression.expression))fail(n,'Math must resolve to the standard library');
+      const args=n.arguments.flatMap(a=>{if(!ts.isSpreadElement(a))return [expr(a)];const items=mappedSpread(a);if(!items)fail(a,'Math spread requires a proven fixed numeric map');return items;});
+      return args.reduce((l,r)=>arith(n.expression.name.text,l,r));
+    }
+    if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)&&n.expression.expression.text==='Math'&&graphNumeric&&n.expression.name.text==='hypot'&&n.arguments.length===2&&!n.questionDotToken&&!n.expression.questionDotToken&&!n.typeArguments){
       const sym=checker.getSymbolAtLocation(n.expression.expression);
       if(!sym?.declarations?.every(d=>program.isSourceFileDefaultLibrary(d.getSourceFile())))fail(n,'Math must resolve to the standard library');
       return {op:'binary',operator:n.expression.name.text,left:expr(n.arguments[0]),right:expr(n.arguments[1])};
     }
     if(ts.isCallExpression(n)&&ts.isIdentifier(n.expression)&&!n.questionDotToken&&!n.typeArguments){
+      const closure=closures.get(resolve(n.expression));
+      if(closure){
+        if(n.arguments.length!==closure.arrow.parameters.length||n.arguments.some(ts.isSpreadElement))fail(n,'invalid local closure arity');
+        return {op:'call',function:closure.name,args:[...n.arguments.map(expr),...closure.captures.map(c=>({op:'var',id:c.id}))]};
+      }
       const f=funcs.get(resolve(n.expression));
       if(!f)fail(n,'only statically resolved local scalar function calls are supported');
-      return {op:'call',function:f,args:n.arguments.map(expr)};
+      if(valueFns.has(f))fail(n,'value ABI exports are host entry points, not internal callees');
+      return {op:'call',function:f,args:n.arguments.map((a,i)=>snapshotArg(a,f,i)??expr(a))};
     }
     fail(n,'unsupported expression '+ts.SyntaxKind[n.kind]);
   }
   const node=(n,v)=>({span:span(n),...v});
+  function prepareVar(owner){
+    const out=new Map();if(!graphNumeric||!inferJS||!owner.body)return out;
+    const params=new Set(owner.parameters.filter(p=>ts.isIdentifier(p.name)).map(p=>resolve(p.name)));
+    function scan(n){
+      if(n!==owner&&ts.isFunctionLike(n))return;
+      if(ts.isVariableDeclarationList(n)&&!(n.flags&(ts.NodeFlags.Let|ts.NodeFlags.Const)))for(const d of n.declarations){
+        if(!ts.isIdentifier(d.name))fail(d,'var destructuring unsupported');
+        const sym=resolve(d.name);if(!sym)fail(d,'unresolved var');
+        if(!params.has(sym)&&!out.has(sym))out.set(sym,{id:id(d.name),decl:d});
+      }
+      ts.forEachChild(n,scan);
+    }
+    scan(owner.body);return out;
+  }
   function declarations(n){
-    if(!(n.flags&(ts.NodeFlags.Let|ts.NodeFlags.Const)))fail(n,'var is unsupported');
-    return n.declarations.map(d=>{
-      if(!ts.isIdentifier(d.name)||!d.initializer)fail(d,'initialized local identifier required');
+    if(!(n.flags&(ts.NodeFlags.Let|ts.NodeFlags.Const))){
+      if(!graphNumeric||!inferJS)fail(n,'var is unsupported');
+      // Function-scope storage was declared once at entry. A var
+      // declaration without initializer preserves its existing value.
+      return n.declarations.flatMap(d=>{
+        if(!ts.isIdentifier(d.name))fail(d,'var identifier required');
+        return d.initializer?[node(d,{op:'assign',id:id(d.name),value:expr(d.initializer)})]:[];
+      });
+    }
+    return n.declarations.flatMap(d=>{
+      const persistent=pDeclaration(d,n.flags);if(persistent)return persistent;
+      if(ts.isArrayBindingPattern(d.name)&&d.initializer&&ts.isIdentifier(d.initializer)){
+        const tuple=tupleBindings.get(resolve(d.initializer));
+        if(tuple){
+          if(d.name.elements.length>tuple.length||d.name.elements.some(e=>!ts.isOmittedExpression(e)&&(!ts.isIdentifier(e.name)||e.dotDotDotToken||e.initializer)))fail(d,'tuple destructuring requires fixed scalar elements');
+          return d.name.elements.flatMap((e,i)=>ts.isOmittedExpression(e)?[]:[node(e,{op:'let',id:id(e.name),mutable:!!(n.flags&ts.NodeFlags.Let),value:variable(tuple[i].id)})]);
+        }
+        const shape=tupleLayout(checker.getTypeAtLocation(d.initializer));
+        if(shape){
+          if(d.name.elements.length>shape.length||d.name.elements.some(e=>!ts.isOmittedExpression(e)&&(!ts.isIdentifier(e.name)||e.dotDotDotToken||e.initializer)))fail(d,'fixed tuple destructuring requires scalar elements');
+          const tmp=next++;
+          return [node(d,{op:'let',id:tmp,mutable:false,value:expr(d.initializer)}),...d.name.elements.flatMap((e,i)=>ts.isOmittedExpression(e)?[]:[node(e,{op:'let',id:id(e.name),mutable:!!(n.flags&ts.NodeFlags.Let),value:{op:'get_index',object:variable(tmp),index:i}})])];
+        }
+      }
+      if(!ts.isIdentifier(d.name))fail(d,'local identifier required');
+      if(!d.initializer){
+        if(!graphNumeric||!(n.flags&ts.NodeFlags.Let))fail(d,'initialized local identifier required');
+        return node(d,{op:'declare',id:id(d.name)});
+      }
+      if(aggregateOutput?.kind==='numeric_array'&&d===aggregateOutput.vector.decl)return node(d,{op:'let',id:aggregateOutput.vector.length,mutable:true,value:num(0)});
+      const u=unions.get(resolve(d.name));if(u)return node(d,{op:'let',id:u.id,mutable:false,value:unionValue(d.initializer,u)});
+      const dataView=views.get(resolve(d.name));if(dataView)return dataView.owns?node(d,{op:'let',id:dataView.id,mutable:false,value:{op:'typed_array',items:[],length:dataView.storageLen}}):[];
+      const vec=vectors.get(resolve(d.name));if(vec)return node(d,{op:'vec_init',id:vec.id,items:d.initializer.elements.map(expr)});
+      const a=narrow.get(resolve(d.name));if(a){const arg=d.initializer.arguments[0],value=ts.isArrayLiteralExpression(arg)?{op:'typed_array',items:arg.elements.map(e=>convert(a.op,expr(e))),length:null}:{op:'typed_array',items:[],length:a.len};return node(d,{op:'let',id:id(d.name),mutable:false,value});}
+      const m=maps.get(resolve(d.name));
+      if(m?.dynamic)return [node(d,{op:'map_init',id:m.head})];
+      if(m)return [node(d,{op:'let',id:m.values,mutable:false,value:{op:'owned_array',length:num(m.capacity)}}),node(d,{op:'let',id:m.present,mutable:false,value:{op:'owned_array',length:num(m.capacity)}}),node(d,{op:'let',id:m.size,mutable:true,value:num(0)})];
+      if(closures.has(resolve(d.name)))return [];
+      const view=recordView(d.initializer);
+      if(view){
+        if(!(n.flags&ts.NodeFlags.Const))fail(d,'record view binding must be const');
+        const index=next++;
+        recordViews.set(resolve(d.name),{array:view.array,index:{op:'var',id:index}});
+        return node(d,{op:'let',id:index,mutable:false,value:view.index});
+      }
       return node(d,{op:'let',id:id(d.name),mutable:!!(n.flags&ts.NodeFlags.Let),value:expr(d.initializer)});
     });
   }
   function effect(n){
+    const persistent=pEffect(n);if(persistent)return persistent;
+    if(aggregateOutput?.kind==='numeric_array'&&ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)&&resolve(n.expression.expression)===aggregateOutput.vector.symbol&&n.expression.name.text==='push'){
+      const out=aggregateOutput,len=out.vector.length,args=n.arguments.map(a=>({id:next++,value:expr(a)}));
+      return node(n,{op:'block',body:[...args.map(a=>node(n,{op:'let',id:a.id,mutable:false,value:a.value})),...args.flatMap(a=>[node(n,{op:'if',cond:arith('<',variable(len),{op:'get',object:variable(out.id),field:'length'}),yes:[node(n,{op:'set_dynamic_index',object:variable(out.id),index:variable(len),value:variable(a.id)})],no:[]}),node(n,{op:'assign',id:len,value:arith('+',variable(len),num(1))})])]});
+    }
+    if(graphNumeric&&inferJS&&ts.isBinaryExpression(n)&&n.operatorToken.kind===ts.SyntaxKind.CommaToken)return node(n,{op:'block',body:[effect(n.left),effect(n.right)]});
+    if(optionalRecords&&ts.isDeleteExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&!n.expression.questionDotToken&&optionalField(checker.getTypeAtLocation(n.expression.expression),n.expression.name.text))return node(n,{op:'delete_optional',object:expr(n.expression.expression),field:n.expression.name.text});
+    const view=viewCall(n);if(view){if(view.write)return writeView(n,view);return node(n,{op:'eval',value:readView(view)});}
+    const vec=vectorCall(n);if(vec){
+      if(n.expression.name.text==='push'){
+        // Evaluate all argument expressions before the first mutation,
+        // including arguments that read length or pop the same vector.
+        if(n.arguments.length===1)return node(n,{op:'vec_push',id:vec.id,value:expr(n.arguments[0])});
+        const args=n.arguments.map(a=>({id:next++,value:expr(a)}));
+        return node(n,{op:'block',body:[...args.map(a=>node(n,{op:'let',id:a.id,mutable:false,value:a.value})),...args.map(a=>node(n,{op:'vec_push',id:vec.id,value:variable(a.id)}))]});
+      }
+      if(n.expression.name.text==='sort')return node(n,{op:'vec_sort',id:vec.id,descending:sortDirection(n.arguments[0])});
+      if(n.expression.name.text==='pop')return node(n,{op:'let',id:next++,mutable:false,value:{op:'vec_pop',id:vec.id,fallback:num(0)}});
+      if(n.expression.name.text==='reduce')return node(n,{op:'let',id:next++,mutable:false,value:expr(n)});
+      fail(n,'unsupported vector statement');
+    }
+    const m=mapCall(n);
+    if(m){
+      const method=n.expression.name.text;if(m.dynamic){if(method==='clear')return node(n,{op:'map_clear',id:m.head});if(method==='set'||method==='add')return node(n,{op:'map_set',id:m.head,key:mapKey(n.arguments[0],m),value:method==='set'?expr(n.arguments[1]):num(1)});if(method==='delete')return node(n,{op:'map_delete',id:m.head,key:mapKey(n.arguments[0],m)});fail(n,'unsupported collection statement');}const key=next++,val=next++;
+      const set=(id,value)=>node(n,{op:'set_dynamic_index',object:variable(id),index:variable(key),value});
+      const adjust=op=>node(n,{op:'assign',id:m.size,value:{op:'binary',operator:op,left:variable(m.size),right:num(1)}});
+      const xs=[node(n,{op:'let',id:key,mutable:false,value:expr(n.arguments[0])})];
+      if(method==='set'){
+        xs.push(node(n,{op:'let',id:val,mutable:false,value:expr(n.arguments[1])}));
+        xs.push(node(n,{op:'if',cond:occupied(m,variable(key)),yes:[],no:[set(m.present,num(1)),adjust('+')]}),set(m.values,variable(val)));
+      }else if(method==='delete')xs.push(node(n,{op:'if',cond:occupied(m,variable(key)),yes:[set(m.present,num(0)),adjust('-')],no:[]}));
+      else fail(n,'unsupported Map statement');
+      return node(n,{op:'block',body:xs});
+    }
     if(ts.isBinaryExpression(n)){
       const op=n.operatorToken.getText(sf);
       if(op==='='){
         if(ts.isIdentifier(n.left))return node(n,{op:'assign',id:id(n.left),value:expr(n.right)});
         if(ts.isElementAccessExpression(n.left)&&!n.left.questionDotToken){
           const a=n.left.argumentExpression;
+          const narrowType=ts.isIdentifier(n.left.expression)?narrow.get(resolve(n.left.expression)):null;
+          if(narrowType){if(!fixedIndex(a)||Number(a.text)>=narrowType.len)fail(n,'narrow array write out of bounds');return node(n,{op:'set_index',object:expr(n.left.expression),index:index(a),value:convert(narrowType.op,expr(n.right))});}
           if(fixedIndex(a))return node(n,{op:'set_index',object:expr(n.left.expression),index:index(a),value:expr(n.right)});
           return node(n,{op:'set_dynamic_index',object:expr(n.left.expression),index:expr(a),value:expr(n.right)});
         }
@@ -131,14 +1300,14 @@ export function extractHIR(file) {
       if(['+=','-=','*=','/='].includes(op)&&ts.isPropertyAccessExpression(n.left)&&!n.left.questionDotToken){
         return node(n,{op:'update_field',object:expr(n.left.expression),field:name(n.left.name),operator:op[0],value:expr(n.right)});
       }
-      if(['+=','-=','*=','/='].includes(op)&&ts.isIdentifier(n.left)){
-        return node(n,{op:'assign',id:id(n.left),value:{op:'binary',operator:op[0],left:expr(n.left),right:expr(n.right)}});
+      if((['+=','-=','*=','/=','%='].includes(op)||(graphNumeric||nativeBitwise)&&['&=','|=','^=','<<=','>>=','>>>='].includes(op))&&ts.isIdentifier(n.left)){
+        return node(n,{op:'assign',id:id(n.left),value:{op:'binary',operator:op.slice(0,-1),left:expr(n.left),right:expr(n.right)}});
       }
     }
     if((ts.isPrefixUnaryExpression(n)||ts.isPostfixUnaryExpression(n))&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(n.operator)&&ts.isIdentifier(n.operand)){
       return node(n,{op:'assign',id:id(n.operand),value:{op:'binary',operator:n.operator===ts.SyntaxKind.PlusPlusToken?'+':'-',left:expr(n.operand),right:num(1)}});
     }
-    if(ts.isCallExpression(n))return node(n,{op:'eval',value:expr(n)});
+    if(ts.isCallExpression(n)){if(nativeClasses&&ts.isPropertyAccessExpression(n.expression)&&callMethod(n))return node(n,{op:'let',id:next++,mutable:false,value:expr(n)});return node(n,{op:'eval',value:expr(n)});}
     fail(n,'unsupported statement expression');
   }
   // Lower scalar early returns to an ordinary verified loop exit and
@@ -146,12 +1315,53 @@ export function extractHIR(file) {
   let early=null;
   function loopReturn(n,depth=0){
     if(ts.isReturnStatement(n))return depth>0;
-    const d=depth+(ts.isForStatement(n)||ts.isWhileStatement(n)?1:0);
+    const d=depth+(ts.isForStatement(n)||ts.isForOfStatement(n)||ts.isWhileStatement(n)?1:0);
     return !!ts.forEachChild(n,x=>loopReturn(x,d)||undefined);
   }
   function afterLoop(n,outer){
     if(!early||!loopReturn(n))return [];
     return [node(n,{op:'if',cond:{op:'var',id:early.flag},yes:[outer?node(n,{op:'break'}):node(n,{op:'return',value:{op:'var',id:early.result}})],no:[]})];
+  }
+  function aggregateReturn(n,value){
+    const spec=aggregateOutput;
+    if(spec.kind==='numeric_array'){if(!ts.isIdentifier(value)||resolve(value)!==spec.vector.symbol)fail(n,'dynamic result vector identity');return [node(n,{op:'return',value:variable(spec.vector.length)})];}
+    while(ts.isParenthesizedExpression(value)||ts.isAsExpression(value)||ts.isSatisfiesExpression(value))value=value.expression;
+    const status=v=>spec.aliases?.length?num(v):{op:'bool',value:v!==0};
+    if(value.kind===ts.SyntaxKind.NullKeyword&&spec.nullable)return [node(n,{op:'return',value:status(0)})];
+    if(ts.isIdentifier(value)&&spec.aliasSymbols?.has(resolve(value)))return [node(n,{op:'return',value:status(2+spec.aliasSymbols.get(resolve(value)))})];
+    if(ts.isConditionalExpression(value))return [node(n,{op:'if',cond:condition(value.condition),yes:aggregateReturn(n,value.whenTrue),no:aggregateReturn(n,value.whenFalse)})];
+    let items=[];
+    if(spec.kind==='tuple'&&ts.isArrayLiteralExpression(value)){
+      for(const e of value.elements){
+        if(ts.isSpreadElement(e)&&ts.isIdentifier(e.expression)){
+          const tuple=tupleBindings.get(resolve(e.expression));if(!tuple)fail(e,'aggregate tuple spread requires snapshot tuple parameter');
+          items.push(...tuple.map(f=>({kind:f.kind,value:variable(f.id)})));
+        }else{
+          if(ts.isOmittedExpression(e)||ts.isSpreadElement(e))fail(e,'aggregate return requires dense tuple');
+          items.push({kind:scalarType(checker.getTypeAtLocation(e))??(checker.getTypeAtLocation(e).flags&ts.TypeFlags.NumberLike?'num':null),value:expr(e)});
+        }
+      }
+    }else if(spec.kind==='record'&&ts.isObjectLiteralExpression(value)){
+      for(const prop of value.properties){
+        if(ts.isSpreadAssignment(prop)&&ts.isIdentifier(prop.expression)){
+          const sym=resolve(prop.expression),fields=recordBindings.get(sym),logical=spec.logical[spec.paramSymbols.get(sym)];
+          if(!fields||logical?.kind!=='record')fail(prop,'record spread requires exact plain snapshot input');
+          logical.exactOwn=true;items.push(...[...fields].map(([name,f])=>({name,kind:f.kind,value:variable(f.id)})));continue;
+        }
+        if(!ts.isPropertyAssignment(prop)&&!ts.isShorthandPropertyAssignment(prop))fail(prop,'aggregate return requires fresh plain data literal');
+        const key=name(prop.name),e=ts.isPropertyAssignment(prop)?prop.initializer:prop.name;
+        const t=checker.getTypeAtLocation(e),k=scalarType(t)??(t.flags&ts.TypeFlags.NumberLike?'num':null);
+        let v;if(ts.isShorthandPropertyAssignment(prop)){
+          const sym=checker.getShorthandAssignmentValueSymbol(prop);if(!sym)fail(prop,'unresolved shorthand');
+          v=constants.has(sym)?structuredClone(constants.get(sym)):variable(id(prop.name,true));
+        }else v=expr(e);
+        items.push({name:key,kind:k,value:v});
+      }
+    }else fail(value,'aggregate output must be fresh record/tuple literal or null');
+    if(items.length!==spec.fields.length||items.some((x,i)=>x.kind!==spec.fields[i].kind||spec.kind==='record'&&x.name!==spec.fields[i].name))fail(value,'aggregate return layout/order differs from declared boundary');
+    // Evaluate every field once, in original source order, before storing.
+    const temps=items.map(x=>({id:next++,value:x.value,kind:x.kind}));
+    return [...temps.map(x=>node(n,{op:'let',id:x.id,mutable:false,value:x.value})),...temps.map((x,i)=>node(n,{op:'set_index',object:variable(spec.id),index:i,value:x.kind==='bool'?{op:'conditional',cond:variable(x.id),yes:num(1),no:num(0)}:variable(x.id)})),node(n,{op:'return',value:status(1)})];
   }
   function stmts(n,loop=null){
     if(ts.isBlock(n))return n.statements.flatMap(x=>stmts(x,loop));
@@ -162,12 +1372,31 @@ export function extractHIR(file) {
     }
     if(ts.isVariableStatement(n))return declarations(n.declarationList);
     if(ts.isExpressionStatement(n))return [effect(n.expression)];
+    if(ts.isReturnStatement(n)&&activePersistent)return pReturn(n,loop);
     if(ts.isReturnStatement(n)&&n.expression){
+      if(aggregateOutput){if(loop)fail(n,'aggregate return inside loop unsupported');return aggregateReturn(n,n.expression);}
       if(loop&&early)return [node(n,{op:'assign',id:early.result,value:expr(n.expression)}),node(n,{op:'assign',id:early.flag,value:{op:'bool',value:true}}),node(n,{op:'break'})];
       return [node(n,{op:'return',value:expr(n.expression)})];
     }
-    if(ts.isIfStatement(n))return [node(n,{op:'if',cond:expr(n.expression),yes:stmts(n.thenStatement,loop),no:n.elseStatement?stmts(n.elseStatement,loop):[]})];
-    if(ts.isWhileStatement(n))return [node(n,{op:'while',cond:expr(n.expression),body:stmts(n.statement,{increment:null})}),...afterLoop(n,loop)];
+    if(ts.isIfStatement(n))return [node(n,{op:'if',cond:condition(n.expression),yes:stmts(n.thenStatement,loop),no:n.elseStatement?stmts(n.elseStatement,loop):[]})];
+    if(ts.isWhileStatement(n)){
+      const c=n.expression;
+      if(graphNumeric&&inferJS&&ts.isBinaryExpression(c)&&['<','>','<=','>=','===','!=='].includes(c.operatorToken.getText(sf))&&ts.isPrefixUnaryExpression(c.left)&&[ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(c.left.operator)&&ts.isIdentifier(c.left.operand)){
+        const condition=arith(c.operatorToken.getText(sf),expr(c.left.operand),expr(c.right));
+        return [node(n,{op:'while',cond:{op:'bool',value:true},body:[effect(c.left),node(c,{op:'if',cond:{op:'unary',operator:'!',value:condition},yes:[node(c,{op:'break'})],no:[]}),...stmts(n.statement,{increment:null})]}),...afterLoop(n,loop)];
+      }
+      return [node(n,{op:'while',cond:expr(n.expression),body:stmts(n.statement,{increment:null})}),...afterLoop(n,loop)];
+    }
+    if(ts.isForOfStatement(n)){
+      const vec=ts.isIdentifier(n.expression)?vectors.get(resolve(n.expression)):null,init=n.initializer;
+      if(!vec||n.awaitModifier||!ts.isVariableDeclarationList(init)||init.declarations.length!==1||!(init.flags&(ts.NodeFlags.Const|ts.NodeFlags.Let)))fail(n,'for-of requires local dense numeric vector and let/const binding');
+      const d=init.declarations[0];if(!ts.isIdentifier(d.name)||d.initializer)fail(n,'for-of requires scalar iterator binding');
+      const i=next++,v=id(d.name),step=node(n,{op:'assign',id:i,value:arith('+',variable(i),num(1))});
+      const iter=[node(d,{op:'let',id:v,mutable:!(init.flags&ts.NodeFlags.Const),value:{op:'vec_get',id:vec.id,index:variable(i),fallback:num(0)}}),step,...stmts(n.statement,{increment:null})];
+      // JS ArrayIterator advances its index before the body, and observes
+      // the current length on every next() call, including mutations.
+      return [node(n,{op:'block',body:[node(n,{op:'let',id:i,mutable:true,value:num(0)}),node(n,{op:'while',cond:arith('<',variable(i),{op:'vec_size',id:vec.id}),body:iter}),...afterLoop(n,loop)]})];
+    }
     if(ts.isForStatement(n)){
       const init=n.initializer?(ts.isVariableDeclarationList(n.initializer)?declarations(n.initializer):[effect(n.initializer)]):[];
       const body=stmts(n.statement,{increment:n.incrementor});
@@ -177,28 +1406,122 @@ export function extractHIR(file) {
     fail(n,'unsupported statement '+ts.SyntaxKind[n.kind]);
   }
   const functions=[],inline_functions=[];
-  for(const source of modules){
-   sf=source;
-   for(const n of sf.statements){
-    if(!ts.isFunctionDeclaration(n))continue;
-    const exported=source===entry&&!!n.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword);
-    const functionName=funcs.get(checker.getSymbolAtLocation(n.name));
-    if(!exported&&(!primitive(n.type)||n.parameters.some(p=>!primitive(p.type)))){
-      const params=n.parameters.map(p=>{if(!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken)fail(p,'unsupported inline parameter');return id(p.name);});
-      inline_functions.push({name:functionName,params,body:stmts(n.body)});continue;
+  const body=n=>ts.isBlock(n.body)?[...[...hoistedVars.values()].map(v=>node(v.decl,{op:'declare',id:v.id})),...stmts(n.body)]:aggregateOutput?aggregateReturn(n.body,n.body):[node(n.body,{op:'return',value:expr(n.body)})];
+  for(const {n,source,functionName,exported,valueABI,persistent,method} of activeRows){
+    sf=source;activePersistent=null;persistentLocals=new Map();persistentLogical=null;tupleBindings=new Map();nullableRecords=new Map();nullableReads=new WeakSet();aggregateOutput=null;recordBindings=new Map();recordArrays=new Map();recordViews=new Map();closures=new Map();
+    hoistedVars=prepareVar(n);maps=prepareMaps(n);narrow=prepareNarrow(n);views=prepareViews(n);unions=prepareUnions(n);vectors=prepareVectors(n);const local=prepareClosures(n);closures=local.local;
+    if(local.rows.length&&(valueABI||n.parameters.some(p=>!scalarParam(p)||bufferType(paramType(p)))))fail(n,'local closures currently require a scalar enclosing ABI');
+    for(const row of local.rows){
+      functions.push({name:row.name,exported:false,params:[...row.arrow.parameters.map(p=>({id:id(p.name),kind:paramKind(p)})),...row.captures],ret:row.ret,body:[node(row.expression,{op:'return',value:expr(row.expression)})]});
     }
-    const params=n.parameters.map(p=>{
-      if(!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken)fail(p,'unsupported parameter');
-      return {id:id(p.name),kind:kind(p.type)};
+    let ret=returnKind(n);
+    const output=valueABI&&!persistent&&!ret?outputLayout(n):null;
+    if(output){if(loopReturn(n.body))fail(n,'aggregate return from loop unsupported');ret=output.kind==='numeric_array'?'num':'bool';}
+    if(!exported&&(!ret||n.parameters.some(p=>!scalarParam(p)))){
+      const params=n.parameters.map(p=>{if(!ts.isIdentifier(p.name)||p.initializer||p.questionToken||p.dotDotDotToken)fail(p,'unsupported inline parameter');return id(p.name);});
+      inline_functions.push({name:functionName,params,body:body(n)});continue;
+    }
+    const logical=[];
+    if(persistent){pSetup(n,persistent,method);persistentLogical=logical;}
+    const params=n.parameters.flatMap(p=>{
+      if(!ts.isIdentifier(p.name)||p.initializer&&!activePersistent||p.questionToken||p.dotDotDotToken)fail(p,'unsupported parameter');
+      if(scalarParam(p)){
+        const k=paramKind(p);let defaultValue;if(p.initializer){const v=literal(p.initializer);if(!v||v.op!==k||k==='buffer')fail(p,'persistent default requires scalar literal');defaultValue=v.op==='bool'?v.value:Buffer.from(v.bits,'hex').readDoubleBE();}logical.push({kind:k,...(p.initializer?{default:defaultValue}:{})});return [{id:id(p.name),kind:k}];
+      }
+      if(!valueABI||!p.type)fail(p,'object boundary requires explicit @axsValue scalar-record ABI');
+      let t=checker.getTypeAtLocation(p.name),nullable=false;
+      if(t.isUnion()){
+        const rest=t.types.filter(x=>!(x.flags&ts.TypeFlags.Null));
+        if(rest.length===1&&rest.length!==t.types.length){nullable=true;t=rest[0];}
+      }
+      const tuple=tupleLayout(t);
+      if(tuple){if(nullable)fail(p,'nullable tuple snapshot unsupported');const fields=tuple.map(f=>({...f,id:next++}));tupleBindings.set(resolve(p.name),fields);logical.push({kind:'tuple',fields:tuple});return fields.map(({id,kind})=>({id,kind}));}
+      const isArray=checker.isArrayType(t);
+      if(isArray){if(nullable)fail(p,'nullable array snapshot unsupported');t=checker.getTypeArguments(t)[0];if(!t)fail(p,'unknown record array element type');}
+      const props=checker.getPropertiesOfType(t);
+      if(!(t.flags&ts.TypeFlags.Object)||checker.getSignaturesOfType(t,ts.SignatureKind.Call).length||checker.getIndexInfosOfType(t).length||!props.length||props.length>32)fail(p,'value ABI requires a fixed scalar record of 1..32 fields');
+      const fields=new Map();
+      for(const f of props){
+        const key=f.getName(),ft=checker.getTypeOfSymbolAtLocation(f,p);
+        const k=ft.flags===ts.TypeFlags.Number?'num':(ft.flags&ts.TypeFlags.BooleanLike)||ft.isUnion()&&ft.types.every(x=>x.flags&ts.TypeFlags.BooleanLike)?'bool':null;
+        if(!k||isArray&&k!=='num'||f.flags&ts.SymbolFlags.Optional||!/^[$A-Za-z_][$A-Za-z0-9_]*$/.test(key)||key==='__proto__')fail(p,'value ABI fields must be required number or boolean data');
+        fields.set(key,{id:next++,kind:k});
+      }
+      if(isArray){
+        const layout=[...fields].map(([name,v])=>({name,kind:v.kind}));
+        const array={id:id(p.name),fields:layout};
+        recordArrays.set(resolve(p.name),array);logical.push({kind:'record_array',fields:layout});
+        return [{id:array.id,kind:'buffer'}];
+      }
+      const sym=resolve(p.name);recordBindings.set(sym,fields);
+      const layout=[...fields].map(([name,v])=>({name,kind:v.kind}));
+      if(nullable){const present=next++;nullableRecords.set(sym,present);logical.push({kind:'nullable_record',fields:layout});return [{id:present,kind:'bool'},...fields.values()];}
+      logical.push({kind:'record',fields:layout});
+      return [...fields.values()];
     });
-    const ret=kind(n.type);
-    if(loopReturn(n.body)&&(ret==='num'||ret==='bool')){
+    if(activePersistent){
+      if(params.some(p=>p.kind==='buffer')||logical.some(p=>!['num','bool','record'].includes(p.kind)))fail(n,'persistent methods accept scalar or flat record snapshots only');
+      const s=activePersistent;const nativeParams=[{id:s.header,kind:'buffer'},{id:s.data,kind:'buffer'},...params,...(s.kind==='records'?[{id:s.output,kind:'buffer'}]:[])];
+      const b=body(n);if(s.kind==='void')b.push(node(n,{op:'return',value:num(1)}));
+      functions.push({name:functionName,exported:true,params:nativeParams,ret:'num',body:[...pGuards(n,s),...b]});
+      persistent.methods.push({name:method,exportName:functionName,params:logical,kind:s.kind,appendBound:s.appendBound});activePersistent=null;continue;
+    }
+    if(nullableRecords.size)checkNullable(n);
+    if(output){
+      if(output.kind==='numeric_array'&&params.some(p=>p.kind==='buffer'))fail(n,'dynamic result retry requires scalar or flat snapshot inputs only');
+      const aliasSymbols=new Map();
+      if(output.kind!=='numeric_array'){
+        function aliases(x){
+          if(ts.isReturnStatement(x)&&x.expression)inspect(x.expression);
+          else ts.forEachChild(x,aliases);
+        }
+        function inspect(x){
+          while(ts.isParenthesizedExpression(x)||ts.isAsExpression(x)||ts.isSatisfiesExpression(x))x=x.expression;
+          if(ts.isConditionalExpression(x)){inspect(x.whenTrue);inspect(x.whenFalse);return;}
+          if(!ts.isIdentifier(x))return;
+          const sym=resolve(x),i=n.parameters.findIndex(p=>ts.isIdentifier(p.name)&&resolve(p.name)===sym),l=logical[i];
+          if(l&&(l.kind==='record'||l.kind==='tuple')){
+            if(l.kind!==output.kind||JSON.stringify(l.fields)!==JSON.stringify(output.fields))fail(x,'aliased aggregate return requires matching snapshot layout');
+            aliasSymbols.set(sym,i);
+          }
+        }
+        if(ts.isBlock(n.body))aliases(n.body);else inspect(n.body);
+        if(aliasSymbols.size){output.aliases=[...aliasSymbols.values()];ret='num';}
+      }
+      aggregateOutput={...output,id:next++,aliasSymbols,logical,paramSymbols:new Map(n.parameters.map((p,i)=>[resolve(p.name),i])),...(output.kind==='numeric_array'?{vector:resultVector(n)}:{})};params.push({id:aggregateOutput.id,kind:'buffer'});
+    }
+    if(valueABI)valueAbi.push({name:functionName,params:logical,ret,...(output?{output}:{})});
+    if(!ret)fail(n,'exported functions require number or boolean return');
+    if(output?.kind==='numeric_array'){
+      functions.push({name:functionName,exported,params,ret,body:body(n)});aggregateOutput=null;
+    }else if(output){
+      const guard=node(n,{op:'if',cond:arith('!==',{op:'get',object:variable(aggregateOutput.id),field:'length'},num(output.fields.length)),yes:[node(n,{op:'return',value:output.aliases?.length?num(0):{op:'bool',value:false}})],no:[]});
+      functions.push({name:functionName,exported,params,ret,body:[guard,...body(n)]});aggregateOutput=null;
+    }else if(loopReturn(n.body)&&(ret==='num'||ret==='bool')){
       early={flag:next++,result:next++};
       const prefix=[node(n,{op:'let',id:early.flag,mutable:true,value:{op:'bool',value:false}}),node(n,{op:'let',id:early.result,mutable:true,value:ret==='num'?num(0):{op:'bool',value:false}})];
-      try{functions.push({name:functionName,exported,params,ret,body:[...prefix,...stmts(n.body)]});}finally{early=null;}
-    }else functions.push({name:functionName,exported,params,ret,body:stmts(n.body)});
+      try{functions.push({name:functionName,exported,params,ret,body:[...prefix,...body(n)]});}finally{early=null;}
+    }else functions.push({name:functionName,exported,params,ret,body:body(n)});
   }
+  // The Graph verifier sees plain reference helpers and their complete
+  // record fields. Constructor arguments are evaluated once before allocation.
+  for(const c of classes.values()){
+    sf=c.source;
+    inline_functions.push({name:c.name+'_new',params:(c.ctor?.parameters??[]).map(p=>id(p.name)),body:[{span:span(c.ctor??c.symbol.valueDeclaration),op:'return',value:{op:'object',fields:c.fields.map(f=>({name:f.name,value:structuredClone(f.value)}))}}]});
+    for(const m of c.methods){
+      thisId=m.receiver;activeClass=c;recordBindings=new Map();recordArrays=new Map();recordViews=new Map();maps=new Map();closures=new Map();narrow=new Map();views=new Map();unions=new Map();vectors=new Map();hoistedVars=prepareVar(m.n);
+      // No closure captures of this; no early/void returns; method calls
+      // are restricted to exact receivers. A void body gets an unobservable
+      // scalar result only for a statement call.
+      const ret=returnKind(m.n),sig=checker.getSignatureFromDeclaration(m.n),isVoid=!!(checker.getReturnTypeOfSignature(sig).flags&ts.TypeFlags.Void);
+      if(!ret&&!isVoid)fail(m.n,'native method return must be scalar or void');
+      if(isVoid){function check(x){if(ts.isReturnStatement(x))fail(x,'void method early return unsupported');ts.forEachChild(x,check);}check(m.n.body);}
+      let b=body(m.n);if(isVoid)b.push(node(m.n,{op:'return',value:num(0)}));
+      inline_functions.push({name:m.name,params:[m.receiver,...m.n.parameters.map(p=>id(p.name))],body:b});
+      thisId=null;activeClass=null;
+    }
   }
-  const sources=modules.map(src=>({path:path.relative(process.cwd(),src.fileName),sha256:createHash('sha256').update(src.text).digest('hex')}));
-  return {version:1,functions,inline_functions,dependencies:{sources,imports}};
+  functions.push(...vectorCallbacks);
+  const sources=modules.map(src=>({path:path.relative(process.cwd(),src.fileName),sha256:createHash('sha256').update(inferredJS?.originals.get(host.getCanonicalFileName(src.fileName))??src.text).digest('hex')}));
+  return {version:1,functions,inline_functions,...(optionalRecords||denseArrays?{features:{...(optionalRecords?{optionalRecords:true}:{}),...(denseArrays?{denseArrays:true}:{})}}:{}),dependencies:{sources,imports,selected:entries||null,valueEntries,...(project?{project:{root:path.relative(process.cwd(),project.root),config:project.config?path.relative(process.cwd(),project.config):null,initializationOrder:initOrder.map(x=>path.relative(process.cwd(),x.fileName)),discardedStaticValues:staticValues.size-constants.size,deferredClasses:deferredClasses.size}}:{}),...(inferredJS?{jsInference:{rounds:inferredJS.rounds,excludedImplicitAny,excludedDeadBooleanArithmetic,annotations:inferredJS.annotations.map(a=>({...a,file:path.relative(process.cwd(),a.file)}))}}:{})},value_abi:valueAbi,...(persistentSpec?{persistent_abi:persistentSpec}:{})};
 }

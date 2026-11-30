@@ -1,0 +1,47 @@
+name: AXS G3 generalization study
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  generalization:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld time
+          npm ci --ignore-scripts --no-audit --no-fund
+          cargo build --locked --release --bins
+      - name: Install external source dependency closure (Turf)
+        run: npm install --prefix build/generalization --no-audit --no-fund --ignore-scripts @turf/helpers@7.2.0 @turf/invariant@7.2.0 @turf/distance@7.2.0 @types/geojson@7946.0.16
+      - name: Fixed source and generated corpus
+        run: node benchmarks/generalization/run.mjs
+      - name: Install pinned comparison engines
+        run: |
+          npm install --prefix "$RUNNER_TEMP/g3-comparators" --no-audit --no-fund node@24 bun@1.4.5
+          export PATH="$RUNNER_TEMP/g3-comparators/node_modules/.bin:$PATH"
+          npm install --prefix "$RUNNER_TEMP/g3-comparators" --no-audit --no-fund scriptc@0.4.17
+          rm "$RUNNER_TEMP/g3-comparators/node_modules/.bin/node"
+          echo "$RUNNER_TEMP/g3-comparators/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Prospective G3-E/F corpus and memory stress
+        run: node benchmarks/generalization/holdout.mjs
+      - name: G3 independent process performance
+        run: node benchmarks/generalization/perf.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: axs-generalization
+          path: |
+            build/generalization/report.json
+            build/generalization/perf/report.json
+            build/generalization/holdout/report.json
+            build/generalization/holdout/generated/

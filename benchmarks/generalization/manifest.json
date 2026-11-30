@@ -1,0 +1,204 @@
+{
+  "version": 1,
+  "baseline": "baffa820e7e30bfa118b4e44d4cfdb2948373e87",
+  "policy": "Fixed exploratory corpus. No source rewrites. Count every listed case; classify dependency setup separately. Public development corpus, not blind holdout. SunSpider is JS compatibility only, not an official score.",
+  "sources": [
+    {
+      "id": "pixi-pow2",
+      "repo": "pixijs/pixijs",
+      "ref": "v8.8.1",
+      "path": "src/maths/misc/pow2.ts",
+      "blob": "d751e586a92f8472aab2d04d008bcb45394eeb3f",
+      "entries": [
+        "nextPow2",
+        "isPow2",
+        "log2"
+      ]
+    },
+    {
+      "id": "pixi-distance",
+      "repo": "pixijs/pixijs",
+      "ref": "v8.8.1",
+      "path": "src/maths/misc/squaredDistanceToLineSegment.ts",
+      "blob": "01fce7f9bd0b60131451b5eae3432875b296069f",
+      "entries": [
+        "squaredDistanceToLineSegment"
+      ]
+    },
+    {
+      "id": "pixi-constants",
+      "repo": "pixijs/pixijs",
+      "ref": "v8.8.1",
+      "path": "src/maths/misc/const.ts",
+      "blob": "a5e716d96e0f73058fc0202bcbbb6a9ceb921092",
+      "entries": []
+    },
+    {
+      "id": "zustand-store",
+      "repo": "pmndrs/zustand",
+      "ref": "v5.0.8",
+      "path": "src/vanilla.ts",
+      "blob": "a20f0f8ca5e70e49f86342c0284142341f534c07",
+      "entries": []
+    },
+    {
+      "id": "zod-util",
+      "repo": "colinhacks/zod",
+      "ref": "v3.25.76",
+      "path": "packages/zod/src/v3/helpers/util.ts",
+      "blob": "030ea821b694ed03e210b418c8742c7a535ac816",
+      "entries": []
+    },
+    {
+      "id": "turf-helpers",
+      "repo": "Turfjs/turf",
+      "ref": "v7.2.0",
+      "path": "packages/turf-helpers/index.ts",
+      "blob": "1348911fd1cd604114badef5614ec50227abbe94",
+      "entries": [
+        "bearingToAzimuth",
+        "azimuthToBearing",
+        "radiansToDegrees",
+        "degreesToRadians",
+        "round",
+        "convertLength"
+      ]
+    },
+    {
+      "id": "turf-distance",
+      "repo": "Turfjs/turf",
+      "ref": "v7.2.0",
+      "path": "packages/turf-distance/index.ts",
+      "blob": "b9f9771188d5bc32f398128c20c491d8b36a2163",
+      "entries": []
+    },
+    {
+      "id": "turf-bearing",
+      "repo": "Turfjs/turf",
+      "ref": "v7.2.0",
+      "path": "packages/turf-bearing/index.ts",
+      "blob": "b7b8050a322d72f43f20e8cd1f814343ceac331c",
+      "entries": []
+    },
+    {
+      "id": "turf-clockwise",
+      "repo": "Turfjs/turf",
+      "ref": "v7.2.0",
+      "path": "packages/turf-boolean-clockwise/index.ts",
+      "blob": "16ae29c2fe03d45b178361b919c59438d34585c6",
+      "entries": []
+    },
+    {
+      "id": "turf-square",
+      "repo": "Turfjs/turf",
+      "ref": "v7.2.0",
+      "path": "packages/turf-square/index.ts",
+      "blob": "7818261b9258d023814160a11275582c700cc15a",
+      "entries": []
+    },
+    {
+      "id": "ts-core",
+      "repo": "microsoft/TypeScript",
+      "ref": "v5.9.3",
+      "path": "src/compiler/core.ts",
+      "blob": "ef83fefd533e037dde5a3818450f8f32a9138bea",
+      "entries": []
+    },
+    {
+      "id": "ts-scanner",
+      "repo": "microsoft/TypeScript",
+      "ref": "v5.9.3",
+      "path": "src/compiler/scanner.ts",
+      "blob": "343df39ad9cbceed326bd56c0758c80474197e66",
+      "entries": []
+    },
+    {
+      "id": "date-leap",
+      "repo": "date-fns/date-fns",
+      "ref": "v4.1.0",
+      "path": "src/isLeapYear/index.ts",
+      "blob": "6fe805da3c0a8a768f7fc3550c8f187b2817d70f",
+      "entries": []
+    },
+    {
+      "id": "maplibre-util",
+      "repo": "maplibre/maplibre-gl-js",
+      "ref": "v5.7.0",
+      "path": "src/util/util.ts",
+      "blob": "efe67235e97bc088a34ef0ffd1384b2bf1b1d5e9",
+      "entries": []
+    },
+    {
+      "id": "three-math",
+      "repo": "mrdoob/three.js",
+      "ref": "r180",
+      "path": "src/math/MathUtils.js",
+      "blob": "e813f506b0127c3608b99e15dd70bafca1f4d50a",
+      "entries": []
+    },
+    {
+      "id": "safe-stringify",
+      "repo": "davidmarkclements/fast-safe-stringify",
+      "ref": "v2.1.1",
+      "path": "index.js",
+      "blob": "ecf7e519052a13c8c523bf566ddaf834d97b6269",
+      "entries": []
+    },
+    {
+      "id": "p-limit",
+      "repo": "sindresorhus/p-limit",
+      "ref": "v6.2.0",
+      "path": "index.js",
+      "blob": "22b1e8717d7509cf2c1f56c95bc53beb3b94ec7b",
+      "entries": []
+    },
+    {
+      "id": "sunspider-3d-cube",
+      "repo": "WebKit/WebKit",
+      "ref": "main",
+      "path": "PerformanceTests/SunSpider/tests/sunspider-1.0.2/3d-cube.js",
+      "blob": "db4932f9c69af801f82692c42522ec5065d935b4",
+      "entries": []
+    },
+    {
+      "id": "sunspider-access-binary-trees",
+      "repo": "WebKit/WebKit",
+      "ref": "main",
+      "path": "PerformanceTests/SunSpider/tests/sunspider-1.0.2/access-binary-trees.js",
+      "blob": "80771a8d97c7128b312ba9bf967ed38b28c0eb95",
+      "entries": []
+    },
+    {
+      "id": "sunspider-bitops-bitwise-and",
+      "repo": "WebKit/WebKit",
+      "ref": "main",
+      "path": "PerformanceTests/SunSpider/tests/sunspider-1.0.2/bitops-bitwise-and.js",
+      "blob": "bc74b221031c293de4e85f990833cf064bbad5a6",
+      "entries": []
+    },
+    {
+      "id": "sunspider-string-fasta",
+      "repo": "WebKit/WebKit",
+      "ref": "main",
+      "path": "PerformanceTests/SunSpider/tests/sunspider-1.0.2/string-fasta.js",
+      "blob": "c8a1ccb1b7f826f54de7f56051c44fb62ba8a733",
+      "entries": []
+    }
+  ],
+  "seed": 1096307507,
+  "generatedCases": 48,
+  "adversarial": [
+    "rolling-two",
+    "rolling-three",
+    "retained-root",
+    "cross-field",
+    "conditional-overwrite",
+    "random-graph",
+    "numeric-edge",
+    "exception",
+    "dynamic-property",
+    "closure",
+    "async",
+    "collection"
+  ]
+}

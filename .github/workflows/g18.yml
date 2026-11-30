@@ -1,0 +1,66 @@
+name: AXS G18 shared semantic foundation
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'crates/**'
+      - 'tests/g18-semantic.mjs'
+      - 'tests/g18-heap-effects.mjs'
+      - 'tests/g19-class.mjs'
+      - 'tests/g20-string-keys.mjs'
+      - 'tests/g20-narrow-array.mjs'
+      - 'tests/g20-vectors.mjs'
+      - 'benchmarks/native-kernel/**'
+      - '.github/workflows/g18.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  semantic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.5'
+      - name: Build and test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm
+          npm ci --ignore-scripts --no-audit --no-fund
+          cargo build --locked --release --bins
+          node tests/g18-semantic.mjs
+          node tests/g18-heap-effects.mjs
+          node tests/g19-class.mjs
+          node tests/g20-string-keys.mjs
+          node tests/g20-narrow-array.mjs
+          node tests/g20-vectors.mjs
+          node tests/g21-aggregate.mjs
+          node tests/g21-math.mjs
+          node tests/g21-persistent.mjs
+          node tests/g22-residue.mjs
+          node tests/g22-bitwise.mjs
+          node tests/g22-record-array.mjs
+          npm run test:ir
+  corpus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.5'
+      - name: Build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm
+          npm ci --ignore-scripts --no-audit --no-fund
+          cargo build --locked --release --bins
+      - name: Frozen first native-kernel shard
+        run: node benchmarks/native-kernel/run.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: axs-g18-native-kernel-shard-01
+          path: build/native-kernel-shard-01/report.json

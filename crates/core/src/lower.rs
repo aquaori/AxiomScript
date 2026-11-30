@@ -37,6 +37,7 @@ fn collect_expr(e:&Expr,s:&mut BTreeSet<u32>){
         Expr::Object{fields}=>for f in fields{collect_expr(&f.value,s)},
         Expr::OwnedArray{length}=>collect_expr(length,s),
         Expr::Array{items}|Expr::TypedArray{items,..}=>for e in items{collect_expr(e,s)},
+        Expr::RecordLoad{buffer,index,..}=>{collect_expr(buffer,s);collect_expr(index,s);}
         Expr::IndexOr{object,index,fallback}=>{collect_expr(object,s);collect_expr(index,s);collect_expr(fallback,s);}
         Expr::GetIndex{object,..}=>collect_expr(object,s),
         Expr::Get{object,..}=>collect_expr(object,s),
@@ -136,7 +137,12 @@ impl Lower<'_>{
     // Finite edge abstraction. Physical tags carry exact runtime identity;
     // synthetic reference fields give the independent cut checker a may-edge
     // superset. Shape compatibility is a conservative candidate heuristic.
-    fn widen_edges(&mut self,s:&mut State,fields:&BTreeSet<String>,nullable:&BTreeSet<String>,out:&mut Vec<Inst>)->Res<()>{
+    fn effect_targets(&self,s:&State,body:&[Stmt])->crate::effects::Targets{
+        let seed=s.vars.iter().filter_map(|(&id,b)|self.candidates(b.value).ok()
+            .map(|ids|(id,ids.into_iter().map(Some).collect()))).collect();
+        crate::effects::region_targets(body,&seed,&self.effects).1
+    }
+    fn widen_edges(&mut self,s:&mut State,fields:&BTreeSet<String>,nullable:&BTreeSet<String>,targets:&crate::effects::Targets,out:&mut Vec<Inst>)->Res<()>{
         fn shape(h:&BTreeMap<String,Value>)->Vec<(String,Option<Kind>)>{
             h.iter().filter(|(f,_)|!f.starts_with("$axs$edge$"))
                 .map(|(f,v)|(f.clone(),v.scalar().map(|a|a.kind))).collect()
@@ -145,6 +151,7 @@ impl Lower<'_>{
         for (&id,fs) in &s.heap{
             for (field,v) in fs{
                 if !fields.contains(field)||s.dynamic.contains_key(&(id,field.clone())){continue;}
+                if targets.get(field).is_some_and(|d|!d.is_empty()&&!d.contains(&None)&&!d.contains(&Some(id))){continue;}
                 if matches!(v,Value::Ref{..}|Value::Null){
                     let initial=if let Value::Ref{object}=v{*object}else{NULL_REF};
                     let mut domain:BTreeSet<_>=if initial==NULL_REF{s.heap.keys().copied().collect()}else{
@@ -295,6 +302,13 @@ impl Lower<'_>{
                 s.heap.get_mut(&object).unwrap().insert("$axs$typed64".into(),Value::Null);
                 out.push(Inst::Store{object,field:"$axs$typed64".into(),value:Value::Null});Ok(v)
             }
+            Expr::RecordLoad{buffer,index,stride,field}=>{
+                let buffer=scalar(self.expr(buffer,s,out)?)?;
+                let index=scalar(self.expr(index,s,out)?)?;
+                if buffer.kind!=Kind::Buffer||index.kind!=Kind::Num||!(1..=32).contains(stride)||field>=stride{return err("invalid packed record load");}
+                let dst=self.new_reg(Kind::Num);
+                out.push(Inst::RecordLoad{buffer,index,stride:*stride,field:*field,dst});Ok(Value::from_scalar(dst))
+            }
             Expr::IndexOr{object,index,fallback}=>{
                 let target=self.expr(object,s,out)?;
                 let index=scalar(self.expr(index,s,out)?)?;
@@ -321,7 +335,7 @@ impl Lower<'_>{
                 let v=self.expr(value,s,out)?;
                 let a=scalar(v)?;
                 match (operator.as_str(),a.kind){
-                    ("-",Kind::Num)|("!",Kind::Bool)=>{},
+                    ("-"|"~"|"to_u8"|"to_u16"|"to_u32"|"to_i8"|"to_i16"|"to_i32"|"to_f32"|"abs"|"sqrt"|"floor"|"ceil"|"trunc"|"round",Kind::Num)|("!",Kind::Bool)=>{},
                     _=>return err("unsupported unary operation"),
                 }
                 let dst=self.new_reg(a.kind);
@@ -366,7 +380,7 @@ impl Lower<'_>{
                 let a=scalar(a)?;let b=scalar(b)?;
                 if a.kind!=b.kind{return err("binary type mismatch");}
                 let k=match (op,a.kind){
-                    ("+"|"-"|"*"|"/"|"min"|"max",Kind::Num)=>Kind::Num,
+                    ("+"|"-"|"*"|"/"|"%"|"min"|"max"|"&"|"|"|"^"|"<<"|">>"|">>>",Kind::Num)=>Kind::Num,
                     ("&&"|"||",Kind::Bool)=>Kind::Bool,
                     ("<"|">"|"<="|">=",Kind::Num)=>Kind::Bool,
                     ("==="|"!==",_)=>Kind::Bool,
@@ -615,13 +629,14 @@ impl Lower<'_>{
                     let ye=crate::effects::region(yes,&self.effects);let ne=crate::effects::region(no,&self.effects);
                     let mut fields=ye.writes;fields.extend(ne.writes);
                     let mut nullable=ye.nullable_writes;nullable.extend(ne.nullable_writes);
+                    let combined:Vec<_>=yes.iter().chain(no).cloned().collect();let targets=self.effect_targets(s,&combined);
                     // Try the invariant-preserving join first; on failure use
                     // the existing path-specialized lowering. No speculative
                     // instructions are committed until both branches succeed.
                     let checkpoint=(self.reg,self.obj,self.slot,self.branches);let choices=self.choices.len();
                     let needed=Self::needed(rest,end);
                     let mut prefix=Vec::new();
-                    let mut base=s.clone();self.widen_edges(&mut base,&fields,&nullable,&mut prefix)?;
+                    let mut base=s.clone();self.widen_edges(&mut base,&fields,&nullable,&targets,&mut prefix)?;
                     let mut carry=self.carry(&base,&mut prefix);
                     for (&id,&v) in &carry.refs{
                         if matches!(v,Value::Ref{..}|Value::Choice{..}|Value::Null){
@@ -667,8 +682,10 @@ impl Lower<'_>{
             Statement::While{cond,body}=>{
                 // Inductive shape invariant: identities, reference edges
                 // and field kinds are unchanged at the loop backedge.
-                let effects=crate::effects::region(body,&self.effects);
-                self.widen_edges(s,&effects.writes,&effects.nullable_writes,out)?;
+                let region:Vec<_>=std::iter::once(Stmt{span:st.span.clone(),node:Statement::Eval{value:cond.clone()}}).chain(body.iter().cloned()).collect();
+                let effects=crate::effects::region(&region,&self.effects);
+                let targets=self.effect_targets(s,&region);
+                self.widen_edges(s,&effects.writes,&effects.nullable_writes,&targets,out)?;
                 let mut carry=self.carry(s,out);
                 carry.ref_domains=self.loop_domains(s,body)?;
                 for (&id,_) in &carry.ref_domains{

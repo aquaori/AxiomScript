@@ -19,7 +19,7 @@ export function interpret(module,name,args,{fuel=1000000,depthLimit=128}={}){
         case 'unary':regs.set(x.dst.reg,x.operator==='-'?-scalar(x.value):!scalar(x.value));break;
         case 'binary':{
           const a=scalar(x.left),b=scalar(x.right);
-          const ops={'+':()=>a+b,'-':()=>a-b,'*':()=>a*b,'/':()=>a/b,'<':()=>a<b,'>':()=>a>b,'<=':()=>a<=b,'>=':()=>a>=b,'min':()=>Math.min(a,b),'max':()=>Math.max(a,b),'&&':()=>a&&b,'||':()=>a||b,'===':()=>a===b,'!==':()=>a!==b};
+          const ops={'+':()=>a+b,'-':()=>a-b,'*':()=>a*b,'/':()=>a/b,'%':()=>a%b,'<':()=>a<b,'>':()=>a>b,'<=':()=>a<=b,'>=':()=>a>=b,'min':()=>Math.min(a,b),'max':()=>Math.max(a,b),'&&':()=>a&&b,'||':()=>a||b,'===':()=>a===b,'!==':()=>a!==b};
           if(!Object.hasOwn(ops,x.operator))throw Error('invalid binary operation');
           regs.set(x.dst.reg,ops[x.operator]());break;
         }
@@ -37,6 +37,11 @@ export function interpret(module,name,args,{fuel=1000000,depthLimit=128}={}){
         case 'index_load':{const i=scalar(x.index),f=get(heap,x.object);regs.set(x.dst.reg,Number.isInteger(i)&&i>=0&&i<x.len?get(f,'$axs$'+i):scalar(x.fallback));break;}
         case 'index_store':{const i=scalar(x.index);if(Number.isInteger(i)&&i>=0&&i<x.len)get(heap,x.object).set('$axs$'+i,scalar(x.value));break;}
         case 'buffer_length':regs.set(x.dst.reg,scalar(x.buffer).length);break;
+        case 'record_load':{
+          const b=scalar(x.buffer),i=scalar(x.index);
+          if(!Number.isInteger(i)||i<0||b.length%x.stride!==0||i>=b.length/x.stride)throw new TypeError('AXS record index');
+          regs.set(x.dst.reg,b[i*x.stride+x.field]);break;
+        }
         case 'buffer_load':regs.set(x.dst.reg,scalar(x.buffer)[scalar(x.index)]??scalar(x.fallback));break;
         case 'buffer_store':scalar(x.buffer)[scalar(x.index)]=scalar(x.value);break;
         case 'read_ref':if(get(get(heap,x.object),x.field)!==val(x.value))throw Error('reference identity mismatch');break;

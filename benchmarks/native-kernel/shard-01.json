@@ -1,0 +1,163 @@
+{
+  "version": 2,
+  "baseline": "612486ea8af57549ac1abd8b81d990ebea00aa73",
+  "scope": "Initial frozen shard only; 24 targeted authored units + 3 pinned real-source driver units. Not the proposed 230-unit independent corpus, no representative coverage claim. Real drivers exercise library functions, not full upstream package test suites.",
+  "inputs": [
+    0,
+    1,
+    3,
+    7,
+    17,
+    64
+  ],
+  "fixtures": [
+    {
+      "id": "numeric-loop",
+      "family": "math",
+      "source": " export function run(n:number):number{let s=0;for(let i=0;i<n;i++)s+=(i%13)*(i%7);return s;}"
+    },
+    {
+      "id": "numeric-branch",
+      "family": "math",
+      "source": " export function run(n:number):number{return n>3?n*n+1:n-2;}"
+    },
+    {
+      "id": "recursive-fib",
+      "family": "graph",
+      "source": "function fib(n:number):number{return n<2?n:fib(n-1)+fib(n-2);} export function run(n:number):number{return fib(Math.min(14,Math.max(0,n)));}"
+    },
+    {
+      "id": "list-sum",
+      "family": "graph",
+      "source": "interface R{x:number;next:R|null} export function run(n:number):number{let h:R|null=null;for(let i=0;i<n;i++)h={x:i,next:h};let s=0;while(h!==null){s+=h.x;h=h.next;}return s;}"
+    },
+    {
+      "id": "ref-alias",
+      "family": "object",
+      "source": " export function run(n:number):number{const a={x:n};const b=a;b.x+=3;return a.x;}"
+    },
+    {
+      "id": "optional-field",
+      "family": "object",
+      "source": "interface R{x:number;y?:number} export function run(n:number):number{const a:R={x:n};if(n>3)a.y=5;const s=a.y??7;delete a.y;return s+(a.y??2);}"
+    },
+    {
+      "id": "class-state",
+      "family": "object",
+      "source": "class Acc{constructor(private x:number){}add(v:number){this.x+=v;}get(){return this.x;}} export function run(n:number):number{const a=new Acc(n);a.add(3);a.add(5);return a.get();}"
+    },
+    {
+      "id": "tagged-union",
+      "family": "object",
+      "source": "type U={kind:'a';x:number}|{kind:'b';y:number}; export function run(n:number):number{const x:U=n>3?{kind:'a',x:n}:{kind:'b',y:n+1};return x.kind==='a'?x.x:x.y;}"
+    },
+    {
+      "id": "map-number",
+      "family": "collections",
+      "source": " export function run(n:number):number{const m=new Map<number,number>();for(let i=0;i<n;i++)m.set(i%11-4,i);return (m.get(0)??7)+m.size;}"
+    },
+    {
+      "id": "set-number",
+      "family": "collections",
+      "source": " export function run(n:number):number{const m=new Set<number>();for(let i=0;i<n;i++)m.add(i%11-4);return m.size+(m.has(0)?1:0);}"
+    },
+    {
+      "id": "map-string",
+      "family": "collections",
+      "source": " export function run(n:number):number{const m=new Map<string,number>();m.set('a',n);m.set('b',n+1);return (m.get('a')??0)+m.size;}"
+    },
+    {
+      "id": "map-object",
+      "family": "collections",
+      "source": " export function run(n:number):number{const m=new Map<object,number>();const a={x:n},b={x:n};m.set(a,n);m.set(b,n+1);return (m.get(a)??0)+m.size;}"
+    },
+    {
+      "id": "dynamic-array",
+      "family": "collections",
+      "source": " export function run(n:number):number{const a:number[]=[];for(let i=0;i<n;i++)a.push(i%5);return a.reduce((x,y)=>x+y,0);}"
+    },
+    {
+      "id": "array-sort",
+      "family": "collections",
+      "source": " export function run(n:number):number{const a=[n,3,-2,0];a.sort((a,b)=>a-b);return a[0]*3+a[3];}"
+    },
+    {
+      "id": "utf16",
+      "family": "string",
+      "source": " export function run(n:number):number{const s='A😀'+String(n);return s.length*100+s.charCodeAt(1);}"
+    },
+    {
+      "id": "string-slice",
+      "family": "string",
+      "source": " export function run(n:number):number{const s='prefix:'+String(n);return s.slice(3).indexOf(':')+s.length;}"
+    },
+    {
+      "id": "float-array",
+      "family": "binary",
+      "source": " export function run(n:number):number{const a=new Float64Array(8);a[3]=n;return a[3]??0;}"
+    },
+    {
+      "id": "uint32-array",
+      "family": "binary",
+      "source": " export function run(n:number):number{const a=new Uint32Array(8);a[3]=n;return a[3]??0;}"
+    },
+    {
+      "id": "data-view",
+      "family": "binary",
+      "source": " export function run(n:number):number{const v=new DataView(new ArrayBuffer(8));v.setUint32(0,n,true);return v.getUint32(0,true);}"
+    },
+    {
+      "id": "closure-local",
+      "family": "control",
+      "source": " export function run(n:number):number{const f=(x:number):number=>x+n;return f(3);}"
+    },
+    {
+      "id": "closure-escape",
+      "family": "control",
+      "source": "function make(x:number):(n:number)=>number{return (n:number)=>x+n;} export function run(n:number):number{const f=make(n);return f(3)+f(7);}"
+    },
+    {
+      "id": "generator",
+      "family": "control",
+      "source": "function* seq(n:number){for(let i=0;i<n;i++)yield i;} export function run(n:number):number{let s=0;for(const x of seq(n))s+=x;return s;}"
+    },
+    {
+      "id": "exception-finally",
+      "family": "control",
+      "source": " export function run(n:number):number{let s=0;try{if(n>3)throw 2;s=n;}catch(e){s=Number(e);}finally{s+=3;}return s;}"
+    },
+    {
+      "id": "json-roundtrip",
+      "family": "binary",
+      "source": " export function run(n:number):number{const a=JSON.parse(JSON.stringify({x:n}));return Number(a.x);}"
+    }
+  ],
+  "real": [
+    {
+      "id": "d3-polygon",
+      "family": "real-geometry",
+      "repo": "d3/d3-polygon",
+      "commit": "cde6c67cb8e8638b3f77219c4316f38457937d34",
+      "driver": "import {polygonArea,polygonLength,polygonContains} from \"./upstream/src/index.js\";export function run(n:number):number{const p=[[0,0],[n+1,0],[n+1,2],[0,2]];return polygonArea(p)+polygonLength(p)+(polygonContains(p,[0.5,1])?1:0);}"
+    },
+    {
+      "id": "robust-predicates",
+      "family": "real-geometry",
+      "repo": "mourner/robust-predicates",
+      "commit": "4b3c7422fd0ba299e0cff05e81374c211a746932",
+      "driver": "import {orient2d} from \"./upstream/index.js\";export function run(n:number):number{return orient2d(0,0,n+1,1,1,2);}",
+      "prepare": "upstream-macro-build"
+    },
+    {
+      "id": "d3-quadtree",
+      "family": "real-graph",
+      "repo": "d3/d3-quadtree",
+      "commit": "3dcc6fa10198186ad60e7460c56190c37b45863d",
+      "driver": "import {quadtree} from \"./upstream/src/index.js\";export function run(n:number):number{const t=quadtree([[0,0],[n+1,1],[2,3]]);t.add([n+2,4]);const p=t.find(n+1,1);return t.size()+p[0]+p[1];}"
+    }
+  ],
+  "corrections": [
+    "v1 had a missing semicolon after tagged-union type alias; syntax-only correction",
+    "robust-predicates upstream requires its pinned macro expansion (compile.js) before importing index.js; no source algorithm change"
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "baseline": "97fd6ba1b17740a008ff9f33c0336a7f24101858",
+  "corpus": [
+    "g4 original 99",
+    "g9 holdout 72",
+    "g12 native generated 12",
+    "aevia pinned existing source harness"
+  ],
+  "newFamilies": [
+    "reference-loop",
+    "dynamic-map",
+    "map-shift",
+    "scalar-batch"
+  ],
+  "seeds": [
+    17,
+    73,
+    191
+  ],
+  "inputs": [
+    0,
+    1,
+    7,
+    127,
+    1024,
+    10000
+  ],
+  "shift": [
+    "-0",
+    "NaN",
+    "Infinity",
+    -7,
+    0.5
+  ],
+  "protocol": "No host fallback counted. Fixed CIR-first except graph-only capabilities. Same-host exact V8 comparison. Record failures in denominator. SDK C/C++ ABI validation and independent CIR verifier, Lean lemmas, ASan/UBSan."
+}

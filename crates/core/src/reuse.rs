@@ -19,6 +19,7 @@ fn expr(x:&Expr,bad:&mut BTreeSet<u32>){
         Expr::Var{id}=>{bad.insert(*id);}
         Expr::Get{object,..}=>receiver(object,bad),
         Expr::GetIndex{object,..}=>expr(object,bad),
+        Expr::RecordLoad{buffer,index,..}=>{expr(buffer,bad);expr(index,bad);}
         Expr::IndexOr{object,index,fallback}=>{expr(object,bad);expr(index,bad);expr(fallback,bad);}
         Expr::Object{fields}=>for f in fields{expr(&f.value,bad);},
         Expr::Array{items}|Expr::TypedArray{items,..}=>for x in items{expr(x,bad);},

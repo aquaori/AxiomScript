@@ -58,6 +58,8 @@ jobs:
           node tests/conditional.mjs
           node tests/edge-domains.mjs
           node tests/owned.mjs
+          node tests/region-graph.mjs
+          node tests/g3.mjs
           node tests/effects.mjs
           node tests/nullable.mjs
           node tests/reuse.mjs
@@ -70,6 +72,8 @@ jobs:
         run: node benchmarks/run.mjs
       - name: Aevia geometry engineering benchmark
         run: node benchmarks/aevia/run.mjs
+      - name: Aevia direct traversal and shared batch benchmark
+        run: node benchmarks/aevia/hit.mjs
       - name: Reproduce finite-world research experiment
         run: |
           python3 research/ownerscript_frontier_experiment.py > research-ci.json

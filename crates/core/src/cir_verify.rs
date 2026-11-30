@@ -65,14 +65,14 @@ fn block(xs:&[Inst],s:&mut State,d:&mut Definitions,sigs:&Signatures,end:End<'_>
             Inst::Boolean{dst,..}=>define(s,d,Scalar{reg:*dst,kind:Kind::Bool})?,
             Inst::Unary{dst,operator,value:v}=>{
                 scalar(s,*v)?;
-                if dst.kind!=v.kind||!matches!((operator.as_str(),v.kind),("-",Kind::Num)|("!",Kind::Bool)){return fail("invalid unary instruction");}
+                if dst.kind!=v.kind||!matches!((operator.as_str(),v.kind),("-"|"~"|"to_u8"|"to_u16"|"to_u32"|"to_i8"|"to_i16"|"to_i32"|"to_f32"|"abs"|"sqrt"|"floor"|"ceil"|"trunc"|"round",Kind::Num)|("!",Kind::Bool)){return fail("invalid unary instruction");}
                 define(s,d,*dst)?;
             }
             Inst::Binary{dst,operator,left,right}=>{
                 scalar(s,*left)?;scalar(s,*right)?;
                 if left.kind!=right.kind{return fail("binary operand mismatch");}
                 let k=match (operator.as_str(),left.kind){
-                    ("+"|"-"|"*"|"/"|"min"|"max",Kind::Num)=>Kind::Num,
+                    ("+"|"-"|"*"|"/"|"%"|"min"|"max"|"&"|"|"|"^"|"<<"|">>"|">>>",Kind::Num)=>Kind::Num,
                     ("&&"|"||",Kind::Bool)=>Kind::Bool,
                     ("<"|">"|"<="|">=",Kind::Num)|("==="|"!==",Kind::Num|Kind::Bool)=>Kind::Bool,
                     _=>return fail("invalid binary instruction"),
@@ -124,6 +124,11 @@ fn block(xs:&[Inst],s:&mut State,d:&mut Definitions,sigs:&Signatures,end:End<'_>
             Inst::IndexStore{object,len,index,value}=>{
                 indexed(s,*object,*len,true)?;scalar(s,*index)?;scalar(s,*value)?;
                 if index.kind!=Kind::Num||value.kind!=Kind::Num{return fail("invalid index store kinds");}
+            }
+            Inst::RecordLoad{buffer,index,stride,field,dst}=>{
+                scalar(s,*buffer)?;scalar(s,*index)?;
+                if buffer.kind!=Kind::Buffer||index.kind!=Kind::Num||dst.kind!=Kind::Num||!(1..=32).contains(stride)||field>=stride{return fail("invalid checked record load");}
+                define(s,d,*dst)?;
             }
             Inst::BufferLength{buffer,dst}=>{
                 scalar(s,*buffer)?;

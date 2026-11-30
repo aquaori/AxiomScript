@@ -1,3 +1,5 @@
+import Lean
+
 /- Finite or infinite abstract graph, independent of any solver. -/
 universe u
 variable {V : Type u}
@@ -201,3 +203,269 @@ theorem nonnull_guard (r : Option V) (h : r ≠ none) :
   cases r with
   | none => exact False.elim (h rfl)
   | some v => exact ⟨v, rfl⟩
+
+
+/- Executable finite cut checker. Its acceptance theorem uses the actual
+   boolean list traversal rather than assuming closure as an axiom. -/
+namespace ExecutableCut
+
+def all (xs : List α) (p : α → Bool) : Bool :=
+  match xs with
+  | [] => true
+  | x :: rest => p x && all rest p
+
+theorem all_sound (xs : List α) (p : α → Bool)
+    (h : all xs p = true) (x : α) (mem : x ∈ xs) : p x = true := by
+  induction xs with
+  | nil => simp at mem
+  | cons a rest ih =>
+    have both : p a = true ∧ all rest p = true := by
+      simpa [all] using h
+    rcases List.mem_cons.mp mem with eq | tail
+    · subst x
+      exact both.1
+    · exact ih both.2 tail
+
+def check (roots : List V) (edges : List (V × V))
+    (drop : List V) (keep : V → Bool) : Bool :=
+  all roots keep &&
+  all edges (fun e => !keep e.1 || keep e.2) &&
+  all drop (fun v => !keep v)
+
+theorem checked_sound (roots : List V) (edges : List (V × V))
+    (drop : List V) (keep : V → Bool)
+    (accepted : check roots edges drop keep = true)
+    {v : V} (reachable : Reach (fun a => a ∈ roots)
+      (fun a b => (a,b) ∈ edges) v) :
+    v ∉ drop := by
+  have checks : (all roots keep = true ∧
+      all edges (fun e => !keep e.1 || keep e.2) = true) ∧
+      all drop (fun a => !keep a) = true := by
+    simpa [check, Bool.and_eq_true] using accepted
+  have kept : keep v = true := by
+    induction reachable with
+    | root h => exact all_sound roots keep checks.1.1 _ h
+    | step _ e ih =>
+      have valid := all_sound edges (fun e => !keep e.1 || keep e.2) checks.1.2 _ e
+      simpa [ih] using valid
+  intro member
+  have absent := all_sound drop (fun a => !keep a) checks.2 v member
+  simp [kept] at absent
+
+/- A predicate-indexed certificate must validate each world separately;
+   correlations cannot be discarded before checking. -/
+def checkWorlds (worlds : List W) (roots : W → List V)
+    (edges : W → List (V × V)) (drop : W → List V)
+    (keep : W → V → Bool) : Bool :=
+  all worlds (fun w => check (roots w) (edges w) (drop w) (keep w))
+
+theorem checked_world_sound (worlds : List W) (roots : W → List V)
+    (edges : W → List (V × V)) (drop : W → List V)
+    (keep : W → V → Bool)
+    (h : checkWorlds worlds roots edges drop keep = true)
+    (w : W) (member : w ∈ worlds) {v : V}
+    (r : Reach (fun a => a ∈ roots w) (fun a b => (a,b) ∈ edges w) v) :
+    v ∉ drop w :=
+  checked_sound (roots w) (edges w) (drop w) (keep w)
+    (all_sound worlds _ h w member) r
+
+#eval check ([0] : List Nat) [(0,1)] [2] (fun i => i < 2)
+#eval check ([0] : List Nat) [(0,1)] [1] (fun i => i == 0)
+
+end ExecutableCut
+
+
+namespace PackedRecord
+/- Actual bounds check used by the record-load lowering:
+   count = length / stride, length % stride = 0, i < count, field < stride.
+   This theorem covers the integer offset and eight-byte scalar access,
+   assuming the host supplies an allocation of length * 8 bytes. -/
+theorem element_bound (i field stride count : Nat)
+    (hi : i < count) (hf : field < stride) :
+    i * stride + field < count * stride := by
+  have h₁ : i * stride + field < i * stride + stride :=
+    Nat.add_lt_add_left hf _
+  have h₂ : (i + 1) * stride ≤ count * stride :=
+    Nat.mul_le_mul_right stride (Nat.succ_le_of_lt hi)
+  rw [Nat.add_mul, Nat.one_mul] at h₂
+  exact Nat.lt_of_lt_of_le h₁ h₂
+
+theorem byte_bound (i field stride count : Nat)
+    (hi : i < count) (hf : field < stride) :
+    8 * (i * stride + field) + 8 ≤ 8 * (count * stride) :=
+  AXSModel.index_byte_bound _ _ (element_bound i field stride count hi hf)
+
+end PackedRecord
+
+
+namespace OwnedInduction
+/- Integer model of the bounded owned-array loop. IEEE-754 exactness of
+   integer arithmetic in this range and correspondence to CIR remain separate
+   refinement obligations. -/
+theorem forward_initial (len : Int) (h : 0 ≤ len) : 0 ≤ (0 : Int) ∧ 0 ≤ len :=
+  ⟨Int.le_refl 0, h⟩
+
+theorem forward_step (len i : Int) (h₀ : 0 ≤ i) (h₁ : i < len)
+    (cap : len ≤ 4096) :
+    0 ≤ i ∧ i < len ∧ 0 ≤ i + 1 ∧ i + 1 ≤ len ∧ i + 1 ≤ 4096 := by
+  omega
+
+theorem reverse_initial (len : Int) (h₀ : 0 ≤ len) (h₁ : len ≤ 4096) :
+    -1 ≤ len - 1 ∧ len - 1 < len ∧ len - 1 ≤ 4095 := by
+  omega
+
+theorem reverse_step (len i : Int) (h₀ : 0 ≤ i) (h₁ : i < len)
+    (cap : len ≤ 4096) :
+    -1 ≤ i - 1 ∧ i - 1 < len ∧ i < 4096 := by
+  omega
+
+def writeAt (a : Nat → α) (i : Nat) (v : α) : Nat → α :=
+  fun k => if k = i then v else a k
+
+def fill (n : Nat) (a : Nat → α) (v : Nat → α) : Nat → α :=
+  match n with
+  | 0 => a
+  | n + 1 => writeAt (fill n a v) n (v n)
+
+theorem fill_written (n : Nat) (a v : Nat → α) (i : Nat)
+    (h : i < n) : fill n a v i = v i := by
+  induction n with
+  | zero => omega
+  | succ n ih =>
+    by_cases e : i = n
+    · simp [fill, writeAt, e]
+    · have less : i < n := by omega
+      simp [fill, writeAt, e, ih less]
+
+theorem initial_contents_unobservable (n : Nat) (a b v : Nat → α)
+    (i : Nat) (h : i < n) : fill n a v i = fill n b v i :=
+  (fill_written n a v i h).trans (fill_written n b v i h).symm
+
+end OwnedInduction
+
+
+namespace DynamicRegion
+/- A handle is a shape/region identifier and a one-based row number.
+   Its physical address is deliberately absent from the abstract identity. -/
+structure Handle where
+  region : Nat
+  row : Nat
+  deriving DecidableEq
+
+def Live (len : Nat → Nat) (h : Handle) : Prop :=
+  0 < h.row ∧ h.row ≤ len h.region
+
+theorem grow_preserves_handle (a b : Nat → Nat) (h : Handle)
+    (same : ∀ r, a r = b r) : Live a h ↔ Live b h := by
+  simp [Live, same h.region]
+
+theorem fresh_row (len r : Nat) : ¬ (len + 1 ≤ len) := by
+  omega
+
+theorem typed_offset_bound (row len : Nat) (h₀ : 0 < row)
+    (h₁ : row ≤ len) : row - 1 < len := by
+  omega
+
+theorem rollback_cut_safe
+    (mark : Nat → Nat) (roots : Handle → Prop)
+    (edge : Handle → Handle → Prop)
+    (root_old : ∀ h, roots h → Live mark h)
+    (old_closed : ∀ a b, Live mark a → edge a b → Live mark b)
+    (h : Handle) (reachable : Reach roots edge h) :
+    Live mark h :=
+  (restriction_preserves_reach root_old old_closed reachable).2
+
+/- A layout gives one observation function for every logical cell. If each
+   representation reads back the same logical cell, layout choice cannot
+   change a read; this does not prove the C implementation. -/
+theorem layout_read_equivalent {F A : Type}
+    (logical aos soa : Handle → F → A)
+    (ha : ∀ h f, aos h f = logical h f)
+    (hs : ∀ h f, soa h f = logical h f)
+    (h : Handle) (f : F) : aos h f = soa h f :=
+  (ha h f).trans (hs h f).symm
+end DynamicRegion
+
+
+namespace BoundedAge
+/- A zero-based physical slot is a function of the newest row and its
+   logical age. The checked compiler must separately establish the age
+   invariant over all roots. These lemmas do not establish that invariant. -/
+def slot (cap newest age : Nat) : Nat :=
+  if age ≤ newest then newest - age else cap + newest - age
+
+def advance (cap newest : Nat) : Nat :=
+  if newest + 1 = cap then 0 else newest + 1
+
+theorem slot_bound (cap newest age : Nat)
+    (hn : newest < cap) (ha : age < cap) :
+    slot cap newest age < cap := by
+  unfold slot
+  split <;> omega
+
+theorem slot_injective (cap newest a b : Nat)
+    (hn : newest < cap) (ha : a < cap) (hb : b < cap)
+    (eq : slot cap newest a = slot cap newest b) : a = b := by
+  unfold slot at eq
+  split at eq <;> split at eq <;> omega
+
+theorem advance_bound (cap newest : Nat) (hn : newest < cap) :
+    advance cap newest < cap := by
+  unfold advance
+  split <;> omega
+
+theorem surviving_row (cap newest age : Nat)
+    (hn : newest < cap) (ha : age + 1 < cap) :
+    slot cap (advance cap newest) (age + 1) = slot cap newest age := by
+  unfold advance slot
+  split <;> split <;> split <;> omega
+
+theorem overwrite_excludes_survivor (cap newest age : Nat)
+    (hn : newest < cap) (ha : age + 1 < cap) :
+    slot cap newest age ≠ advance cap newest := by
+  have h := surviving_row cap newest age hn ha
+  intro he
+  have hzero : slot cap (advance cap newest) 0 = advance cap newest := by simp [slot]
+  have eq : slot cap (advance cap newest) (age + 1) = slot cap (advance cap newest) 0 :=
+    h.trans (he.trans hzero.symm)
+  have bad := slot_injective cap (advance cap newest) (age + 1) 0 (advance_bound cap newest hn) ha (by omega) eq
+  omega
+end BoundedAge
+
+
+namespace BoundedAge
+theorem pinned_prefix_disjoint (cap newest age : Nat)
+    (hn : newest < cap) (ha : age < cap) :
+    0 < 1 + slot cap newest age ∧ 1 + slot cap newest age < cap + 1 := by
+  have hb := slot_bound cap newest age hn ha
+  omega
+end BoundedAge
+
+namespace ClosedGeneration
+/- Abstract proof for the two-generation heterogeneous ring.
+   Every root at an allocation boundary is from the current or previous
+   generation, and all edges preserve generation. This proves that the
+   preceding physical slot is not reachable when reused. The HIR
+   recognizer and its native lowering are separate refinement obligations. -/
+theorem reachable_recent {H : Type} (generation : H → Nat)
+    (now : Nat) (root : H → Prop) (edge : H → H → Prop)
+    (hr : ∀ h, root h → now ≤ generation h + 1)
+    (he : ∀ a b, edge a b → generation a = generation b)
+    {h : H} (r : Reach root edge h) :
+    now ≤ generation h + 1 := by
+  induction r with
+  | root h => exact hr _ h
+  | step _ e ih =>
+    rw [← he _ _ e]
+    exact ih
+
+theorem reused_generation_unreachable {H : Type} (generation : H → Nat)
+    (now : Nat) (root : H → Prop) (edge : H → H → Prop)
+    (hr : ∀ h, root h → now ≤ generation h + 1)
+    (he : ∀ a b, edge a b → generation a = generation b)
+    (h : H) (old : generation h + 2 ≤ now) :
+    ¬ Reach root edge h := by
+  intro r
+  have recent := reachable_recent generation now root edge hr he r
+  omega
+end ClosedGeneration

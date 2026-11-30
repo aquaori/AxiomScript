@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "repository": "https://github.com/aquaori/aevia.git",
+  "commit": "8e2f00bab647c07805552da520f13e227a0a7707",
+  "directory": "apps/frontend/src/scene",
+  "tsconfig": "apps/frontend/tsconfig.app.json",
+  "files": [
+    {
+      "path": "apps/frontend/src/scene/canvasIRRenderer.ts",
+      "blob": "3a12923687544601f71f081517c1735cb65a115d"
+    },
+    {
+      "path": "apps/frontend/src/scene/dirtyRegionSet.ts",
+      "blob": "18537520da05f5f29d21030602fadb298a31e6cb"
+    },
+    {
+      "path": "apps/frontend/src/scene/eraseGeometry.ts",
+      "blob": "faf751d662f9fd5960c532b8137fcac31237552d"
+    },
+    {
+      "path": "apps/frontend/src/scene/graphemes.ts",
+      "blob": "d5bcab1b6accf5f438d95f9c2afa8cdd8c74372e"
+    },
+    {
+      "path": "apps/frontend/src/scene/imageResources.ts",
+      "blob": "eb3ba60a31bc740a528864f9d7c4d163825778ff"
+    },
+    {
+      "path": "apps/frontend/src/scene/matrix.ts",
+      "blob": "a5ed9e58f451c241b9003d1f2f7672b6a598f04c"
+    },
+    {
+      "path": "apps/frontend/src/scene/primitiveRenderer.ts",
+      "blob": "7459431ac71d43e1f380641e006b565a2822ebbf"
+    },
+    {
+      "path": "apps/frontend/src/scene/renderIR.ts",
+      "blob": "b97425cb949dc40f7ef16872c917b010ffd4eebf"
+    },
+    {
+      "path": "apps/frontend/src/scene/renderIRCodec.ts",
+      "blob": "d9a3e363609543aa19e6411ca7984f579fe0959b"
+    },
+    {
+      "path": "apps/frontend/src/scene/renderOrderIndex.ts",
+      "blob": "70801754cbb96d9a63cadeafac6f1a7db52527d3"
+    },
+    {
+      "path": "apps/frontend/src/scene/sceneCore.ts",
+      "blob": "17f1169774d9a1f9de4e678f35122cefeb121fbd"
+    },
+    {
+      "path": "apps/frontend/src/scene/sceneEngine.ts",
+      "blob": "d7dd1b85bf109c59725c542b7e253f928e0dc93b"
+    },
+    {
+      "path": "apps/frontend/src/scene/sceneTypes.ts",
+      "blob": "0982a6db51a9256538b1758d6a289e3edd747438"
+    },
+    {
+      "path": "apps/frontend/src/scene/spatialGridIndex.ts",
+      "blob": "f42da08828dd8bf8b647b8cb774d4e1f4e327f0c"
+    },
+    {
+      "path": "apps/frontend/src/scene/stickerAssets.ts",
+      "blob": "a4746b085f4f8534d9c6e3cc88c4bf4afbf2a14b"
+    },
+    {
+      "path": "apps/frontend/src/scene/strokeCompiler.ts",
+      "blob": "b6f43997b8a0fb5db9356a94bdc4fd66d0e8204b"
+    },
+    {
+      "path": "apps/frontend/src/scene/toolRegistry.ts",
+      "blob": "24b79ffdd0a9d0f4352c9280293bc2a34618e218"
+    }
+  ],
+  "tests": [
+    {
+      "path": "apps/frontend/src/scene/canvasIRRenderer.spec.ts",
+      "blob": "f323f334934b8ec2757350627b49d5a68e4e1a77"
+    },
+    {
+      "path": "apps/frontend/src/scene/eraseGeometry.spec.ts",
+      "blob": "fd5e640614ff9c8ba5bad063e5a3bf2f3be4b992"
+    },
+    {
+      "path": "apps/frontend/src/scene/graphemes.spec.ts",
+      "blob": "83315f843e34b59c66608bc22117c43debd9edea"
+    },
+    {
+      "path": "apps/frontend/src/scene/imageResources.unit.spec.ts",
+      "blob": "419541c2a2ce777114a4fcd66e42077fe11a4d1c"
+    },
+    {
+      "path": "apps/frontend/src/scene/matrix.spec.ts",
+      "blob": "44b12d37c035546c095933f05f59d7a647ede1e3"
+    },
+    {
+      "path": "apps/frontend/src/scene/pluginScene.unit.spec.ts",
+      "blob": "6f4aa32ec08450acf8f34ffee28b951ec041680f"
+    },
+    {
+      "path": "apps/frontend/src/scene/primitiveRenderer.spec.ts",
+      "blob": "3ca4d1ad71cd92db2e491b4efd4d1a888129667a"
+    },
+    {
+      "path": "apps/frontend/src/scene/renderOrderIndex.spec.ts",
+      "blob": "b200b7e620065070e415d01d4c002e28071591aa"
+    },
+    {
+      "path": "apps/frontend/src/scene/sceneCore.spec.ts",
+      "blob": "be5ceb38d5063226d4276bca4e859895d957e332"
+    },
+    {
+      "path": "apps/frontend/src/scene/sceneEngine.spec.ts",
+      "blob": "b04d2e93870f6a7a4e55cae2f719e30db4df0c14"
+    },
+    {
+      "path": "apps/frontend/src/scene/spatialGridIndex.spec.ts",
+      "blob": "c8521b970fc76b5703650211ae5fdb51972f09a6"
+    },
+    {
+      "path": "apps/frontend/src/scene/stickerAssets.spec.ts",
+      "blob": "315b3282abe8fbfa190e2b0833ced9b21496a488"
+    },
+    {
+      "path": "apps/frontend/src/scene/toolRegistry.spec.ts",
+      "blob": "8b5d611fc86758ddcd2ed80f1915933d458b4b2b"
+    }
+  ]
+}

@@ -2,7 +2,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {compileIR} from './axs.mjs';
+import {compileIR,compileHIR,compiler} from './axs.mjs';
+import {createHash} from 'node:crypto';
+const digest=x=>createHash('sha256').update(x).digest('hex');
+const jsonHash=x=>digest(JSON.stringify(x));
 export function applyProposal(base,proposal){
   if(proposal?.version!==1||!Array.isArray(proposal.functions))throw Error('invalid proposal schema');
   const plan=structuredClone(base);plan.mode='auto';
@@ -26,7 +29,7 @@ export function applyProposal(base,proposal){
     const objects=Object.values(f.objects);
     if(used.size!==objects.filter(o=>o.bytes>0).length)throw Error('incomplete site partition');
     f.frame_bytes=(f.owned_frame_bytes||0)+f.regions.reduce((n,r)=>n+r.bytes,0)+objects.filter(o=>o.place.kind==='scalar').reduce((n,o)=>n+o.fields.length*8,0);
-    f.heap_sites=p.heap.length+((f.owned_frame_bytes||0)===0?(f.owned_sites||[]).length:0);f.strategy='external-candidate';
+    f.heap_sites=p.heap.length+((f.owned_sites||[]).length-Object.keys(f.owned_stack||{}).length);f.strategy='external-candidate';
   }
   return plan;
 }
@@ -48,32 +51,45 @@ export async function requestJSON(context,system,env=process.env){
   return envelope.proposal??JSON.parse(envelope.choices[0].message.content);
 }
 export const requestCandidate=(context,env=process.env)=>requestJSON(context,"Suggest only a JSON object with version:1 and functions:[{name,scalar:[integer object IDs],heap:[integer object IDs],regions:[[integer object IDs]]}]. For each proposed function partition all nonempty object sites exactly once. Never group overlapping lifetimes. Omit functions to retain baseline. No code, commands or markdown. Objective: fewer heap sites, then fewer logical frame bytes.",env);
-export async function explore(file,{target='native',budget=256,frameBudget=65536,cache,agent=false,provider=requestCandidate,attempts=3}={}){
+export async function explore(file,{target='native',budget=256,frameBudget=65536,cache,agent=false,provider=requestCandidate,attempts=3,lock,replay=false,entries,valueEntries}={}){
   const opts={target,budget,frameBudget,cache};
-  const base=compileIR(file,{...opts,memory:'auto'});
+  if(replay&&(!lock||agent))throw Error('replay requires lock and offline mode');
+  const base=compileIR(file,{...opts,entries,valueEntries,memory:'auto'});
+  const identity={version:1,target,budget,frameBudget,hir:jsonHash(base.hir),cir:jsonHash(base.cir),compiler:digest(fs.readFileSync(compiler())),harness:digest(fs.readFileSync(new URL(import.meta.url)))};
+  const trace=[];
+  const snapshot=structuredClone(base.hir);
+  let saved=null;
+  if(replay){
+    if(fs.statSync(lock).size>2*1024*1024)throw Error('agent lock exceeds limit');
+    saved=JSON.parse(fs.readFileSync(lock,'utf8'));
+    if(JSON.stringify(saved.identity)!==JSON.stringify(identity)||!Array.isArray(saved.proposals)||saved.proposals.length>5)throw Error('agent lock identity mismatch');
+  }
   let best=base,bestScore=score(base.memory_plan);
   const trials=[{name:'auto',accepted:true,score:bestScore}];
   function consider(name,c){const s=score(c.memory_plan);trials.push({name,accepted:true,score:s});if(better(s,bestScore)){best=c;bestScore=s;}}
   for(const memory of ['stack','scalar',...(target==='native'?['heap']:[])]){
-    try{consider(memory,compileIR(file,{...opts,memory}));}catch(e){trials.push({name:memory,accepted:false,reason:e.message.slice(0,500)});}
+    try{consider(memory,compileHIR(snapshot,{...opts,memory}));}catch(e){trials.push({name:memory,accepted:false,reason:e.message.slice(0,500)});}
   }
-  if(agent){
+  try{consider('joint',compileHIR(snapshot,{...opts,memory:'auto',joint:true}));}catch(e){trials.push({name:'joint',accepted:false,reason:e.message.slice(0,500)});}
+  if(agent||replay){
     if(!Number.isSafeInteger(attempts)||attempts<1||attempts>5)throw Error('agent attempt budget must be 1..5');
     const dir=fs.mkdtempSync(path.join(os.tmpdir(),'axs-explore-'));
     try{
       let feedback=null;const seen=new Set();
-      for(let i=0;i<attempts;i++){
+      for(let i=0;i<(replay?saved.proposals.length:attempts);i++){
         const name=i===0?'agent':'agent-'+(i+1);
         let proposal;
-        try{proposal=await provider({target,budget:frameBudget,plan:base.memory_plan,cir:base.cir,attempt:i+1,feedback,bestScore});}
+        try{proposal=replay?saved.proposals[i]:await provider({target,budget:frameBudget,plan:structuredClone(base.memory_plan),cir:structuredClone(base.cir),attempt:i+1,feedback,bestScore});}
         catch(e){trials.push({name,accepted:false,reason:e.message.slice(0,500)});break;}
         const key=JSON.stringify(proposal);
+        if(typeof key!=='string'||key.length>256000){trials.push({name,accepted:false,reason:'candidate exceeds limit'});break;}
+        trace.push(structuredClone(proposal));
         if(seen.has(key)){trials.push({name,accepted:false,reason:'duplicate proposal'});break;}
         seen.add(key);
         try{
           const plan=applyProposal(base.memory_plan,proposal),p=path.join(dir,'plan.json');
           fs.writeFileSync(p,JSON.stringify(plan));
-          consider(name,compileIR(file,{...opts,memory:'auto',plan:p}));
+          consider(name,compileHIR(snapshot,{...opts,memory:'auto',plan:p}));
           feedback={accepted:true,score:trials.at(-1).score,bestScore};
           // A valid candidate is enough; additional calls are reserved for repairs.
           break;
@@ -81,5 +97,8 @@ export async function explore(file,{target='native',budget=256,frameBudget=65536
       }
     }finally{fs.rmSync(dir,{recursive:true,force:true});}
   }
-  return {result:best,report:{version:1,objective:'lexicographic heap sites, logical frame bytes, region count; not measured execution time',selected:bestScore,trials}};
+  if(replay&&JSON.stringify(saved.selected)!==JSON.stringify(bestScore))throw Error('agent lock replay score mismatch');
+  if(replay&&saved.llvm!==digest(best.llvm))throw Error('agent lock replay output mismatch');
+  if(lock&&!replay){const record={identity,proposals:trace,selected:bestScore,llvm:digest(best.llvm)};fs.writeFileSync(lock,JSON.stringify(record,null,2)+'\n',{flag:'wx'});}
+  return {result:best,report:{version:1,replay,identity,objective:'lexicographic heap sites, logical frame bytes, region count; not measured execution time',selected:bestScore,trials}};
 }

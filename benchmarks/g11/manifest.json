@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "checkpoint": "799d58d16f9bd355438f1b47c0a1f57396d6bd82",
+  "families": [
+    "heavy-scalar",
+    "tiny-scalar",
+    "batch-array",
+    "mixed-dynamic",
+    "graph",
+    "polymorphic"
+  ],
+  "training": [
+    19,
+    31,
+    47,
+    67
+  ],
+  "holdout": [
+    101,
+    137,
+    191
+  ],
+  "shift": [
+    -3,
+    0,
+    0.5,
+    257
+  ],
+  "processes": 3,
+  "warmups": 8,
+  "samples": 12,
+  "levels": [
+    "O0",
+    "O1",
+    "O2",
+    "O3",
+    "O4"
+  ],
+  "protocol": "Whole-module output against original V8; independent processes rotated; exact number/boolean/JSON comparisons; build and profile costs retained, no held-out selection; coverage measured at function boundary, residual execution separate; generated corpus only."
+}
