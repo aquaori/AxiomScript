@@ -14,5 +14,28 @@ try{
  for(const s of ['export function run(n:number):number{const a=new Uint32Array(2);a[n]=n;return a[0]??0;}','export function run(n:number):number{const a=new Uint32Array(2);const b=a;b[0]=n;return a[0]??0;}','export function run(n:number):number{const a=new Uint32Array(2);return a.byteLength;}']){
   fs.writeFileSync(file,s);assert.throws(()=>compileIR(file,{entries:['run'],narrowArrays:true}));checks++;
  }
- console.log('G20_NARROW_ARRAY '+JSON.stringify({checks,types:7,negative:3,native:true,wasm:true,scope:'fixed nonescaping narrow arrays; binary64 physical slots with exact store conversion'}));
+ // DataView: mixed-endian overlapping accesses, signed/unsigned conversions,
+ // default big-endian, one evaluation of RHS and fixed byte offsets.
+ const viewCases=[
+  ['const v=new DataView(new ArrayBuffer(8));v.setUint32(0,n,true);return v.getUint32(0,true);',n=>{const v=new DataView(new ArrayBuffer(8));v.setUint32(0,n,true);return v.getUint32(0,true);}],
+  ['const v=new DataView(new ArrayBuffer(8));v.setInt32(1,n);v.setUint8(2,255);return v.getInt32(1,true);',n=>{const v=new DataView(new ArrayBuffer(8));v.setInt32(1,n);v.setUint8(2,255);return v.getInt32(1,true);}],
+  ['const v=new DataView(new ArrayBuffer(8));v.setInt16(3,n,true);return v.getInt8(3)*1000+v.getUint16(3);',n=>{const v=new DataView(new ArrayBuffer(8));v.setInt16(3,n,true);return v.getInt8(3)*1000+v.getUint16(3);}],
+  ['const v=new DataView(new ArrayBuffer(8));v.setUint32(2,n);return v.getUint16(2)+v.getUint8(5)*65536+v.getUint8(0);',n=>{const v=new DataView(new ArrayBuffer(8));v.setUint32(2,n);return v.getUint16(2)+v.getUint8(5)*65536+v.getUint8(0);}]
+ ];
+ for(const [i,[body,oracle]] of viewCases.entries()){
+  fs.writeFileSync(file,'export function run(n:number):number{'+body+'}');
+  const c=compileIR(file,{entries:['run'],narrowArrays:true,semanticAudit:true}),bin=linkIR(c,path.join(dir,'view'+i),{entry:'run'}),wasm=path.join(dir,'view'+i+'.wasm');
+  linkIR(compileIR(file,{entries:['run'],narrowArrays:true,target:'wasm'}),wasm,{target:'wasm'});const w=(await WebAssembly.instantiate(fs.readFileSync(wasm))).instance.exports;
+  for(const n of [-0,0,1,-1,0.5,-0.5,255,256,65535,65536,2**32-1,2**32,2**53,-1e100,1e100,NaN,Infinity,-Infinity]){
+   assert(Object.is(number(run(bin,[n])),oracle(n)),'view '+i+' native '+arg(n));assert(Object.is(w.run(n),oracle(n)),'view '+i+' wasm '+arg(n));checks+=2;
+  }
+ }
+ for(const body of [
+  'const v=new DataView(new ArrayBuffer(8));return v.getUint32(6);',
+  'const v=new DataView(new ArrayBuffer(8));return v.getUint32(n);',
+  'const v=new DataView(new ArrayBuffer(8));return v.getUint32(0,n>0);',
+  'const v=new DataView(new ArrayBuffer(8));const b=v;return b.getInt8(0);',
+  'const v=new DataView(new ArrayBuffer(8));return v.getFloat32(0);'
+ ]){fs.writeFileSync(file,'export function run(n:number):number{'+body+'}');assert.throws(()=>compileIR(file,{entries:['run'],narrowArrays:true}));checks++;}
+ console.log('G20_NARROW_ARRAY '+JSON.stringify({checks,types:7,negative:8,dataViewCases:4,native:true,wasm:true,scope:'fixed nonescaping narrow arrays and integer DataView; binary64 physical slots with exact store conversion'}));
 }finally{fs.rmSync(dir,{recursive:true,force:true});}

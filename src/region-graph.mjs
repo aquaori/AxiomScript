@@ -810,7 +810,7 @@ export function compileGraphHIR(hir,{layout='auto',plan,instrument=false,prune=t
  for(const f of expanded){
   if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name)||f.name.startsWith('axs_')||signatures.has(f.name)||!primitive(f.ret)||!f.params.every(p=>primitive(p.kind)))fail('invalid scalar ABI or function name');
   signatures.set(f.name,{params:f.params.map(p=>p.kind),ret:f.ret});
-  const calls=new Set();const scan=x=>{if(!x||typeof x!=='object')return;if(x.op==='call')calls.add(x.function);for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(scan):scan(v);};scan(f.body);edges.set(f.name,calls);
+  const calls=new Set();const scan=x=>{if(!x||typeof x!=='object')return;if(x.op==='call'||x.op==='vec_reduce')calls.add(x.function);for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(scan):scan(v);};scan(f.body);edges.set(f.name,calls);
  }
  const visiting=new Set(),done=new Set();
  function visit(n){if(done.has(n))return;if(visiting.has(n)||!edges.has(n))fail('recursive or unresolved graph scalar call');visiting.add(n);for(const v of edges.get(n))visit(v);visiting.delete(n);done.add(n);}

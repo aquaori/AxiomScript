@@ -44,7 +44,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   const scalarParam=p=>paramKind(p)!==null;
   const modules=[],seen=new Set(),imports=[],rows=[],constants=new Map(),valueFns=new Set(),valueAbi=[];
   const classes=new Map(),methods=new Map(),stringKeys=new Map();let thisId=null;
-  let recordBindings=new Map(),recordArrays=new Map(),recordViews=new Map(),closures=new Map(),maps=new Map(),narrow=new Map(),vectors=new Map(),vectorCallbacks=[];
+  let recordBindings=new Map(),recordArrays=new Map(),recordViews=new Map(),closures=new Map(),maps=new Map(),narrow=new Map(),views=new Map(),vectors=new Map(),vectorCallbacks=[];
   function visit(src){
     if(seen.has(src))return;seen.add(src);modules.push(src);
     for(const n of src.statements)if(ts.isImportDeclaration(n)){
@@ -350,6 +350,60 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       }ts.forEachChild(n,uses);
     }uses(owner.body);return out;
   }
+  // Fixed, nonescaping DataView over a fresh ArrayBuffer. The physical
+  // byte cells are existing verified fixed-array numeric storage. Integer
+  // byte conversions use exact binary64 arithmetic and existing ToUint ops.
+  const viewKinds={Int8:1,Uint8:1,Int16:2,Uint16:2,Int32:4,Uint32:4};
+  function viewCall(n,table=views){
+    if(!ts.isCallExpression(n)||!ts.isPropertyAccessExpression(n.expression)||!ts.isIdentifier(n.expression.expression))return null;
+    const v=table.get(resolve(n.expression.expression));if(!v)return null;
+    const method=n.expression.name.text,m=/^(get|set)(Int8|Uint8|Int16|Uint16|Int32|Uint32)$/.exec(method);
+    if(!m||n.questionDotToken||n.expression.questionDotToken||n.typeArguments||n.arguments.some(ts.isSpreadElement))fail(n,'unsupported DataView operation');
+    const write=m[1]==='set',width=viewKinds[m[2]],base=write?2:1,args=n.arguments;
+    if(args.length<base||args.length>base+(width>1?1:0)||!fixedIndex(args[0]))fail(n,'DataView requires fixed offset and optional literal endian');
+    const offset=Number(args[0].text),endian=args[base];
+    if(offset+width>v.len)fail(n,'DataView access out of bounds');
+    if(endian&&endian.kind!==ts.SyntaxKind.TrueKeyword&&endian.kind!==ts.SyntaxKind.FalseKeyword)fail(n,'DataView endian must be boolean literal');
+    if(write&&!ts.isExpressionStatement(n.parent))fail(n,'DataView setter must be a statement');
+    return {...v,write,width,signed:m[2].startsWith('Int'),offset,little:endian?.kind===ts.SyntaxKind.TrueKeyword};
+  }
+  function prepareViews(owner){
+    const out=new Map();if(!narrowArrays)return out;
+    function scan(n){
+      if(n!==owner&&ts.isFunctionLike(n))return;
+      if(ts.isVariableDeclaration(n)&&n.initializer&&ts.isNewExpression(n.initializer)){
+        const e=n.initializer;
+        if(ts.isIdentifier(e.expression)&&e.expression.text==='DataView'&&builtin(e.expression)){
+          const buf=e.arguments?.[0],len=buf?.arguments?.[0];
+          if(!ts.isIdentifier(n.name)||!(n.parent.flags&ts.NodeFlags.Const)||e.typeArguments||e.arguments?.length!==1||!buf||!ts.isNewExpression(buf)||!ts.isIdentifier(buf.expression)||buf.expression.text!=='ArrayBuffer'||!builtin(buf.expression)||buf.typeArguments||buf.arguments?.length!==1||!len||!fixedIndex(len)||Number(len.text)===0)fail(n,'DataView requires local const over fresh fixed nonempty ArrayBuffer');
+          out.set(resolve(n.name),{decl:n,id:id(n.name),len:Number(len.text)});
+        }
+      }ts.forEachChild(n,scan);
+    }scan(owner.body);
+    function uses(n){
+      if(ts.isIdentifier(n)&&out.has(resolve(n))){
+        const v=out.get(resolve(n));if(n!==v.decl.name){
+          const p=n.parent,q=p.parent;
+          if(!ts.isPropertyAccessExpression(p)||p.expression!==n||!ts.isCallExpression(q)||q.expression!==p||!viewCall(q,out))fail(n,'DataView alias, escape or property unsupported');
+          for(let k=n.parent;k&&k!==owner;k=k.parent)if(ts.isFunctionLike(k))fail(n,'DataView cannot escape into closure');
+        }
+      }ts.forEachChild(n,uses);
+    }uses(owner.body);return out;
+  }
+  const arith=(operator,left,right)=>({op:'binary',operator,left,right});
+  function readView(v){
+    let result=num(0);
+    for(let k=0;k<v.width;k++){
+      const byte={op:'get_index',object:variable(v.id),index:v.offset+(v.little?k:v.width-1-k)};
+      result=arith('+',result,arith('*',byte,num(256**k)));
+    }
+    return v.signed?convert('to_i'+(v.width*8),result):result;
+  }
+  function writeView(n,v){
+    const value=next++,body=[node(n,{op:'let',id:value,mutable:false,value:convert('to_u32',expr(n.arguments[1]))})];
+    for(let k=0;k<v.width;k++)body.push(node(n,{op:'set_index',object:variable(v.id),index:v.offset+(v.little?k:v.width-1-k),value:convert('to_u8',arith('/',variable(value),num(256**k)))}));
+    return node(n,{op:'block',body});
+  }
   // Dense numeric dynamic arrays: local identity is not exposed; only
   // push, pop with nullish fallback, indexed fallback, length and pure
   // scalar reduction are initially supported. Reject holes/aliases.
@@ -423,7 +477,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
     if(ts.isNumericLiteral(n))return num(Number(n.text.replaceAll('_','')));
     if(n.kind===ts.SyntaxKind.TrueKeyword||n.kind===ts.SyntaxKind.FalseKeyword)return {op:'bool',value:n.kind===ts.SyntaxKind.TrueKeyword};
     if(n.kind===ts.SyntaxKind.NullKeyword)return {op:'null'};
-    if(ts.isIdentifier(n)){const sym=resolve(n);if(maps.has(sym))fail(n,'bounded Map cannot escape');if(vectors.has(sym))fail(n,'dynamic vector cannot escape');if(closures.has(sym))fail(n,'local closure cannot escape');if(recordBindings.has(sym)||recordViews.has(sym)||recordArrays.has(sym))fail(n,'value ABI record may only be read through scalar fields');const c=constants.get(sym);return c?structuredClone(c):{op:'var',id:id(n)};}
+    if(ts.isIdentifier(n)){const sym=resolve(n);if(maps.has(sym))fail(n,'bounded Map cannot escape');if(vectors.has(sym))fail(n,'dynamic vector cannot escape');if(views.has(sym))fail(n,'DataView cannot escape');if(closures.has(sym))fail(n,'local closure cannot escape');if(recordBindings.has(sym)||recordViews.has(sym)||recordArrays.has(sym))fail(n,'value ABI record may only be read through scalar fields');const c=constants.get(sym);return c?structuredClone(c):{op:'var',id:id(n)};}
     if(nativeClasses&&n.kind===ts.SyntaxKind.ThisKeyword){if(thisId===null)fail(n,'this outside native class method');return variable(thisId);}
     if(nativeClasses&&ts.isNewExpression(n)&&ts.isIdentifier(n.expression)&&classes.has(resolve(n.expression))){const c=classes.get(resolve(n.expression)),args=n.arguments??[];if(n.typeArguments||args.length!==(c.ctor?.parameters.length??0)||args.some(ts.isSpreadElement))fail(n,'invalid native constructor arguments');return {op:'call',function:c.name+'_new',args:args.map(expr)};}
     if(ts.isNewExpression(n)&&ts.isIdentifier(n.expression)&&n.expression.text==='Float64Array'&&builtin(n.expression)&&!n.typeArguments&&n.arguments?.length===1){
@@ -487,6 +541,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
       if(!['+','-','*','/','%','<','>','<=','>=','===','!==','&&','||','**'].includes(op)&&!(graphNumeric&&['&','|','^','<<','>>','>>>'].includes(op)))fail(n,'unsupported expression operator '+op);
       return {op:'binary',operator:op,left:expr(n.left),right:expr(n.right)};
     }
+    if(ts.isCallExpression(n)){const v=viewCall(n);if(v){if(v.write)fail(n,'DataView setter has no scalar value');return readView(v);}}
     if(ts.isCallExpression(n)){const v=vectorCall(n);if(v&&n.expression.name.text==='reduce')return {op:'vec_reduce',id:v.id,function:reduceCallback(n.arguments[0]),initial:expr(n.arguments[1])};}
     if(nativeClasses&&ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&callMethod(n)){const m=callMethod(n);const sig=checker.getSignatureFromDeclaration(m.n);if(checker.getReturnTypeOfSignature(sig).flags&ts.TypeFlags.Void&&!ts.isExpressionStatement(n.parent))fail(n,'void method cannot be used as a value');if(classOrigin(n.expression.expression)!==m.c||n.questionDotToken||n.expression.questionDotToken||n.typeArguments||n.arguments.length!==m.n.parameters.length||n.arguments.some(ts.isSpreadElement))fail(n,'method requires exact closed class receiver and ordinary call');return {op:'call',function:m.name,args:[expr(n.expression.expression),...n.arguments.map(expr)]};}
     if(ts.isCallExpression(n)){const m=mapCall(n);if(m?.dynamic&&['has','delete'].includes(n.expression.name.text))return {op:n.expression.name.text==='has'?'map_has':'map_remove',id:m.head,key:mapKey(n.arguments[0],m)};}
@@ -517,6 +572,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
         if(!graphNumeric||!(n.flags&ts.NodeFlags.Let))fail(d,'initialized local identifier required');
         return node(d,{op:'declare',id:id(d.name)});
       }
+      const view=views.get(resolve(d.name));if(view)return node(d,{op:'let',id:view.id,mutable:false,value:{op:'typed_array',items:[],length:view.len}});
       const vec=vectors.get(resolve(d.name));if(vec)return node(d,{op:'vec_init',id:vec.id,items:d.initializer.elements.map(expr)});
       const a=narrow.get(resolve(d.name));if(a){const arg=d.initializer.arguments[0],value=ts.isArrayLiteralExpression(arg)?{op:'typed_array',items:arg.elements.map(e=>convert(a.op,expr(e))),length:null}:{op:'typed_array',items:[],length:a.len};return node(d,{op:'let',id:id(d.name),mutable:false,value});}
       const m=maps.get(resolve(d.name));
@@ -535,6 +591,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   }
   function effect(n){
     if(optionalRecords&&ts.isDeleteExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&!n.expression.questionDotToken&&optionalField(checker.getTypeAtLocation(n.expression.expression),n.expression.name.text))return node(n,{op:'delete_optional',object:expr(n.expression.expression),field:n.expression.name.text});
+    const view=viewCall(n);if(view){if(view.write)return writeView(n,view);return node(n,{op:'eval',value:readView(view)});}
     const vec=vectorCall(n);if(vec){if(n.expression.name.text==='push')return node(n,{op:'vec_push',id:vec.id,value:expr(n.arguments[0])});fail(n,'unsupported vector statement');}
     const m=mapCall(n);
     if(m){
@@ -615,7 +672,7 @@ export function extractHIR(file,{entries,valueEntries=[],graphNumeric=false,boun
   const body=n=>ts.isBlock(n.body)?stmts(n.body):[node(n.body,{op:'return',value:expr(n.body)})];
   for(const {n,source,functionName,exported,valueABI} of activeRows){
     sf=source;recordBindings=new Map();recordArrays=new Map();recordViews=new Map();closures=new Map();
-    maps=prepareMaps(n);narrow=prepareNarrow(n);vectors=prepareVectors(n);const local=prepareClosures(n);closures=local.local;
+    maps=prepareMaps(n);narrow=prepareNarrow(n);views=prepareViews(n);vectors=prepareVectors(n);const local=prepareClosures(n);closures=local.local;
     if(local.rows.length&&(valueABI||n.parameters.some(p=>!scalarParam(p)||bufferType(paramType(p)))))fail(n,'local closures currently require a scalar enclosing ABI');
     for(const row of local.rows){
       functions.push({name:row.name,exported:false,params:[...row.arrow.parameters.map(p=>({id:id(p.name),kind:paramKind(p)})),...row.captures],ret:row.ret,body:[node(row.expression,{op:'return',value:expr(row.expression)})]});
