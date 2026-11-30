@@ -6,6 +6,14 @@ try{
  fs.writeFileSync(file,source);const options={className:'Store',methods:['add','clear','list','test'],projectRoot:dir},r=compilePersistentClass(file,options),binary=linkAddon(r,path.join(dir,'store.node'),{opt:'3'}),raw=require(binary),{Store}=await import(pathToFileURL(binary+'.class.mjs').href),{Store:JS}=await import('data:text/javascript;base64,'+Buffer.from(ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText).toString('base64'));
  const a=new Store(),b=new JS(),c=new Store(),d=new JS();let seed=0x654321ab;const rand=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return seed>>>0;};
  for(let i=0;i<1024;i++){const x={x:rand()%31,y:(rand()%100)-50},[n,j]=i%3?[a,b]:[c,d];if(i%71===0){n.clear();j.clear();}else{n.add(x);j.add(x);}assert.deepEqual(n.list(),j.list());assert.equal(n.test(10),j.test(10));assert.equal(n.test(10,true),j.test(10,true));checks+=3;}
+ if(process.platform==='linux'){
+  for(const [name,opts] of [['static',{specializedFacade:true}],['lto',{lto:true}],['combined',{specializedFacade:true,lto:true}]]){
+   const bin=linkAddon(r,path.join(dir,name+'.node'),{opt:'3',...opts}),{Store:C}=await import(pathToFileURL(bin+'.class.mjs').href),x=new C(),y=new JS();
+   for(let i=0;i<256;i++){const v={x:rand()%31,y:(rand()%100)-50};if(i%71===0){x.clear();y.clear();}else{x.add(v);y.add(v);}assert.deepEqual(x.list(),y.list());assert.equal(x.test(10),y.test(10));assert.equal(x.test(10,true),y.test(10,true));checks+=3;}
+   for(const bad of [{x:1,y:2,z:3},{y:2,x:1},new Proxy({x:1,y:2},{}),{get x(){throw Error('must not execute');},y:2}]){assert.throws(()=>x.add(bad),TypeError);checks++;}
+   assert.throws(()=>x.test());assert.throws(()=>x.clear(1));x.dispose();assert.throws(()=>x.list());checks+=3;
+  }
+ }
  const l=a.list();if(l.length){l[0].y=99999;assert.notEqual(a.list()[0].y,99999);checks++;}
  a.dispose();assert.throws(()=>a.list());checks++;
  const h=new Float64Array([0,1]),v=new Float64Array(2);assert.equal(raw.__axs_persist_Store_add(h,v,1,2),-1);assert.deepEqual([...h],[0,1]);assert.throws(()=>raw.__axs_persist_Store_add(h,h,1,2));checks+=3;

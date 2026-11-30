@@ -22,6 +22,18 @@ try{
  const out=new Float64Array([12]);assert.equal(raw.pair(1,2,out),false);assert.deepEqual([...out],[12]);checks+=2;
  for(const v of [[1],[1,2,3],[1,,],new Proxy([1,2],{}),Object.assign([1,2],{[Symbol.iterator]:function*(){yield 4;yield 5;}}),[1,'2']]){assert.throws(()=>sdk.copy(v));checks++;}
  assert.throws(()=>compileIR(file,{...options,batch:true}),/aggregate output ABI/);checks++;
+ // Static facade and LTO candidates: positive, identity and negative parity.
+ if(process.platform==='linux'){
+  for(const [name,options] of [['static',{specializedFacade:true}],['lto',{lto:true}],['combined',{specializedFacade:true,lto:true}]]){
+   const f=linkAddon(c,path.join(dir,name+'.node'),{opt:'3',...options}),v=await import(pathToFileURL(f+'.mjs').href);
+   for(const a of [-0,NaN,Infinity,-Infinity,1,2])for(const b of [-0,0,NaN,3]){assert.deepEqual(v.pair(a,b),sdk.pair(a,b));assert.deepEqual(v.point(a),sdk.point(a));assert.deepEqual(v.maybe([a,b]),sdk.maybe([a,b]));assert(Object.is(v.dot([a,b],[b,a]),sdk.dot([a,b],[b,a])));checks+=4;}
+   assert.equal(v.bounds([1,2],obj,true),obj);assert.deepEqual(v.bounds([-2,-3],obj,false),sdk.bounds([-2,-3],obj,false));assert.deepEqual(v.union(null,b0),b0);assert.deepEqual(v.seq(129),sdk.seq(129));checks+=4;
+   for(const bad of [[1],[1,,],new Proxy([1,2],{}),Object.assign([1,2],{[Symbol.iterator]:()=>{throw Error('must not execute');}}),[1,'2']]){assert.throws(()=>v.copy(bad));checks++;}
+   for(const bad of [{x:2,y:5,z:1},{y:5,x:2},Object.defineProperty({x:2,y:5},'x',{enumerable:false}),{get x(){throw Error('must not execute');},y:5}]){assert.throws(()=>v.union(null,bad),TypeError);checks++;}
+   assert.throws(()=>v.pair(1));assert.throws(()=>v.pair(1,2,3));checks+=2;
+   const o=new Float64Array(6),t=new Float64Array(3);v.pair_aggregate_batch(packed,o,t);assert.deepEqual([...o],[...result]);assert.deepEqual([...t],[...tags]);checks+=2;
+  }
+ }
  const sdkDir=path.join(dir,'c-sdk'),meta=buildSDK(file,sdkDir,{entries:['pair','seq'],valueEntries:['pair','seq'],projectRoot:dir,wasm:true});assert.equal(meta.batches.length,0);assert.equal(meta.valueABI.length,2);
  const consumer=path.join(dir,'consumer.c'),exe=path.join(dir,'consumer'+(process.platform==='win32'?'.exe':''));
  fs.writeFileSync(consumer,'#include "axs_sdk.h"\n#include <assert.h>\nint main(void){double b[3]={0,0,7},n=0;int32_t ok=0;assert(axs_sdk_pair(4,2,b,2,&ok)==0&&ok==1&&b[0]==6&&b[1]==2&&b[2]==7);assert(axs_sdk_pair(4,2,b,1,&ok)==AXS_BAD_ARGUMENT);assert(axs_sdk_seq(3,b,3,&n)==0&&n==6&&b[0]==0&&b[1]==0&&b[2]==1);assert(axs_sdk_seq(3,b,3,b)==AXS_BAD_ARGUMENT);double i[4]={1,2,3,4},o[4],tags[2];assert(axs_sdk_pair_aggregate_batch(i,4,o,4,tags,2)==0&&o[0]==3&&o[1]==-1&&o[2]==7&&o[3]==-1&&tags[0]==1&&tags[1]==1);assert(axs_sdk_pair_aggregate_batch(i,4,i,4,tags,2)==AXS_BAD_ARGUMENT);return 0;}');
