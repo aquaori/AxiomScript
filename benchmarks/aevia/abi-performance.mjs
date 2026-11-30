@@ -29,7 +29,8 @@ function measure(name,scope,engines,verify,repeat=8){
  for(const k of keys)verify(k);
  const ratios=Object.fromEntries(keys.filter(k=>k!=='v8').map(k=>[k,med(samples.v8)/med(samples[k])]));
  const paired=Object.fromEntries(keys.filter(k=>!['v8','baseline'].includes(k)).map(k=>[k,{delta:ratios[k]-ratios.baseline,medianPairedDelta:med(samples.v8.map((v,i)=>v/samples[k][i]-v/samples.baseline[i])),wins:samples[k].filter((v,i)=>v<samples.baseline[i]).length}]));
- const row={name,scope,repeat,samples,ratios,paired};rows.push(row);console.log('ABI_PERF '+JSON.stringify({...row,samples:undefined}));return row;
+ const previous=keys.filter(k=>!['v8','wasm'].includes(k)).sort((a,b)=>med(samples[a])-med(samples[b]))[0];const wasmVsPrevious=keys.includes('wasm')?{previous,ratio:med(samples[previous])/med(samples.wasm),wins:samples.wasm.filter((v,i)=>v<samples[previous][i]).length}:null;
+ const row={name,scope,repeat,samples,ratios,paired,wasmVsPrevious};rows.push(row);console.log('ABI_PERF '+JSON.stringify({...row,samples:undefined}));return row;
 }
 let seed=0x2617a2a9;const rand=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)/4294967296;};
 const m=()=>Array.from({length:6},()=>rand()*20-10),identity=[1,0,0,1,0,0],zero=[0,0,0,0,0,0],singular=[1,2,2,4,3,9],edges=[-0,0,NaN,Infinity,-Infinity,Number.MIN_VALUE,Number.MAX_VALUE,1e-12,.49999999999999994,-.5];

@@ -20,6 +20,7 @@ try{
  const packed=new Float64Array([1,2,-0,0,NaN,4]),result=new Float64Array(6),tags=new Float64Array(3);sdk.pair_aggregate_batch(packed,result,tags);assert.deepEqual([...result],[3,-1,0,-0,NaN,NaN]);assert.deepEqual([...tags],[1,1,1]);assert.throws(()=>sdk.pair_aggregate_batch(packed,packed,tags));assert.throws(()=>sdk.pair_aggregate_batch(packed,result,new Float64Array(2)));checks+=4;
  const obj={x:7,y:8};assert.equal(sdk.bounds([1,2],obj,true),obj);assert.deepEqual(sdk.bounds([-2,-3],obj,false),{x:-2,y:1});checks+=2;
  const b0={x:2,y:5};const u0=sdk.union(null,b0);assert.deepEqual(u0,b0);assert.notEqual(u0,b0);assert.deepEqual(sdk.union({x:3,y:6},b0),{x:2,y:6});assert.throws(()=>sdk.union(null,{x:2,y:5,z:8}));assert.throws(()=>sdk.union(null,{y:5,x:2}));checks+=5;
+ for(const n of [0,1,127,128,129,4096,1,0,NaN,-1]){assert.deepEqual(logicalWasm.seq(n),sdk.seq(n));checks++;}
  assert.equal(logicalWasm.bounds([1,2],obj,true),obj);assert.deepEqual(logicalWasm.bounds([-2,-3],obj,false),sdk.bounds([-2,-3],obj,false));assert.deepEqual(logicalWasm.union(null,b0),b0);assert.throws(()=>logicalWasm.pair('1',2),TypeError);assert.throws(()=>logicalWasm.copy([1,,]),TypeError);assert.throws(()=>logicalWasm.union(null,{y:5,x:2}),TypeError);checks+=6;
  const arg=[1,2];const got=sdk.copy(arg);assert.notEqual(got,arg);got[0]=9;assert.deepEqual(arg,[1,2]);checks+=2;
  const out=new Float64Array([12]);assert.equal(raw.pair(1,2,out),false);assert.deepEqual([...out],[12]);checks+=2;

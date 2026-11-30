@@ -30,11 +30,23 @@ export function emitSnapshot(p,v,prefix){
  return {lines,args};
 }
 export function emitValueFunction(f,i,{reuseResultBuffer=false,wasm=false}={}){
- if(f.output?.kind==='numeric_array'||wasm&&f.params.some(p=>p.kind==='buffer'||p.kind==='record_array'))return null;
+ if((wasm||f.output?.kind==='numeric_array')&&f.params.some(p=>p.kind==='buffer'||p.kind==='record_array'))return null;
  const params=f.params.map((_,j)=>'a'+j),lines=[],args=[];
  for(const [j,p] of f.params.entries()){const s=emitSnapshot(p,params[j],'p'+j);if(!s)return null;if(wasm&&['num','bool'].includes(p.kind))lines.push('if(typeof '+params[j]+'!=='+JSON.stringify(p.kind==='num'?'number':'boolean')+')throw new TypeError("AXS scalar argument");');lines.push(...s.lines);args.push(...s.args);}
  const o=f.output,name='fn'+i,call='native'+i,prefix=['const '+call+'=raw['+JSON.stringify(f.name)+'];'];
  if(!o)lines.push('return '+call+'('+args.join(',')+')'+(wasm&&f.ret==='bool'?'!==0':'')+';');
+ else if(o.kind==='numeric_array'){
+  // Same two-pass prefix protocol and maximum length as generic ABI.
+  // Private capacity may grow geometrically, never retained by source.
+  const scratch='scratch'+i,cap='cap'+i;
+  if(wasm){prefix.push('let '+cap+'=128,'+scratch+'=reserve('+cap+');');lines.push('let n='+call+'('+[...args,scratch,cap].join(',')+');');}
+  else if(reuseResultBuffer){prefix.push('let '+scratch+'=new Float64Array(128);');lines.push('let n='+call+'('+[...args,scratch].join(',')+');');}
+  else lines.push('let '+scratch+'=new Float64Array(128);let n='+call+'('+[...args,scratch].join(',')+');');
+  lines.push('if(!Number.isSafeInteger(n)||n<0||n>'+o.maxElements+')throw new RangeError("AXS result array capacity");');
+  if(wasm)lines.push('if(n>'+cap+'){'+cap+'=Math.min('+o.maxElements+',Math.max(n,2*'+cap+'));'+scratch+'=resize('+scratch+','+cap+');if('+call+'('+[...args,scratch,cap].join(',')+')!==n)throw new Error("AXS result replay length mismatch");}const b=view('+scratch+','+cap+');');
+  else lines.push('if(n>'+scratch+'.length){'+scratch+'=new Float64Array(Math.min('+o.maxElements+',Math.max(n,2*'+scratch+'.length)));if('+call+'('+[...args,scratch].join(',')+')!==n)throw new Error("AXS result replay length mismatch");}const b='+scratch+';');
+  lines.push('const result=[];for(let j=0;j<n;j++)result.push(b[j]);return result;');
+ }
  else{
   // Native calls are synchronous and never invoke JS. All external
   // argument validation precedes the call. Only copied JS scalars escape;

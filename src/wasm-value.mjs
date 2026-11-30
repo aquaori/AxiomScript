@@ -13,17 +13,14 @@ export function writeWasmValueFacade(result,out){
  "if(WebAssembly.Module.imports(module).length)throw new Error('AXS WASM imports forbidden');",
  "const raw=new WebAssembly.Instance(module).exports;",
  "let cursor=Number(raw.__heap_base?.value);const base=cursor;",
- "function reserve(n){if(!Number.isSafeInteger(cursor)||cursor<0||cursor%8||!(raw.memory instanceof WebAssembly.Memory))throw new Error('AXS WASM memory ABI');const p=cursor,end=p+n*8;if(!Number.isSafeInteger(n)||n<0||n>10000000||end-base>128*1024*1024||end>0x7fffffff)throw new RangeError('AXS WASM result capacity');if(end>raw.memory.buffer.byteLength)raw.memory.grow(Math.ceil((end-raw.memory.buffer.byteLength)/65536));cursor=end;return p;}",
+ "const regions=new Map();function reserve(n){if(!Number.isSafeInteger(cursor)||cursor<0||cursor%8||!(raw.memory instanceof WebAssembly.Memory))throw new Error('AXS WASM memory ABI');const p=cursor,end=p+n*8;if(!Number.isSafeInteger(n)||n<0||n>10000000||end-base>128*1024*1024||end>0x7fffffff)throw new RangeError('AXS WASM result capacity');if(end>raw.memory.buffer.byteLength)raw.memory.grow(Math.ceil((end-raw.memory.buffer.byteLength)/65536));cursor=end;regions.set(p,n);return p;}",
+ "function resize(p,n){const old=regions.get(p);if(old===undefined)throw new Error('AXS unknown scratch');if(n<=old)return p;if(p+old*8===cursor){cursor=p;regions.delete(p);views.delete(p);}return reserve(n);}",
  "const views=new Map();function view(p,n){const old=views.get(p);if(old&&old.buffer===raw.memory.buffer&&old.length===n)return old;const v=new Float64Array(raw.memory.buffer,p,n);views.set(p,v);return v;}"
  ];
  let count=0;
  for(const [i,f] of specs.entries()){
   const code=emitValueFunction(f,i,{wasm:true});if(code){src.push(code);count++;continue;}
-  if(f.output?.kind!=='numeric_array'||!f.params.every(p=>['num','bool','tuple','record','nullable_record'].includes(p.kind)))continue;
-  // Dynamic arrays use the same snapshot rules, prefix protocol and replay.
-  // Generate a scalar-input adapter by reusing fixed-value validation.
-  // A separate private scratch region is reserved on each growth, reusing
-  // the last capacity thereafter. Bounded by total private-memory budget.
+  // Unsupported logical ABI remains available only through the raw checked host.
  }
  if(count)fs.writeFileSync(out+'.mjs',src.join('\n')+'\n');
 }
