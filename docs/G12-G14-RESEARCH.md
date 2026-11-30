@@ -58,3 +58,15 @@ G16 方法：原始 Aevia eraseGeometry.ts，commit 8e2f00bab647c07805552da520f1
 
 ## 最新检查点
 82816abe 新增整数性证明与 SDK owned buffer 跨调用状态；1290af1 新增原始 Aevia induction on/off 同机消融和固定四 seed 的随机 Map/Set 差分（288 次计划）以及 4 个 forged ID 拒绝。最新 run 46373941065 的 Lean proof 已通过；记录时 native 测试步骤已进入后续性能步骤，最新日志与全量复测尚未全部完成。不能将旧检查点的全部通过状态套用至最新代码。macOS 最新 job 也取消。后续附录以实际完成日志为准。
+
+### 1290af1 最新原生专项验收（run 46373941065）
+Native 141696966130、Lean 141696966535、Linux SDK 141696966558、Windows SDK 141696966461 均 success。Rust 23/23；G12_TEST 118/118（3 negative），G12_RANDOM 288/288（4 seeds、4 forged ID rejection）；G14_TEST 累计127（新增 owned-buffer 跨调用验证）。MacOS cancelled。定向 12/12 正确、12/12 无追踪 GC、12/12 胜出。四族比值依次为引用循环 2.580–2.639x、Map 1.931–2.077x、键偏移 1.494–2.005x、标量批处理 5.525–5.965x。
+Aevia 同机归纳优化消融：
+
+| rows | V8 ms | native ms | native induction off ms | WASM resident ms |
+|---:|---:|---:|---:|---:|
+|4096|0.152799|0.266496|0.293705|0.313138|
+|65536|3.308132|4.271543|4.726959|5.135834|
+|524288|25.849219|33.963208|37.608427|40.716869|
+
+原生相对关闭归纳快 1.102–1.107x，但相对 V8 仅 0.573–0.774x。完整几何流程 240 atoms/312 intervals 精确一致，原始 V8 0.735645ms，native scalar FFI 8.231303ms，native traversal 2.509536ms（预打包 snapshot）。不夸大为整个 Aevia 应用加速。归纳开关还影响已有归纳优化，因此该消融衡量整组归纳相关优化，不单独隔离新增固定点规则。
