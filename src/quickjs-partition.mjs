@@ -3,6 +3,7 @@
 // scalar entry and closed kernels; arbitrary dynamic code stays QuickJS.
 import fs from 'node:fs';import path from 'node:path';import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
+import {ts} from './compiler.mjs';
 import {analysis,insert,transpile} from './partition.mjs';import {compileIR} from './axs.mjs';import {compileRegionGraph} from './region-graph.mjs';import {levelConfig,choosePartition} from './partition-cost.mjs';
 const run=(bin,args)=>{const r=spawnSync(bin,args,{encoding:'utf8',timeout:120000,maxBuffer:8*1024*1024});if(r.error||r.status!==0)throw Error(r.error?.message||r.stderr||'exit '+r.status);return r.stdout;};
 export function quickjsBuild(file,out,{entry='run',level='O2',quickjs=process.env.AXS_QUICKJS_DIR}={}){
@@ -11,8 +12,8 @@ export function quickjsBuild(file,out,{entry='run',level='O2',quickjs=process.en
  if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(entry)||level==='O4')throw Error('QuickJS standalone supports O0-O3 and named scalar entry');
  const cfg=levelConfig(level);file=path.resolve(file);out=path.resolve(out);const folder=out+'.build';if(fs.existsSync(folder)&&fs.readdirSync(folder).length)throw Error('QuickJS build directory must be empty');fs.mkdirSync(folder,{recursive:true});
  const source=fs.readFileSync(file,'utf8'),{sf,rows}=analysis(file),main=rows.find(r=>r.name===entry);
- if(!main||!main.ret||main.params.some(x=>!x.kind)||main.n.modifiers?.some(m=>m.kind===135))throw Error('QuickJS requires named scalar entry');
- if(/(?:^|\n)\s*(?:import\s|export\s+\*|export\s+\{[^}]*\}\s+from\s)/m.test(source))throw Error('QuickJS standalone has no module loader');
+ if(!main||!main.ret||main.params.some(x=>!x.kind)||main.n.modifiers?.some(m=>m.kind===ts.SyntaxKind.AsyncKeyword))throw Error('QuickJS requires named scalar entry');
+ let unsupported=false;function scan(n){if(ts.isImportDeclaration(n)&&!n.importClause?.isTypeOnly||ts.isExportDeclaration(n)&&n.moduleSpecifier&&!n.isTypeOnly||ts.isCallExpression(n)&&n.expression.kind===ts.SyntaxKind.ImportKeyword)unsupported=true;ts.forEachChild(n,scan);}scan(sf);if(unsupported)throw Error('QuickJS standalone has no module loader');
  let prefix='__axs_q'+createHash('sha256').update(source).digest('hex').slice(0,10);while(source.includes(prefix))prefix+='_';
  const edits=[],nativeSources=[],defs=[],register=[],decisions=[];
  for(const [i,r] of rows.entries()){
