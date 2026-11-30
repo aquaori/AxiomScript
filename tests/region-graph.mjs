@@ -66,6 +66,28 @@ try{
    assert.equal(value,js.run(n));console.log('G2_GRAPH_MEMORY '+JSON.stringify({name,layout,n,objects:o,resets:r,peakLive:l,peakBytes:bytes}));
   }
  }
+ // A stale TypeScript narrowing across aliases must not bypass runtime
+ // null checks; compare the original JS error and native status.
+ const nullAlias='interface N{x:number;next:N|null} export function run(n:number):number{const a:N={x:n,next:{x:2,next:null}};const b=a;if(a.next!==null){b.next=null;return a.next.x;}return 0;}';
+ fs.writeFileSync(p,nullAlias);const na=compileRegionGraph(p);const nb=linkRegionGraph(na,path.join(dir,'null-alias'));
+ const nj=await import('data:text/javascript;base64,'+Buffer.from(ts.transpileModule(nullAlias,{compilerOptions:{module:ts.ModuleKind.ESNext}}).outputText).toString('base64'));
+ assert.throws(()=>nj.run(1),TypeError);
+ const nr=spawnSync(nb,['1'],{encoding:'utf8'});assert.equal(nr.status,3);assert.match(nr.stderr,/graph error 3/);
+ // Inject allocation failures at each reallocation, including partially
+ // grown SoA columns and multiple shape regions. Error cleanup must free
+ // every successfully allocated block. Sanitizers check the failure paths.
+ if(process.platform==='linux'){
+  const c=cases.find(x=>x.name==='cross');fs.writeFileSync(p,c.source);
+  for(const layout of ['aos','soa']){
+   const result=compileRegionGraph(p,{layout});
+   const fault='\nstatic size_t calls,limit;static void *fault_realloc(void *p,size_t n){if(++calls==limit)return NULL;return realloc(p,n);}\n#define realloc fault_realloc\n';
+   const source=result.c.replace('#include <math.h>','#include <math.h>'+fault)+'\n#include <stdio.h>\nint main(void){int status=0;limit=0;calls=0;double expected=axs_graph_checked_run(&status,129);if(status)return 1;size_t count=calls;for(size_t i=1;i<=count;i++){limit=i;calls=0;status=0;(void)axs_graph_checked_run(&status,129);if(status!=2)return 2;}limit=0;calls=0;double actual=axs_graph_checked_run(&status,129);if(status||actual!=expected)return 3;printf("%zu\\n",count);return 0;}';
+   const src=path.join(dir,'fault-'+layout+'.c'),bin=src.slice(0,-2);fs.writeFileSync(src,source);
+   const b=spawnSync(process.env.CLANG||'clang',['-O1','-g','-fsanitize=address,undefined',src,'-o',bin],{encoding:'utf8'});assert.equal(b.status,0,b.stderr);
+   const count=run(bin,[],{ASAN_OPTIONS:'detect_leaks=1:halt_on_error=1',UBSAN_OPTIONS:'halt_on_error=1'});assert(count>1);
+   console.log('G2_GRAPH_OOM '+JSON.stringify({layout,failures:count}));
+  }
+ }
  // Reject a reference returned through an untrusted HIR, unknown fields,
  // references passed to an unsupported external call, and invalid mutation.
  fs.writeFileSync(p,cases[0].source);const good=compileRegionGraph(p).hir;
