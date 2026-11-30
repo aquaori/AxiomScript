@@ -16,7 +16,7 @@ function expandReferenceHelpers(hir){
  const helpers=new Map(),ordinary=new Set(hir.functions.map(f=>f.name));
  let next=0,fuel=100000;
  const walk=(x,fn)=>{if(!x||typeof x!=='object')return;fn(x);for(const v of Object.values(x))if(typeof v==='object')Array.isArray(v)?v.forEach(z=>walk(z,fn)):walk(v,fn);};
- walk(hir,x=>{if(Number.isSafeInteger(x.id))next=Math.max(next,x.id+1);});
+ walk(hir,x=>{if(x.op==='inline')fail('internal inline op is not accepted in input HIR');if(Number.isSafeInteger(x.id))next=Math.max(next,x.id+1);});
  for(const h of hir.inline_functions||[]){
   if(ordinary.has(h.name)||helpers.has(h.name)||!Array.isArray(h.params)||new Set(h.params).size!==h.params.length||!h.params.every(Number.isSafeInteger)||!Array.isArray(h.body)||h.body.at(-1)?.op!=='return')fail('invalid reference helper');
   for(const id of h.params)next=Math.max(next,id+1);
