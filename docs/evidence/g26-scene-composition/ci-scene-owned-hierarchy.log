@@ -1,0 +1,1 @@
+G26_CLOSED_HIERARCHY {"checks":37,"negatives":7,"scope":"shared base state, explicit super and closed virtual dispatch, actual scalar constructor argument, independent source proof"}

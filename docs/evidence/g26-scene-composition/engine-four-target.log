@@ -1,0 +1,5 @@
+PASS native 0
+PASS native 3
+PASS wasm 0
+PASS wasm 3
+G26_SCENE_CORE_NONEMPTY {"checks":610,"negatives":4,"steps":604,"targets":["native-O0","native-O3","wasm-O0","wasm-O3"],"revision":"8e2f00bab647c07805552da520f13e227a0a7707","methods":["ingestFlatPoint","appendCommandPoints","finishElement","finishAllOpenStrokes","getElementPoints","getVisibleAtomOrder","getStats","removeElement","reset","setPage","getElementBounds","getSceneRevision","hasValidPrefixCache"],"scope":"SceneEngine original production class; unchanged upstream legacy ingest prefix plus supplemental state operations; not complete original SceneEngine/V2 scenario","hierarchy":true}

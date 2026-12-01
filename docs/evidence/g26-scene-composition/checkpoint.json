@@ -1,0 +1,497 @@
+{
+  "source": {
+    "revision": "8e2f00bab647c07805552da520f13e227a0a7707",
+    "sceneCoreBlob": "17f1169774d9a1f9de4e678f35122cefeb121fbd",
+    "sceneEngineBlob": "d7dd1b85bf109c59725c542b7e253f928e0dc93b",
+    "frozenManifestUnchanged": true
+  },
+  "codeCommit": "222cb5dc72c25c8c7ff76f1f041483c2d048652d",
+  "run": 46541114645,
+  "priorFormalB": {
+    "commit": "3485e4eeada51974743055e155c25b9fee897a5f",
+    "run": 46509520692,
+    "checkpoint": "../g26-frozen26/checkpoint.json"
+  },
+  "jobs": {
+    "frozen": {
+      "id": 142279726094,
+      "conclusion": "success",
+      "primaryCorrect": 19,
+      "primaryTotal": 24,
+      "holdoutCorrect": 7,
+      "holdoutTotal": 12,
+      "wasm": {
+        "total": 36,
+        "nativeCorrect": 26,
+        "wasmCorrect": 26,
+        "checks": 780
+      },
+      "ids": [
+        "external-d3-array-0",
+        "external-d3-array-1",
+        "external-d3-array-3",
+        "external-d3-array-4",
+        "external-d3-array-5",
+        "external-d3-array-6",
+        "external-d3-array-7",
+        "external-date-fns-2",
+        "external-date-fns-3",
+        "external-date-fns-4",
+        "external-date-fns-5",
+        "external-umbrella-0",
+        "external-umbrella-1",
+        "external-umbrella-2",
+        "external-umbrella-3",
+        "external-umbrella-4",
+        "external-umbrella-5",
+        "external-umbrella-6",
+        "external-umbrella-7",
+        "holdout-d3-array-0",
+        "holdout-d3-array-2",
+        "holdout-d3-array-3",
+        "holdout-umbrella-0",
+        "holdout-umbrella-1",
+        "holdout-umbrella-2",
+        "holdout-umbrella-3"
+      ],
+      "identicalPriorIds": true,
+      "artifact": {
+        "id": 15436033135,
+        "sha256": "56ad199707f7c79a3c8e6c01c22d950695f9c2569cc7b164d530f03b58d6b9a9"
+      }
+    },
+    "nativeKernel": {
+      "id": 142279725849,
+      "conclusion": "success",
+      "total": 27,
+      "correct": 18,
+      "authoredTotal": 24,
+      "authoredCorrect": 18,
+      "externalTotal": 3,
+      "externalCorrect": 0,
+      "artifact": {
+        "id": 15435389382,
+        "sha256": "950e5e8306dae9f34aee2e46331b9e62742bcdb2470b2d57444b8254c5536982"
+      }
+    },
+    "graph": {
+      "id": 142279726111,
+      "conclusion": "success",
+      "artifact": {
+        "id": 15435633939,
+        "sha256": "39538bf389a19b5395331e33c05233205bdf63e743a7fef976dcca23773e63c4"
+      }
+    },
+    "scene": {
+      "id": 142279726093,
+      "status": "completed",
+      "conclusion": "success",
+      "duration": "10m57s",
+      "originalSceneEngine": {
+        "checks": 1098,
+        "negatives": 4,
+        "steps": 844,
+        "targets": [
+          "native-O0",
+          "native-O3",
+          "wasm-O0",
+          "wasm-O3"
+        ],
+        "revision": "8e2f00bab647c07805552da520f13e227a0a7707",
+        "methods": [
+          "ingestFlatPoint",
+          "appendCommandPoints",
+          "finishElement",
+          "finishAllOpenStrokes",
+          "getElementPoints",
+          "getVisibleAtomOrder",
+          "getStats",
+          "removeElement",
+          "reset",
+          "setPage",
+          "getElementBounds",
+          "getSceneRevision",
+          "hasValidPrefixCache",
+          "getRenderIR",
+          "getRenderIRDelta",
+          "resolveAtomHandle",
+          "queryDirtyCandidates"
+        ],
+        "scope": "SceneEngine original production class; unchanged upstream legacy ingest prefix plus supplemental state operations; not complete original SceneEngine/V2 scenario",
+        "hierarchy": true
+      },
+      "artifact": {
+        "id": 15436268642,
+        "sha256": "5f4bb6f9b4233b50cba30315858413549f7cb0021198de7e93f0cee4a9fc5437"
+      }
+    }
+  },
+  "local": {
+    "originalSceneEngine": {
+      "checks": 1098,
+      "negatives": 4,
+      "steps": 844,
+      "targets": [
+        "native-O0",
+        "native-O3",
+        "wasm-O0",
+        "wasm-O3"
+      ],
+      "revision": "8e2f00bab647c07805552da520f13e227a0a7707",
+      "methods": [
+        "ingestFlatPoint",
+        "appendCommandPoints",
+        "finishElement",
+        "finishAllOpenStrokes",
+        "getElementPoints",
+        "getVisibleAtomOrder",
+        "getStats",
+        "removeElement",
+        "reset",
+        "setPage",
+        "getElementBounds",
+        "getSceneRevision",
+        "hasValidPrefixCache",
+        "getRenderIR",
+        "getRenderIRDelta",
+        "resolveAtomHandle",
+        "queryDirtyCandidates"
+      ],
+      "scope": "SceneEngine original production class; unchanged upstream legacy ingest prefix plus supplemental state operations; not complete original SceneEngine/V2 scenario",
+      "hierarchy": true
+    },
+    "nativeASanUBSan": {
+      "checks": 214,
+      "negatives": 1,
+      "steps": 211,
+      "targets": [
+        "native-O0"
+      ],
+      "revision": "8e2f00bab647c07805552da520f13e227a0a7707",
+      "methods": [
+        "ingestFlatPoint",
+        "appendCommandPoints",
+        "finishElement",
+        "finishAllOpenStrokes",
+        "getElementPoints",
+        "getVisibleAtomOrder",
+        "getStats",
+        "removeElement",
+        "reset",
+        "setPage",
+        "getElementBounds",
+        "getSceneRevision",
+        "hasValidPrefixCache",
+        "getRenderIR",
+        "getRenderIRDelta",
+        "resolveAtomHandle",
+        "queryDirtyCandidates"
+      ],
+      "scope": "SceneEngine original production class; unchanged upstream legacy ingest prefix plus supplemental state operations; not complete original SceneEngine/V2 scenario",
+      "hierarchy": true
+    },
+    "nodeHostLSan": false,
+    "rawPopulatedResetCyclesPerTarget": 12,
+    "sourceProofNegatives": [
+      "hierarchy base identity",
+      "virtual dispatch",
+      "barrier",
+      "factory site",
+      "generator site",
+      "clone builtin site",
+      "Set kind",
+      "sort projection",
+      "sort fields",
+      "sort reversal"
+    ],
+    "olderCheckpoints": [
+      {
+        "commit": "8322254",
+        "run": 46535760522,
+        "conclusion": "success"
+      },
+      {
+        "commit": "d6c3e51",
+        "run": 46537550036,
+        "conclusion": "failure",
+        "failure": "legacy forged reset proof; fixed in 222cb5d"
+      }
+    ],
+    "compiledArtifacts": [
+      {
+        "manifest": "engine-O0.node.owned.json",
+        "binaryBytes": 1389976,
+        "binarySha256": "68e03cf35c4c31a149c61ce94e4a55e547ac18b2bee15873576a252dc65ad76e",
+        "hirDigest": "03d8b3205d5fb8353562655bf71ea5c64ceed3dc8eb33dc5b7cb3fce3d88caab",
+        "imports": null
+      },
+      {
+        "manifest": "engine-O0.wasm.owned.json",
+        "binaryBytes": 3226285,
+        "binarySha256": "6f7d7259a9f793973cd548015880b33de7567e0a7396ff9f41c7225c8466538c",
+        "hirDigest": "03d8b3205d5fb8353562655bf71ea5c64ceed3dc8eb33dc5b7cb3fce3d88caab",
+        "imports": [
+          {
+            "module": "env",
+            "name": "axs_host_epoch",
+            "kind": "function"
+          }
+        ]
+      },
+      {
+        "manifest": "engine-O3.node.owned.json",
+        "binaryBytes": 542744,
+        "binarySha256": "5ef79b8f086ebfc42adcf4a58d51ad09c5c76eb323ad998daa176f0516666a72",
+        "hirDigest": "03d8b3205d5fb8353562655bf71ea5c64ceed3dc8eb33dc5b7cb3fce3d88caab",
+        "imports": null
+      },
+      {
+        "manifest": "engine-O3.wasm.owned.json",
+        "binaryBytes": 1106116,
+        "binarySha256": "8b3a716341ff63c39ece3ae52d4bfedb4da8c948f52f46eb3de4c6bcc58be06c",
+        "hirDigest": "03d8b3205d5fb8353562655bf71ea5c64ceed3dc8eb33dc5b7cb3fce3d88caab",
+        "imports": [
+          {
+            "module": "env",
+            "name": "axs_host_epoch",
+            "kind": "function"
+          }
+        ]
+      }
+    ]
+  },
+  "milestones": {
+    "A": {
+      "achieved": false,
+      "wholeSceneRestoration": null,
+      "matchedFullAbiThroughput": null,
+      "reason": "V2 and Canvas chain not admitted; see remaining-blockers.log and report"
+    },
+    "B": {
+      "achieved": true,
+      "correct": 26,
+      "total": 36
+    },
+    "C": {
+      "changed": false
+    }
+  },
+  "conclusion": "success",
+  "files": [
+    {
+      "name": "ci-scene-erase-cut-report.json",
+      "bytes": 937,
+      "sha256": "e2492c7792cd5d0d813293b554ca5cc9227a2493792e4df18d58026bf02ca53d"
+    },
+    {
+      "name": "ci-scene-erase-merge-report.json",
+      "bytes": 709,
+      "sha256": "356b5d8f014c65ed116069f90df5a5acda139b5e54c73ace9a642021bae3ae1f"
+    },
+    {
+      "name": "ci-scene-graph-child.log",
+      "bytes": 103,
+      "sha256": "918c2be46577e396146fa819c3e4c5bff7fd98ea506fc5a2c267e64e2b1176b5"
+    },
+    {
+      "name": "ci-scene-lexical-generators.log",
+      "bytes": 52,
+      "sha256": "e3777a658795dc83ff460433ae60510f5e22b361fc341b9815c04bc2ff09537c"
+    },
+    {
+      "name": "ci-scene-owned-hierarchy.log",
+      "bytes": 183,
+      "sha256": "2d8364507eb5e643676614f18c718a44b6918c23732fd2ef7ad944453a47fbf1"
+    },
+    {
+      "name": "ci-scene-package-link.log",
+      "bytes": 186,
+      "sha256": "be70595610acdb60b62df19cb486b873405ea925d466308b0da956ff9d204a95"
+    },
+    {
+      "name": "ci-scene-render-integrated-hardening.log",
+      "bytes": 284,
+      "sha256": "8a9aedcc868a15fa18ec5c722254ee1721224ca1e117142695c8a6f9bb5b4ef3"
+    },
+    {
+      "name": "ci-scene-render-integrated-original.log",
+      "bytes": 650,
+      "sha256": "146050a3ff68814cb2d3585a5d71c4b57524c47897456f08a2c7652d83c1de42"
+    },
+    {
+      "name": "ci-scene-render-integrated-verifier.log",
+      "bytes": 131,
+      "sha256": "5d893a043159926a28e2120c1b7372072cf0213f0bb4b844bcc4466940b85761"
+    },
+    {
+      "name": "ci-scene-render-ir-delta-report.json",
+      "bytes": 932,
+      "sha256": "dad985425749eadfb16d3571250e968469281a2c8e3a3a08b29542b8b4038a74"
+    },
+    {
+      "name": "ci-scene-render-ir-readonly-report.json",
+      "bytes": 936,
+      "sha256": "e2b7c5f56307ccffb4ee05101f59bfc8279457ec955acda56c56d03ef2e31fa1"
+    },
+    {
+      "name": "ci-scene-scene-call-original.log",
+      "bytes": 834,
+      "sha256": "3ec9a99aeb1eea19b726aacb99dd5457eaf17ee7b57adf52e7ed0f31f87bdf3c"
+    },
+    {
+      "name": "ci-scene-scene-core-nonempty.log",
+      "bytes": 629,
+      "sha256": "63860e4601bea18a354f25462d12b993f7c1faa77046703f1f92929cf163243c"
+    },
+    {
+      "name": "ci-scene-scene-core-owned.log",
+      "bytes": 676,
+      "sha256": "2bc7b5b20d2d98694873c3555f154467cd8e71c795ce95ba2a6864d7f86367a0"
+    },
+    {
+      "name": "ci-scene-scene-engine-nonempty.log",
+      "bytes": 729,
+      "sha256": "171c210d528720650b51c1b1e6a41f11bf5dbdf6a4dce5cb779f88590e19c7a4"
+    },
+    {
+      "name": "ci-scene-scene-parent-features.log",
+      "bytes": 19,
+      "sha256": "50501eda21d7174a74ffeac351da713df15745a246100480ee6bf0fb5becee90"
+    },
+    {
+      "name": "ci-scene-spatial-integrated.log",
+      "bytes": 760,
+      "sha256": "21be0b723e82ffa6e437d36409569c09cc06ed8daa86e2b47bbdecdae1936ca4"
+    },
+    {
+      "name": "ci-scene-stroke-child.log",
+      "bytes": 288,
+      "sha256": "0456a8f59ddc7e35fbcf4a57e2152c8dbf7f5b52373256afb84ca9ceb65f84f0"
+    },
+    {
+      "name": "ci-scene-stroke-production.log",
+      "bytes": 270,
+      "sha256": "6e6564d4e17d97b013a10936f676f6859c49baa5c628bcbbc431629180269426"
+    },
+    {
+      "name": "engine-O0.node.owned.json",
+      "bytes": 5543,
+      "sha256": "0b3e5ea46848ad902b3d4ed58e9c766d744c63818f6c199f5d91d7d43b2e8853"
+    },
+    {
+      "name": "engine-O0.wasm.owned.json",
+      "bytes": 5632,
+      "sha256": "91fb79961efe7486bc5cabc90f99060f0af725cc6e0694fe3d8673fc89a71fda"
+    },
+    {
+      "name": "engine-O3.node.owned.json",
+      "bytes": 5543,
+      "sha256": "0b3e5ea46848ad902b3d4ed58e9c766d744c63818f6c199f5d91d7d43b2e8853"
+    },
+    {
+      "name": "engine-O3.wasm.owned.json",
+      "bytes": 5632,
+      "sha256": "91fb79961efe7486bc5cabc90f99060f0af725cc6e0694fe3d8673fc89a71fda"
+    },
+    {
+      "name": "engine-four-target.log",
+      "bytes": 652,
+      "sha256": "5208a93dbd1f3b4b0e338b892fe27b881596f6fc886eefc2c1f4e8f7a862acec"
+    },
+    {
+      "name": "engine-full-four-target.log",
+      "bytes": 729,
+      "sha256": "171c210d528720650b51c1b1e6a41f11bf5dbdf6a4dce5cb779f88590e19c7a4"
+    },
+    {
+      "name": "engine-full-sanitizer.log",
+      "bytes": 658,
+      "sha256": "04ca0bfed67dcbdd3a539989cf506e9386c2e4dbabf5be1287a2113342fae6b3"
+    },
+    {
+      "name": "engine-region-four-target.log",
+      "bytes": 652,
+      "sha256": "cae48beb192d1199f645d6790e48fdf72777a5daee499c8eb56292b0a07322ac"
+    },
+    {
+      "name": "frozen-holdout.json",
+      "bytes": 28688,
+      "sha256": "165a55abbc1bedb7be5a7d3dd3686b0e751144ead7c25a6c7b5e58056e89fc65"
+    },
+    {
+      "name": "frozen-primary.json",
+      "bytes": 49056,
+      "sha256": "4b7342a723b1c66801d6613f13d3bdc35f4101afc7da8a74479402d82d5e1a07"
+    },
+    {
+      "name": "frozen-wasm.json",
+      "bytes": 6459,
+      "sha256": "6c6f6f211df6cb33e80ee90aa27904586b49057d9573dcbde40ad6965a7647e4"
+    },
+    {
+      "name": "graph-oracle.log",
+      "bytes": 515,
+      "sha256": "95cb9bdfcd37229b7280fb52ad56c7c3d09febfaae37907e72b7be5126d97504"
+    },
+    {
+      "name": "graph-semantic.log",
+      "bytes": 4390,
+      "sha256": "835caf35d2c5ddf8ce299a3def06279005b415d8c2654e7cca4a83988a79ef05"
+    },
+    {
+      "name": "hierarchy-verifier.log",
+      "bytes": 183,
+      "sha256": "2d8364507eb5e643676614f18c718a44b6918c23732fd2ef7ad944453a47fbf1"
+    },
+    {
+      "name": "lexical-generators.log",
+      "bytes": 52,
+      "sha256": "e3777a658795dc83ff460433ae60510f5e22b361fc341b9815c04bc2ff09537c"
+    },
+    {
+      "name": "native-kernel.json",
+      "bytes": 90096,
+      "sha256": "db5c53586fd60f1b3b190babe3eded2e971e6584803f959346f2982254716304"
+    },
+    {
+      "name": "nonempty-four-target.log",
+      "bytes": 594,
+      "sha256": "cfbd2fe6b2b8bf0c0a55ae84631b9e70129faee1e2eb96eea7d30f459b6bf827"
+    },
+    {
+      "name": "package-multichild.log",
+      "bytes": 186,
+      "sha256": "be70595610acdb60b62df19cb486b873405ea925d466308b0da956ff9d204a95"
+    },
+    {
+      "name": "region-barrier-four-target.log",
+      "bytes": 594,
+      "sha256": "6e93a4bcf2a0f4b84da714ebb3d2cf78681a1d2d4835aed754c1664dd80fe5c9"
+    },
+    {
+      "name": "region-barrier-sanitizer.log",
+      "bytes": 524,
+      "sha256": "8e11f33fe67e90eee77cd9db9d3ae2ee9329c67f1a5a9a5c8eb02c6afccfca9d"
+    },
+    {
+      "name": "remaining-blockers.log",
+      "bytes": 619,
+      "sha256": "d06edbfd0d71092ca489ee66527a2a5270da0a98d1909f94fc7d38c029bc385c"
+    },
+    {
+      "name": "scene-call-original.log",
+      "bytes": 834,
+      "sha256": "3ec9a99aeb1eea19b726aacb99dd5457eaf17ee7b57adf52e7ed0f31f87bdf3c"
+    },
+    {
+      "name": "scene-parent-features.log",
+      "bytes": 19,
+      "sha256": "50501eda21d7174a74ffeac351da713df15745a246100480ee6bf0fb5becee90"
+    },
+    {
+      "name": "transfer-regression.log",
+      "bytes": 117,
+      "sha256": "d4e84a9aee5c2999b398808eedf52302c99c40e3a1ae9135d7de7e52279c981c"
+    }
+  ]
+}

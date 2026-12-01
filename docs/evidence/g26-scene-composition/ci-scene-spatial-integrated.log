@@ -1,0 +1,4 @@
+G26_SPATIAL_OWNED {"operations":245,"snapshots":245,"checksum":2318887511,"reindexBoundsLookups":87,"source":"8e2f00bab647c07805552da520f13e227a0a7707"}
+G26_SPATIAL_WASM_OWNED {"operations":245,"snapshots":245,"checksum":2318887511,"reindexBoundsLookups":87,"imports":[{"module":"env","name":"axs_callback","kind":"function"}],"source":"8e2f00bab647c07805552da520f13e227a0a7707"}
+G26_SPATIAL_OWNED {"operations":245,"snapshots":245,"checksum":2318887511,"reindexBoundsLookups":87,"source":"8e2f00bab647c07805552da520f13e227a0a7707"}
+G26_SPATIAL_WASM_OWNED {"operations":245,"snapshots":245,"checksum":2318887511,"reindexBoundsLookups":87,"imports":[{"module":"env","name":"axs_callback","kind":"function"}],"source":"8e2f00bab647c07805552da520f13e227a0a7707"}

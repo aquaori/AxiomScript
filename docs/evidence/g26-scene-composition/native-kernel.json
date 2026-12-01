@@ -1,0 +1,3165 @@
+{
+  "manifest": {
+    "version": 2,
+    "baseline": "612486ea8af57549ac1abd8b81d990ebea00aa73",
+    "scope": "Initial frozen shard only; 24 targeted authored units + 3 pinned real-source driver units. Not the proposed 230-unit independent corpus, no representative coverage claim. Real drivers exercise library functions, not full upstream package test suites.",
+    "inputs": [
+      0,
+      1,
+      3,
+      7,
+      17,
+      64
+    ],
+    "fixtures": [
+      {
+        "id": "numeric-loop",
+        "family": "math",
+        "source": " export function run(n:number):number{let s=0;for(let i=0;i<n;i++)s+=(i%13)*(i%7);return s;}"
+      },
+      {
+        "id": "numeric-branch",
+        "family": "math",
+        "source": " export function run(n:number):number{return n>3?n*n+1:n-2;}"
+      },
+      {
+        "id": "recursive-fib",
+        "family": "graph",
+        "source": "function fib(n:number):number{return n<2?n:fib(n-1)+fib(n-2);} export function run(n:number):number{return fib(Math.min(14,Math.max(0,n)));}"
+      },
+      {
+        "id": "list-sum",
+        "family": "graph",
+        "source": "interface R{x:number;next:R|null} export function run(n:number):number{let h:R|null=null;for(let i=0;i<n;i++)h={x:i,next:h};let s=0;while(h!==null){s+=h.x;h=h.next;}return s;}"
+      },
+      {
+        "id": "ref-alias",
+        "family": "object",
+        "source": " export function run(n:number):number{const a={x:n};const b=a;b.x+=3;return a.x;}"
+      },
+      {
+        "id": "optional-field",
+        "family": "object",
+        "source": "interface R{x:number;y?:number} export function run(n:number):number{const a:R={x:n};if(n>3)a.y=5;const s=a.y??7;delete a.y;return s+(a.y??2);}"
+      },
+      {
+        "id": "class-state",
+        "family": "object",
+        "source": "class Acc{constructor(private x:number){}add(v:number){this.x+=v;}get(){return this.x;}} export function run(n:number):number{const a=new Acc(n);a.add(3);a.add(5);return a.get();}"
+      },
+      {
+        "id": "tagged-union",
+        "family": "object",
+        "source": "type U={kind:'a';x:number}|{kind:'b';y:number}; export function run(n:number):number{const x:U=n>3?{kind:'a',x:n}:{kind:'b',y:n+1};return x.kind==='a'?x.x:x.y;}"
+      },
+      {
+        "id": "map-number",
+        "family": "collections",
+        "source": " export function run(n:number):number{const m=new Map<number,number>();for(let i=0;i<n;i++)m.set(i%11-4,i);return (m.get(0)??7)+m.size;}"
+      },
+      {
+        "id": "set-number",
+        "family": "collections",
+        "source": " export function run(n:number):number{const m=new Set<number>();for(let i=0;i<n;i++)m.add(i%11-4);return m.size+(m.has(0)?1:0);}"
+      },
+      {
+        "id": "map-string",
+        "family": "collections",
+        "source": " export function run(n:number):number{const m=new Map<string,number>();m.set('a',n);m.set('b',n+1);return (m.get('a')??0)+m.size;}"
+      },
+      {
+        "id": "map-object",
+        "family": "collections",
+        "source": " export function run(n:number):number{const m=new Map<object,number>();const a={x:n},b={x:n};m.set(a,n);m.set(b,n+1);return (m.get(a)??0)+m.size;}"
+      },
+      {
+        "id": "dynamic-array",
+        "family": "collections",
+        "source": " export function run(n:number):number{const a:number[]=[];for(let i=0;i<n;i++)a.push(i%5);return a.reduce((x,y)=>x+y,0);}"
+      },
+      {
+        "id": "array-sort",
+        "family": "collections",
+        "source": " export function run(n:number):number{const a=[n,3,-2,0];a.sort((a,b)=>a-b);return a[0]*3+a[3];}"
+      },
+      {
+        "id": "utf16",
+        "family": "string",
+        "source": " export function run(n:number):number{const s='A😀'+String(n);return s.length*100+s.charCodeAt(1);}"
+      },
+      {
+        "id": "string-slice",
+        "family": "string",
+        "source": " export function run(n:number):number{const s='prefix:'+String(n);return s.slice(3).indexOf(':')+s.length;}"
+      },
+      {
+        "id": "float-array",
+        "family": "binary",
+        "source": " export function run(n:number):number{const a=new Float64Array(8);a[3]=n;return a[3]??0;}"
+      },
+      {
+        "id": "uint32-array",
+        "family": "binary",
+        "source": " export function run(n:number):number{const a=new Uint32Array(8);a[3]=n;return a[3]??0;}"
+      },
+      {
+        "id": "data-view",
+        "family": "binary",
+        "source": " export function run(n:number):number{const v=new DataView(new ArrayBuffer(8));v.setUint32(0,n,true);return v.getUint32(0,true);}"
+      },
+      {
+        "id": "closure-local",
+        "family": "control",
+        "source": " export function run(n:number):number{const f=(x:number):number=>x+n;return f(3);}"
+      },
+      {
+        "id": "closure-escape",
+        "family": "control",
+        "source": "function make(x:number):(n:number)=>number{return (n:number)=>x+n;} export function run(n:number):number{const f=make(n);return f(3)+f(7);}"
+      },
+      {
+        "id": "generator",
+        "family": "control",
+        "source": "function* seq(n:number){for(let i=0;i<n;i++)yield i;} export function run(n:number):number{let s=0;for(const x of seq(n))s+=x;return s;}"
+      },
+      {
+        "id": "exception-finally",
+        "family": "control",
+        "source": " export function run(n:number):number{let s=0;try{if(n>3)throw 2;s=n;}catch(e){s=Number(e);}finally{s+=3;}return s;}"
+      },
+      {
+        "id": "json-roundtrip",
+        "family": "binary",
+        "source": " export function run(n:number):number{const a=JSON.parse(JSON.stringify({x:n}));return Number(a.x);}"
+      }
+    ],
+    "real": [
+      {
+        "id": "d3-polygon",
+        "family": "real-geometry",
+        "repo": "d3/d3-polygon",
+        "commit": "cde6c67cb8e8638b3f77219c4316f38457937d34",
+        "driver": "import {polygonArea,polygonLength,polygonContains} from \"./upstream/src/index.js\";export function run(n:number):number{const p=[[0,0],[n+1,0],[n+1,2],[0,2]];return polygonArea(p)+polygonLength(p)+(polygonContains(p,[0.5,1])?1:0);}"
+      },
+      {
+        "id": "robust-predicates",
+        "family": "real-geometry",
+        "repo": "mourner/robust-predicates",
+        "commit": "4b3c7422fd0ba299e0cff05e81374c211a746932",
+        "driver": "import {orient2d} from \"./upstream/index.js\";export function run(n:number):number{return orient2d(0,0,n+1,1,1,2);}",
+        "prepare": "upstream-macro-build"
+      },
+      {
+        "id": "d3-quadtree",
+        "family": "real-graph",
+        "repo": "d3/d3-quadtree",
+        "commit": "3dcc6fa10198186ad60e7460c56190c37b45863d",
+        "driver": "import {quadtree} from \"./upstream/src/index.js\";export function run(n:number):number{const t=quadtree([[0,0],[n+1,1],[2,3]]);t.add([n+2,4]);const p=t.find(n+1,1);return t.size()+p[0]+p[1];}"
+      }
+    ],
+    "corrections": [
+      "v1 had a missing semicolon after tagged-union type alias; syntax-only correction",
+      "robust-predicates upstream requires its pinned macro expansion (compile.js) before importing index.js; no source algorithm change"
+    ]
+  },
+  "summary": {
+    "all": {
+      "total": 27,
+      "oracleReady": 27,
+      "nativeCorrect": 18,
+      "strictCorrect": 18,
+      "timed": 18,
+      "p60": 18,
+      "p80": 18,
+      "geomean": 7.34373515099898
+    },
+    "authored": {
+      "total": 24,
+      "oracleReady": 24,
+      "nativeCorrect": 18,
+      "strictCorrect": 18,
+      "timed": 18,
+      "p60": 18,
+      "p80": 18,
+      "geomean": 7.34373515099898
+    },
+    "real": {
+      "total": 3,
+      "oracleReady": 3,
+      "nativeCorrect": 0,
+      "strictCorrect": 0,
+      "timed": 0,
+      "p60": 0,
+      "p80": 0,
+      "geomean": null
+    },
+    "families": {
+      "math": {
+        "total": 2,
+        "oracleReady": 2,
+        "nativeCorrect": 2,
+        "strictCorrect": 2,
+        "timed": 2,
+        "p60": 2,
+        "p80": 2,
+        "geomean": 3.2439788247208705
+      },
+      "graph": {
+        "total": 2,
+        "oracleReady": 2,
+        "nativeCorrect": 2,
+        "strictCorrect": 2,
+        "timed": 2,
+        "p60": 2,
+        "p80": 2,
+        "geomean": 2.237061641366709
+      },
+      "object": {
+        "total": 4,
+        "oracleReady": 4,
+        "nativeCorrect": 4,
+        "strictCorrect": 4,
+        "timed": 4,
+        "p60": 4,
+        "p80": 4,
+        "geomean": 9.160290003188202
+      },
+      "collections": {
+        "total": 6,
+        "oracleReady": 6,
+        "nativeCorrect": 5,
+        "strictCorrect": 5,
+        "timed": 5,
+        "p60": 5,
+        "p80": 5,
+        "geomean": 3.8356752869261594
+      },
+      "string": {
+        "total": 2,
+        "oracleReady": 2,
+        "nativeCorrect": 0,
+        "strictCorrect": 0,
+        "timed": 0,
+        "p60": 0,
+        "p80": 0,
+        "geomean": null
+      },
+      "binary": {
+        "total": 4,
+        "oracleReady": 4,
+        "nativeCorrect": 3,
+        "strictCorrect": 3,
+        "timed": 3,
+        "p60": 3,
+        "p80": 3,
+        "geomean": 42.65644082988889
+      },
+      "control": {
+        "total": 4,
+        "oracleReady": 4,
+        "nativeCorrect": 2,
+        "strictCorrect": 2,
+        "timed": 2,
+        "p60": 2,
+        "p80": 2,
+        "geomean": 12.708583139847027
+      },
+      "real-geometry": {
+        "total": 2,
+        "oracleReady": 2,
+        "nativeCorrect": 0,
+        "strictCorrect": 0,
+        "timed": 0,
+        "p60": 0,
+        "p80": 0,
+        "geomean": null
+      },
+      "real-graph": {
+        "total": 1,
+        "oracleReady": 1,
+        "nativeCorrect": 0,
+        "strictCorrect": 0,
+        "timed": 0,
+        "p60": 0,
+        "p80": 0,
+        "geomean": null
+      }
+    }
+  },
+  "rows": [
+    {
+      "id": "numeric-loop",
+      "family": "math",
+      "real": false,
+      "oracleReady": true,
+      "correct": true,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": true,
+          "correct": true,
+          "semantic": {
+            "functions": 1,
+            "rounds": 1
+          }
+        }
+      ],
+      "backend": "cir",
+      "performance": {
+        "protocol": {
+          "repeats": 4096,
+          "warmup": 8,
+          "samples": 12,
+          "processes": 3,
+          "scope": "hot direct native C ABI vs V8; no startup/FFI"
+        },
+        "v8": {
+          "medianMs": 0.2385704999999998,
+          "p95Ms": 0.2760410000000064,
+          "p99Ms": 0.27906700000000484,
+          "processMedians": [
+            0.235106499999997,
+            0.2437509999999996,
+            0.23614649999999848
+          ],
+          "samples": [
+            [
+              0.2442220000000006,
+              0.23516999999999655,
+              0.23568699999999865,
+              0.24362699999999649,
+              0.23504299999999745,
+              0.2339370000000045,
+              0.23380000000000223,
+              0.2448529999999991,
+              0.2346120000000056,
+              0.2760410000000064,
+              0.2280410000000046,
+              0.13919200000000131
+            ],
+            [
+              0.24961099999999803,
+              0.2523599999999959,
+              0.23581000000000074,
+              0.24146999999999963,
+              0.2620720000000034,
+              0.23569300000000482,
+              0.24505200000000116,
+              0.24029199999999662,
+              0.26921099999999853,
+              0.24244999999999806,
+              0.23980099999999993,
+              0.24582800000000304
+            ],
+            [
+              0.23733999999999966,
+              0.25928499999999843,
+              0.23598099999999889,
+              0.23534400000000133,
+              0.25865399999999994,
+              0.23631199999999808,
+              0.2353829999999988,
+              0.23589199999999977,
+              0.25798799999999744,
+              0.23540299999999803,
+              0.27906700000000484,
+              0.1395300000000006
+            ]
+          ]
+        },
+        "axs": {
+          "medianMs": 0.181658499998,
+          "p95Ms": 0.199338999999,
+          "p99Ms": 0.204508999996,
+          "processMedians": [
+            0.182602500001,
+            0.1812589999975,
+            0.1814849999975
+          ],
+          "samples": [
+            [
+              0.184122999999,
+              0.181260999998,
+              0.199338999999,
+              0.182785999998,
+              0.181721000001,
+              0.182667000001,
+              0.181696,
+              0.187993,
+              0.195852000004,
+              0.181221999999,
+              0.180995999996,
+              0.182538000001
+            ],
+            [
+              0.181204,
+              0.181482,
+              0.181968999997,
+              0.181105000003,
+              0.188125000001,
+              0.181208999995,
+              0.181260999998,
+              0.183611,
+              0.181133999999,
+              0.181191999996,
+              0.189968999999,
+              0.181256999997
+            ],
+            [
+              0.181348999999,
+              0.204508999996,
+              0.181325000005,
+              0.181332,
+              0.181800999999,
+              0.181620999996,
+              0.195611999996,
+              0.181153000005,
+              0.181144999995,
+              0.192611999999,
+              0.181103000003,
+              0.194399
+            ]
+          ]
+        },
+        "comparison": {
+          "ratio": 1.3132911479651455,
+          "ci95ProcessBootstrap": [
+            1.2875316602933118,
+            1.3447663288629061
+          ],
+          "outcome": "faster",
+          "robustFaster": true,
+          "robustSlower": false
+        }
+      }
+    },
+    {
+      "id": "numeric-branch",
+      "family": "math",
+      "real": false,
+      "oracleReady": true,
+      "correct": true,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": true,
+          "correct": true,
+          "semantic": {
+            "functions": 1,
+            "rounds": 1
+          }
+        }
+      ],
+      "backend": "cir",
+      "performance": {
+        "protocol": {
+          "repeats": 4096,
+          "warmup": 8,
+          "samples": 12,
+          "processes": 3,
+          "scope": "hot direct native C ABI vs V8; no startup/FFI"
+        },
+        "v8": {
+          "medianMs": 0.08476950000000194,
+          "p95Ms": 0.2562730000000002,
+          "p99Ms": 0.2581699999999998,
+          "processMedians": [
+            0.07684549999999923,
+            0.174434999999999,
+            0.08476950000000194
+          ],
+          "samples": [
+            [
+              0.07653099999999924,
+              0.07904000000000266,
+              0.07775299999999774,
+              0.07689399999999935,
+              0.07558100000000323,
+              0.07679699999999912,
+              0.07711300000000065,
+              0.08061999999999969,
+              0.07662199999999686,
+              0.07595799999999997,
+              0.07847300000000246,
+              0.07630299999999934
+            ],
+            [
+              0.1638629999999992,
+              0.2581699999999998,
+              0.17717599999999578,
+              0.2562730000000002,
+              0.1980789999999999,
+              0.1734689999999972,
+              0.16609199999999902,
+              0.2326529999999991,
+              0.15775600000000622,
+              0.1754010000000008,
+              0.16100499999999585,
+              0.15936299999999903
+            ],
+            [
+              0.08615800000000107,
+              0.079896999999999,
+              0.09641599999999784,
+              0.08771499999999932,
+              0.08476500000000087,
+              0.077573000000001,
+              0.08819799999999844,
+              0.086587999999999,
+              0.08287799999999734,
+              0.08371899999999854,
+              0.08477400000000301,
+              0.08415199999999956
+            ]
+          ]
+        },
+        "axs": {
+          "medianMs": 0.0105790000016,
+          "p95Ms": 0.0302059999958,
+          "p99Ms": 0.0391459999955,
+          "processMedians": [
+            0.0105780000013,
+            0.0105790000016,
+            0.0105800000019
+          ],
+          "samples": [
+            [
+              0.0105760000006,
+              0.0105800000019,
+              0.0105760000006,
+              0.0105769999936,
+              0.0105790000016,
+              0.0105769999936,
+              0.0105780000013,
+              0.0105780000013,
+              0.0117529999989,
+              0.0105790000016,
+              0.0105760000006,
+              0.0105980000008
+            ],
+            [
+              0.0105760000006,
+              0.0391459999955,
+              0.0105810000023,
+              0.0105770000009,
+              0.010583000003,
+              0.0105790000016,
+              0.0105770000009,
+              0.0105820000026,
+              0.0105790000016,
+              0.0105770000009,
+              0.010586999997,
+              0.0105770000009
+            ],
+            [
+              0.0105789999943,
+              0.0105800000019,
+              0.0105800000019,
+              0.0105780000013,
+              0.0105770000009,
+              0.0302059999958,
+              0.0124849999993,
+              0.0132050000029,
+              0.0108790000013,
+              0.0105770000009,
+              0.0105999999942,
+              0.0105790000016
+            ]
+          ]
+        },
+        "comparison": {
+          "ratio": 8.012997446562165,
+          "ci95ProcessBootstrap": [
+            7.263279771852457,
+            16.490357343407215
+          ],
+          "outcome": "faster",
+          "robustFaster": true,
+          "robustSlower": false
+        }
+      }
+    },
+    {
+      "id": "recursive-fib",
+      "family": "graph",
+      "real": false,
+      "oracleReady": true,
+      "correct": true,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": true,
+          "correct": true,
+          "semantic": {
+            "functions": 2,
+            "rounds": 2
+          }
+        }
+      ],
+      "backend": "cir",
+      "performance": {
+        "protocol": {
+          "repeats": 4096,
+          "warmup": 8,
+          "samples": 12,
+          "processes": 3,
+          "scope": "hot direct native C ABI vs V8; no startup/FFI"
+        },
+        "v8": {
+          "medianMs": 5.638075999999998,
+          "p95Ms": 5.7715689999999995,
+          "p99Ms": 5.804480000000012,
+          "processMedians": [
+            5.6474215,
+            5.57694750000001,
+            5.64647999999999
+          ],
+          "samples": [
+            [
+              5.658343000000002,
+              5.655230000000003,
+              5.804480000000012,
+              5.560305,
+              5.582250999999999,
+              5.639612999999997,
+              5.572631000000001,
+              5.669961999999998,
+              5.5769710000000146,
+              5.695080999999988,
+              5.668452000000002,
+              5.61440300000001
+            ],
+            [
+              5.564724000000012,
+              5.554738999999998,
+              5.575763000000009,
+              5.64966299999999,
+              5.690781000000001,
+              5.510683999999998,
+              5.608101000000005,
+              5.7715689999999995,
+              5.6473199999999935,
+              5.578132000000011,
+              5.523819000000003,
+              5.529212999999999
+            ],
+            [
+              5.694250999999994,
+              5.636538999999999,
+              5.547703999999996,
+              5.589937999999989,
+              5.662909999999997,
+              5.6911110000000065,
+              5.650178999999994,
+              5.709850000000003,
+              5.632818999999998,
+              5.642780999999985,
+              5.703946999999999,
+              5.5686019999999985
+            ]
+          ]
+        },
+        "axs": {
+          "medianMs": 2.5544915,
+          "p95Ms": 2.82785,
+          "p99Ms": 2.868694,
+          "processMedians": [
+            2.5707500000000003,
+            2.5487145,
+            2.557193
+          ],
+          "samples": [
+            [
+              2.583953,
+              2.868694,
+              2.714677,
+              2.667441,
+              2.552298,
+              2.605484,
+              2.552359,
+              2.82785,
+              2.545932,
+              2.556021,
+              2.552807,
+              2.557547
+            ],
+            [
+              2.551273,
+              2.549264,
+              2.544344,
+              2.56290500001,
+              2.551897,
+              2.54530200001,
+              2.550759,
+              2.545037,
+              2.548165,
+              2.543841,
+              2.56725,
+              2.54356100001
+            ],
+            [
+              2.555873,
+              2.550206,
+              2.567198,
+              2.558003,
+              2.549714,
+              2.55311,
+              2.546172,
+              2.565242,
+              2.687638,
+              2.585525,
+              2.572064,
+              2.556383
+            ]
+          ]
+        },
+        "comparison": {
+          "ratio": 2.2071226308641063,
+          "ci95ProcessBootstrap": [
+            2.1693853933676976,
+            2.2157921179480873
+          ],
+          "outcome": "faster",
+          "robustFaster": true,
+          "robustSlower": false
+        }
+      }
+    },
+    {
+      "id": "list-sum",
+      "family": "graph",
+      "real": false,
+      "oracleReady": true,
+      "correct": true,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS compile: run: build/native-kernel-shard-01/list-sum/driver.ts:1:90: build/native-kernel-shard-01/list-sum/driver.ts:1:90: build/native-kernel-shard-01/list-sum/driver.ts:1:110: guarded reference fields are unsupported\n"
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "correct": true,
+          "semantic": {
+            "functions": 1,
+            "rounds": 1
+          }
+        }
+      ],
+      "backend": "graph",
+      "performance": {
+        "protocol": {
+          "repeats": 4096,
+          "warmup": 8,
+          "samples": 12,
+          "processes": 3,
+          "scope": "hot direct native C ABI vs V8; no startup/FFI"
+        },
+        "v8": {
+          "medianMs": 0.4624069999999989,
+          "p95Ms": 0.648572999999999,
+          "p99Ms": 2.9235749999999996,
+          "processMedians": [
+            0.4276825000000031,
+            0.5269084999999976,
+            0.4368344999999998
+          ],
+          "samples": [
+            [
+              0.5238450000000014,
+              0.45029199999999747,
+              0.527821000000003,
+              0.4468879999999942,
+              0.5374219999999994,
+              0.42271800000000326,
+              0.3834580000000045,
+              0.4122289999999964,
+              0.3729640000000032,
+              0.41909500000000577,
+              0.3496509999999944,
+              0.4326470000000029
+            ],
+            [
+              0.648572999999999,
+              0.5782189999999972,
+              0.5664650000000009,
+              0.5279290000000003,
+              0.5485339999999965,
+              0.5014429999999948,
+              0.5258879999999948,
+              2.9235749999999996,
+              0.4681009999999972,
+              0.4905960000000036,
+              0.36613700000000193,
+              0.523266999999997
+            ],
+            [
+              0.573094999999995,
+              0.5195819999999998,
+              0.5218050000000005,
+              0.4567130000000006,
+              0.5784009999999995,
+              0.4122910000000033,
+              0.35964799999999997,
+              0.43207999999999913,
+              0.35547899999999544,
+              0.44158900000000045,
+              0.3588280000000026,
+              0.406331999999999
+            ]
+          ]
+        },
+        "axs": {
+          "medianMs": 0.20393650000199998,
+          "p95Ms": 0.237515000001,
+          "p99Ms": 0.240726000004,
+          "processMedians": [
+            0.2039450000015,
+            0.2045260000015,
+            0.2037915000035
+          ],
+          "samples": [
+            [
+              0.204008999994,
+              0.203563000003,
+              0.203881000009,
+              0.240726000004,
+              0.204291999995,
+              0.204128000012,
+              0.203552999999,
+              0.227215999999,
+              0.206053999995,
+              0.203016999993,
+              0.203829000005,
+              0.203548999998
+            ],
+            [
+              0.237515000001,
+              0.204708999998,
+              0.208134999993,
+              0.204457,
+              0.203558000008,
+              0.236416,
+              0.204595000003,
+              0.203903000001,
+              0.203932999997,
+              0.203717000011,
+              0.224471999987,
+              0.203312999991
+            ],
+            [
+              0.203043999994,
+              0.202377999987,
+              0.226718000005,
+              0.203274,
+              0.202986000004,
+              0.203932999997,
+              0.203989000001,
+              0.221893000009,
+              0.203940000007,
+              0.203491000007,
+              0.20365000001,
+              0.219492999997
+            ]
+          ]
+        },
+        "comparison": {
+          "ratio": 2.2674067662996285,
+          "ci95ProcessBootstrap": [
+            2.0910911082056387,
+            2.5855273649340047
+          ],
+          "outcome": "faster",
+          "robustFaster": true,
+          "robustSlower": false
+        }
+      }
+    },
+    {
+      "id": "ref-alias",
+      "family": "object",
+      "real": false,
+      "oracleReady": true,
+      "correct": true,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": true,
+          "correct": true,
+          "semantic": {
+            "functions": 1,
+            "rounds": 1
+          }
+        }
+      ],
+      "backend": "cir",
+      "performance": {
+        "protocol": {
+          "repeats": 4096,
+          "warmup": 8,
+          "samples": 12,
+          "processes": 3,
+          "scope": "hot direct native C ABI vs V8; no startup/FFI"
+        },
+        "v8": {
+          "medianMs": 0.08896950000000103,
+          "p95Ms": 0.17427299999999946,
+          "p99Ms": 0.19548000000000343,
+          "processMedians": [
+            0.12948749999999976,
+            0.07495349999999945,
+            0.0947269999999989
+          ],
+          "samples": [
+            [
+              0.09146600000000049,
+              0.09114500000000447,
+              0.0965179999999961,
+              0.09418900000000008,
+              0.09510299999999461,
+              0.10705300000000051,
+              0.17427299999999946,
+              0.151921999999999,
+              0.16244999999999976,
+              0.1633289999999974,
+              0.19548000000000343,
+              0.16837400000000002
+            ],
+            [
+              0.08461199999999991,
+              0.07396899999999818,
+              0.07367299999999943,
+              0.07490699999999961,
+              0.07639499999999799,
+              0.0735759999999992,
+              0.07478799999999808,
+              0.07960700000000287,
+              0.08356299999999806,
+              0.07346799999999831,
+              0.07810599999999823,
+              0.07499999999999929
+            ],
+            [
+              0.11300399999999655,
+              0.11604299999999768,
+              0.07589699999999766,
+              0.1026600000000002,
+              0.08430700000000257,
+              0.07497500000000201,
+              0.10398299999999949,
+              0.08278199999999458,
+              0.0867939999999976,
+              0.08566700000000083,
+              0.16809599999999847,
+              0.11209399999999903
+            ]
+          ]
+        },
+        "axs": {
+          "medianMs": 0.0105739999999,
+          "p95Ms": 0.010930000004,
+          "p99Ms": 0.0114909999975,
+          "processMedians": [
+            0.0105750000075,
+            0.0105739999999,
+            0.0105739999999
+          ],
+          "samples": [
+            [
+              0.0105750000075,
+              0.0105750000075,
+              0.010574999993,
+              0.0105739999999,
+              0.0105750000075,
+              0.0105760000006,
+              0.0105739999999,
+              0.0105739999999,
+              0.0105760000006,
+              0.0105750000075,
+              0.0105760000006,
+              0.0105730000068
+            ],
+            [
+              0.0105739999999,
+              0.0105739999999,
+              0.0105739999999,
+              0.010574999993,
+              0.0114909999975,
+              0.010930000004,
+              0.0105739999999,
+              0.0105760000006,
+              0.0105729999923,
+              0.010574999993,
+              0.0105729999923,
+              0.0105739999999
+            ],
+            [
+              0.0105739999999,
+              0.0105750000075,
+              0.0105739999999,
+              0.0105739999999,
+              0.010574999993,
+              0.0105729999923,
+              0.0105780000013,
+              0.0105739999999,
+              0.0105739999999,
+              0.0105739999999,
+              0.0105739999999,
+              0.010574999993
+            ]
+          ]
+        },
+        "comparison": {
+          "ratio": 8.413987138343336,
+          "ci95ProcessBootstrap": [
+            7.087801413412855,
+            12.245838850125244
+          ],
+          "outcome": "faster",
+          "robustFaster": true,
+          "robustSlower": false
+        }
+      }
+    },
+    {
+      "id": "optional-field",
+      "family": "object",
+      "real": false,
+      "oracleReady": true,
+      "correct": true,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/optional-field/driver.ts:1:107: nullish fallback currently requires a local indexed numeric array"
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "correct": true,
+          "semantic": {
+            "functions": 1,
+            "rounds": 1
+          }
+        }
+      ],
+      "backend": "graph",
+      "performance": {
+        "protocol": {
+          "repeats": 4096,
+          "warmup": 8,
+          "samples": 12,
+          "processes": 3,
+          "scope": "hot direct native C ABI vs V8; no startup/FFI"
+        },
+        "v8": {
+          "medianMs": 0.6940540000000013,
+          "p95Ms": 1.5899009999999976,
+          "p99Ms": 1.607726999999997,
+          "processMedians": [
+            0.7189745000000052,
+            0.6615759999999966,
+            0.7041370000000029
+          ],
+          "samples": [
+            [
+              0.7944010000000006,
+              1.550264999999996,
+              0.7016340000000056,
+              0.8347059999999971,
+              0.8191980000000001,
+              0.7774949999999947,
+              0.7015049999999974,
+              0.7363150000000047,
+              0.6755780000000016,
+              0.5715739999999983,
+              0.6304840000000027,
+              0.659441000000001
+            ],
+            [
+              0.8337050000000019,
+              0.8741349999999954,
+              0.7313529999999986,
+              0.8592739999999992,
+              0.6627409999999969,
+              0.5776400000000024,
+              0.6850799999999992,
+              0.6313859999999991,
+              0.646842999999997,
+              0.5628799999999998,
+              0.6157079999999979,
+              0.6604109999999963
+            ],
+            [
+              0.8342360000000042,
+              1.4104379999999992,
+              1.607726999999997,
+              1.5899009999999976,
+              1.4647080000000017,
+              0.613387000000003,
+              0.6866030000000052,
+              0.7216710000000006,
+              0.6735849999999957,
+              0.5861799999999988,
+              0.6397280000000052,
+              0.6709120000000013
+            ]
+          ]
+        },
+        "axs": {
+          "medianMs": 0.0186925000089,
+          "p95Ms": 0.0245780000114,
+          "p99Ms": 0.0281450000039,
+          "processMedians": [
+            0.0186925000016,
+            0.01869050000095,
+            0.01872349999755
+          ],
+          "samples": [
+            [
+              0.0187339999975,
+              0.018808000008,
+              0.0186580000009,
+              0.0186240000039,
+              0.0186439999961,
+              0.0188239999989,
+              0.0186930000054,
+              0.0187040000019,
+              0.0187889999943,
+              0.0186919999978,
+              0.0186570000078,
+              0.0186810000014
+            ],
+            [
+              0.0187759999972,
+              0.0186340000073,
+              0.0187300000107,
+              0.0186520000134,
+              0.018677,
+              0.0186890000041,
+              0.0186589999939,
+              0.0186160000012,
+              0.0186919999978,
+              0.0188590000034,
+              0.0187850000075,
+              0.0187080000032
+            ],
+            [
+              0.0186920000124,
+              0.0186200000026,
+              0.0186490000051,
+              0.0186380000087,
+              0.0188049999997,
+              0.0281450000039,
+              0.0245780000114,
+              0.0186390000017,
+              0.0187960000039,
+              0.0187069999956,
+              0.0188500000077,
+              0.0187399999995
+            ]
+          ]
+        },
+        "comparison": {
+          "ratio": 37.130078890974644,
+          "ci95ProcessBootstrap": [
+            35.33399204670948,
+            38.46737647272471
+          ],
+          "outcome": "faster",
+          "robustFaster": true,
+          "robustSlower": false
+        }
+      }
+    },
+    {
+      "id": "class-state",
+      "family": "object",
+      "real": false,
+      "oracleReady": true,
+      "correct": true,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/class-state/driver.ts:1:1: only plain synchronous functions, literal constants and type declarations are supported"
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "correct": true,
+          "semantic": {
+            "functions": 4,
+            "rounds": 2
+          }
+        }
+      ],
+      "backend": "graph",
+      "performance": {
+        "protocol": {
+          "repeats": 4096,
+          "warmup": 8,
+          "samples": 12,
+          "processes": 3,
+          "scope": "hot direct native C ABI vs V8; no startup/FFI"
+        },
+        "v8": {
+          "medianMs": 0.09058699999999931,
+          "p95Ms": 0.18531799999999876,
+          "p99Ms": 0.1877910000000007,
+          "processMedians": [
+            0.09058699999999931,
+            0.17015650000000093,
+            0.07717149999999862
+          ],
+          "samples": [
+            [
+              0.09679799999999972,
+              0.1281429999999979,
+              0.09045300000000012,
+              0.09062399999999826,
+              0.09085299999999918,
+              0.09040300000000201,
+              0.09002900000000125,
+              0.09055000000000035,
+              0.09139499999999856,
+              0.10246200000000272,
+              0.09045300000000012,
+              0.09029199999999804
+            ],
+            [
+              0.18531799999999876,
+              0.17422799999999938,
+              0.1764310000000009,
+              0.1877910000000007,
+              0.17663900000000154,
+              0.16583599999999876,
+              0.17682200000000137,
+              0.16424900000000164,
+              0.16608500000000248,
+              0.1630199999999995,
+              0.15888799999999748,
+              0.15987499999999955
+            ],
+            [
+              0.07996199999999831,
+              0.08091999999999899,
+              0.07748499999999936,
+              0.07548200000000094,
+              0.07882700000000042,
+              0.07729800000000253,
+              0.0760089999999991,
+              0.07708099999999973,
+              0.07701099999999883,
+              0.07666700000000048,
+              0.07632999999999868,
+              0.0772619999999975
+            ]
+          ]
+        },
+        "axs": {
+          "medianMs": 0.01852600000715,
+          "p95Ms": 0.0197179999959,
+          "p99Ms": 0.019730999993,
+          "processMedians": [
+            0.018524500003,
+            0.0185325000057,
+            0.018548000007300003
+          ],
+          "samples": [
+            [
+              0.0183950000064,
+              0.0183240000042,
+              0.0183470000047,
+              0.0197130000015,
+              0.0185270000075,
+              0.0191769999947,
+              0.0197100000078,
+              0.019730999993,
+              0.0197179999959,
+              0.0184940000036,
+              0.018476000012,
+              0.0185219999985
+            ],
+            [
+              0.0184819999995,
+              0.0192299999908,
+              0.0192679999891,
+              0.0192840000091,
+              0.0185010000132,
+              0.0184909999953,
+              0.0184109999973,
+              0.0184370000061,
+              0.0185869999987,
+              0.018584999998,
+              0.0185639999982,
+              0.0183429999888
+            ],
+            [
+              0.0185860000056,
+              0.0186129999929,
+              0.0184310000041,
+              0.018510000009,
+              0.0185940000083,
+              0.0184980000049,
+              0.0187460000016,
+              0.0185250000068,
+              0.0184960000042,
+              0.0186570000078,
+              0.0184769999905,
+              0.0185710000078
+            ]
+          ]
+        },
+        "comparison": {
+          "ratio": 4.889722550201759,
+          "ci95ProcessBootstrap": [
+            4.160637263835775,
+            9.185484087151853
+          ],
+          "outcome": "faster",
+          "robustFaster": true,
+          "robustSlower": false
+        }
+      }
+    },
+    {
+      "id": "tagged-union",
+      "family": "object",
+      "real": false,
+      "oracleReady": true,
+      "correct": true,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/tagged-union/driver.ts:1:106: unsupported expression StringLiteral"
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "correct": true,
+          "semantic": {
+            "functions": 1,
+            "rounds": 1
+          }
+        }
+      ],
+      "backend": "graph",
+      "performance": {
+        "protocol": {
+          "repeats": 4096,
+          "warmup": 8,
+          "samples": 12,
+          "processes": 3,
+          "scope": "hot direct native C ABI vs V8; no startup/FFI"
+        },
+        "v8": {
+          "medianMs": 0.18629899999999822,
+          "p95Ms": 0.3893950000000004,
+          "p99Ms": 0.4070430000000016,
+          "processMedians": [
+            0.10532750000000135,
+            0.19083199999999678,
+            0.19048450000000017
+          ],
+          "samples": [
+            [
+              0.13055800000000062,
+              0.08620799999999917,
+              0.10221400000000003,
+              0.22188400000000286,
+              0.09676999999999936,
+              0.3066609999999983,
+              0.10669299999999993,
+              0.09569600000000378,
+              0.10396200000000277,
+              0.14019700000000057,
+              0.09932799999999986,
+              0.21235999999999677
+            ],
+            [
+              0.1876359999999977,
+              0.19404999999999717,
+              0.19325299999999856,
+              0.19619799999999543,
+              0.188410999999995,
+              0.3893950000000004,
+              0.18004700000000184,
+              0.16593799999999703,
+              0.1752170000000035,
+              0.17639000000000493,
+              0.21283499999999833,
+              0.34967400000000026
+            ],
+            [
+              0.19152199999999908,
+              0.19646399999999886,
+              0.1991240000000012,
+              0.18944700000000125,
+              0.18226900000000157,
+              0.4070430000000016,
+              0.16496199999999916,
+              0.18180199999999758,
+              0.1780120000000025,
+              0.2025250000000014,
+              0.18496199999999874,
+              0.36814199999999886
+            ]
+          ]
+        },
+        "axs": {
+          "medianMs": 0.0404189999972,
+          "p95Ms": 0.0783670000092,
+          "p99Ms": 0.0869200000016,
+          "processMedians": [
+            0.042237000001450004,
+            0.03994700000475,
+            0.0404189999972
+          ],
+          "samples": [
+            [
+              0.0422820000094,
+              0.0421919999935,
+              0.0869200000016,
+              0.0423580000061,
+              0.0427409999975,
+              0.041974000007,
+              0.0421019999922,
+              0.0416059999989,
+              0.0426770000049,
+              0.0423599999922,
+              0.0420350000059,
+              0.0420749999903
+            ],
+            [
+              0.0399179999949,
+              0.0399500000058,
+              0.0399440000037,
+              0.0400369999988,
+              0.0399429999961,
+              0.0399560000078,
+              0.0398739999946,
+              0.039935000008,
+              0.0399509999988,
+              0.0400629999931,
+              0.0399159999943,
+              0.0400240000017
+            ],
+            [
+              0.0404090000084,
+              0.0404359999957,
+              0.0404209999979,
+              0.0403669999941,
+              0.0406089999888,
+              0.0783670000092,
+              0.043657000002,
+              0.0404010000057,
+              0.0404169999965,
+              0.0404070000077,
+              0.0403430000006,
+              0.0405040000041
+            ]
+          ]
+        },
+        "comparison": {
+          "ratio": 4.609193696353298,
+          "ci95ProcessBootstrap": [
+            2.493725880066895,
+            4.777129696280206
+          ],
+          "outcome": "faster",
+          "robustFaster": true,
+          "robustSlower": false
+        }
+      }
+    },
+    {
+      "id": "map-number",
+      "family": "collections",
+      "real": false,
+      "oracleReady": true,
+      "correct": true,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/map-number/driver.ts:1:98: bounded Map key requires literal or nonnegative canonical induction modulo literal <=4096"
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "correct": true,
+          "semantic": {
+            "functions": 1,
+            "rounds": 1
+          }
+        }
+      ],
+      "backend": "graph",
+      "performance": {
+        "protocol": {
+          "repeats": 4096,
+          "warmup": 8,
+          "samples": 12,
+          "processes": 3,
+          "scope": "hot direct native C ABI vs V8; no startup/FFI"
+        },
+        "v8": {
+          "medianMs": 1.106508999999999,
+          "p95Ms": 2.2128840000000025,
+          "p99Ms": 2.233820999999999,
+          "processMedians": [
+            1.0760169999999967,
+            1.1528709999999975,
+            1.0810349999999964
+          ],
+          "samples": [
+            [
+              1.2145919999999961,
+              1.251460999999999,
+              1.2899379999999994,
+              1.2062269999999984,
+              1.2430829999999986,
+              1.0785999999999945,
+              1.0565789999999993,
+              1.0575759999999974,
+              1.0507989999999978,
+              1.073433999999999,
+              1.0042779999999993,
+              1.051558
+            ],
+            [
+              1.300497,
+              1.3741050000000001,
+              1.2715969999999999,
+              1.5124520000000032,
+              1.1805969999999988,
+              1.1251449999999963,
+              1.084965000000004,
+              1.0646520000000024,
+              1.0555129999999977,
+              1.9624049999999968,
+              1.105561999999999,
+              1.107455999999999
+            ],
+            [
+              1.1685289999999995,
+              2.2128840000000025,
+              2.233820999999999,
+              1.6994729999999976,
+              1.1075549999999978,
+              1.0748759999999962,
+              1.0871939999999967,
+              1.0662540000000007,
+              1.057690000000001,
+              1.0487029999999962,
+              1.0053589999999986,
+              1.0733889999999988
+            ]
+          ]
+        },
+        "axs": {
+          "medianMs": 0.5256020000015,
+          "p95Ms": 0.901660999996,
+          "p99Ms": 0.964266999988,
+          "processMedians": [
+            0.5320644999955,
+            0.5237764999985,
+            0.5256020000015
+          ],
+          "samples": [
+            [
+              0.530203000002,
+              0.510954000012,
+              0.526817000005,
+              0.508634999991,
+              0.542356999998,
+              0.557816,
+              0.609549999994,
+              0.964266999988,
+              0.553052999996,
+              0.51024399999,
+              0.533925999989,
+              0.508765000006
+            ],
+            [
+              0.505561999991,
+              0.525572999992,
+              0.901660999996,
+              0.50678499999,
+              0.523986,
+              0.531415999998,
+              0.527684999994,
+              0.523566999997,
+              0.521167000014,
+              0.544987999994,
+              0.503293000002,
+              0.515242999987
+            ],
+            [
+              0.52558500001,
+              0.503156999999,
+              0.52824,
+              0.504968000008,
+              0.562660000011,
+              0.537944000011,
+              0.502617999999,
+              0.525618999993,
+              0.505195000005,
+              0.524903999991,
+              0.530659000011,
+              0.537193000011
+            ]
+          ]
+        },
+        "comparison": {
+          "ratio": 2.105222202344818,
+          "ci95ProcessBootstrap": [
+            2.022343155781108,
+            2.2010743131914077
+          ],
+          "outcome": "faster",
+          "robustFaster": true,
+          "robustSlower": false
+        }
+      }
+    },
+    {
+      "id": "set-number",
+      "family": "collections",
+      "real": false,
+      "oracleReady": true,
+      "correct": true,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/set-number/driver.ts:1:47: unsupported expression NewExpression"
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "correct": true,
+          "semantic": {
+            "functions": 1,
+            "rounds": 1
+          }
+        }
+      ],
+      "backend": "graph",
+      "performance": {
+        "protocol": {
+          "repeats": 4096,
+          "warmup": 8,
+          "samples": 12,
+          "processes": 3,
+          "scope": "hot direct native C ABI vs V8; no startup/FFI"
+        },
+        "v8": {
+          "medianMs": 0.9652565000000024,
+          "p95Ms": 1.9365590000000026,
+          "p99Ms": 2.108021000000001,
+          "processMedians": [
+            0.9386650000000003,
+            1.0304675000000003,
+            0.9288820000000015
+          ],
+          "samples": [
+            [
+              1.1687840000000023,
+              1.9365590000000026,
+              2.108021000000001,
+              1.490560000000002,
+              0.9778970000000058,
+              0.8803330000000003,
+              0.952615999999999,
+              0.8640199999999965,
+              0.8425989999999999,
+              0.9120890000000017,
+              0.872015999999995,
+              0.9247140000000016
+            ],
+            [
+              1.1616209999999967,
+              1.1191529999999972,
+              1.1820949999999968,
+              1.0558580000000006,
+              1.2825010000000034,
+              0.9132120000000015,
+              0.9130600000000015,
+              0.9235520000000008,
+              0.8794340000000034,
+              0.984845,
+              1.5172759999999954,
+              1.005077
+            ],
+            [
+              1.1277159999999995,
+              1.5439739999999986,
+              1.1737310000000036,
+              1.063572999999998,
+              1.2012709999999984,
+              0.8941789999999941,
+              0.9263990000000035,
+              0.8454729999999984,
+              0.8538229999999984,
+              0.9313649999999996,
+              0.8487799999999979,
+              0.8988629999999986
+            ]
+          ]
+        },
+        "axs": {
+          "medianMs": 0.534666499996,
+          "p95Ms": 0.642648000008,
+          "p99Ms": 0.736242000014,
+          "processMedians": [
+            0.5340379999980001,
+            0.548305000004,
+            0.5301204999995
+          ],
+          "samples": [
+            [
+              0.540982999999,
+              0.529744999993,
+              0.539530000009,
+              0.513831000004,
+              0.534255999999,
+              0.525869999998,
+              0.535756000012,
+              0.533819999997,
+              0.535076999993,
+              0.517072000002,
+              0.555383999992,
+              0.532393999994
+            ],
+            [
+              0.535218999998,
+              0.517250999997,
+              0.736242000014,
+              0.519607000009,
+              0.563202999998,
+              0.524463999987,
+              0.511800000007,
+              0.551835999999,
+              0.544774000009,
+              0.605605000004,
+              0.632179000007,
+              0.560563999999
+            ],
+            [
+              0.642648000008,
+              0.547114000001,
+              0.546891999998,
+              0.504319,
+              0.536529000005,
+              0.513917999997,
+              0.531057,
+              0.503656000001,
+              0.529183999999,
+              0.526526000001,
+              0.528172999999,
+              0.538784000004
+            ]
+          ]
+        },
+        "comparison": {
+          "ratio": 1.8053431438237177,
+          "ci95ProcessBootstrap": [
+            1.6940972633720743,
+            1.9438363541892312
+          ],
+          "outcome": "faster",
+          "robustFaster": true,
+          "robustSlower": false
+        }
+      }
+    },
+    {
+      "id": "map-string",
+      "family": "collections",
+      "real": false,
+      "oracleReady": true,
+      "correct": true,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/map-string/driver.ts:1:45: native collection requires verified numeric, optional numeric or opt-in finite string keys"
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "correct": true,
+          "semantic": {
+            "functions": 1,
+            "rounds": 1
+          }
+        }
+      ],
+      "backend": "graph",
+      "performance": {
+        "protocol": {
+          "repeats": 4096,
+          "warmup": 8,
+          "samples": 12,
+          "processes": 3,
+          "scope": "hot direct native C ABI vs V8; no startup/FFI"
+        },
+        "v8": {
+          "medianMs": 0.38594800000000085,
+          "p95Ms": 0.6364909999999995,
+          "p99Ms": 0.9418030000000002,
+          "processMedians": [
+            0.5416054999999993,
+            0.374902500000001,
+            0.3568649999999991
+          ],
+          "samples": [
+            [
+              0.5702679999999987,
+              0.5909929999999974,
+              0.5129429999999999,
+              0.6252929999999992,
+              0.6364909999999995,
+              0.6206499999999977,
+              0.4627139999999983,
+              0.6199680000000001,
+              0.504688999999999,
+              0.18713100000000082,
+              0.2553479999999979,
+              0.24352299999999616
+            ],
+            [
+              0.491579999999999,
+              0.4191799999999972,
+              0.3010940000000062,
+              0.36560099999999807,
+              0.3296149999999969,
+              0.42277099999999734,
+              0.26194799999999674,
+              0.387909999999998,
+              0.3148620000000051,
+              0.21673799999999943,
+              0.384204000000004,
+              0.45880000000000365
+            ],
+            [
+              0.4173320000000018,
+              0.3876919999999977,
+              0.24423900000000032,
+              0.4618650000000031,
+              0.9418030000000002,
+              0.3801040000000029,
+              0.23800900000000524,
+              0.3727129999999974,
+              0.3410170000000008,
+              0.24030900000000344,
+              0.3388649999999984,
+              0.31670700000000096
+            ]
+          ]
+        },
+        "axs": {
+          "medianMs": 0.1631595,
+          "p95Ms": 0.194947999989,
+          "p99Ms": 0.195049000002,
+          "processMedians": [
+            0.161364000007,
+            0.16344699999899998,
+            0.1639964999995
+          ],
+          "samples": [
+            [
+              0.160736000005,
+              0.159159999996,
+              0.182072999989,
+              0.160103000002,
+              0.159995999988,
+              0.160774000004,
+              0.162022999997,
+              0.159811000005,
+              0.180040000007,
+              0.16459,
+              0.16195400001,
+              0.163216999994
+            ],
+            [
+              0.163375000004,
+              0.163045000008,
+              0.161225000003,
+              0.194947999989,
+              0.161577999999,
+              0.16535000001,
+              0.165242000003,
+              0.163518999994,
+              0.166383999996,
+              0.195049000002,
+              0.162823000006,
+              0.161854000005
+            ],
+            [
+              0.163631999996,
+              0.178266999996,
+              0.162117,
+              0.166511000003,
+              0.164361000003,
+              0.164674,
+              0.167724999992,
+              0.179000000004,
+              0.162700000001,
+              0.160428000003,
+              0.161891000011,
+              0.163102000006
+            ]
+          ]
+        },
+        "comparison": {
+          "ratio": 2.365464468817328,
+          "ci95ProcessBootstrap": [
+            2.1760525377132263,
+            3.35642088679324
+          ],
+          "outcome": "faster",
+          "robustFaster": true,
+          "robustSlower": false
+        }
+      }
+    },
+    {
+      "id": "map-object",
+      "family": "collections",
+      "real": false,
+      "oracleReady": true,
+      "correct": false,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/map-object/driver.ts:1:45: native collection requires verified numeric, optional numeric or opt-in finite string keys"
+        },
+        {
+          "backend": "graph",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/map-object/driver.ts:1:45: native collection requires verified numeric, optional numeric or opt-in finite string keys"
+        }
+      ]
+    },
+    {
+      "id": "dynamic-array",
+      "family": "collections",
+      "real": false,
+      "oracleReady": true,
+      "correct": true,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/dynamic-array/driver.ts:1:79: unsupported expression CallExpression"
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "correct": true,
+          "semantic": {
+            "functions": 2,
+            "rounds": 1
+          }
+        }
+      ],
+      "backend": "graph",
+      "performance": {
+        "protocol": {
+          "repeats": 4096,
+          "warmup": 8,
+          "samples": 12,
+          "processes": 3,
+          "scope": "hot direct native C ABI vs V8; no startup/FFI"
+        },
+        "v8": {
+          "medianMs": 0.5332719999999966,
+          "p95Ms": 0.9089160000000049,
+          "p99Ms": 0.9622880000000009,
+          "processMedians": [
+            0.5108439999999987,
+            0.5111950000000007,
+            0.6862309999999994
+          ],
+          "samples": [
+            [
+              0.8164829999999981,
+              0.9622880000000009,
+              0.8666160000000005,
+              0.5358249999999956,
+              0.5837009999999978,
+              0.4731650000000016,
+              0.49025600000000225,
+              0.45360799999999557,
+              0.5307189999999977,
+              0.4490650000000045,
+              0.4568799999999982,
+              0.49096899999999977
+            ],
+            [
+              0.7524779999999964,
+              0.8388869999999997,
+              0.7648569999999992,
+              0.757602999999996,
+              0.5406529999999989,
+              0.44387599999999594,
+              0.4750099999999975,
+              0.5063610000000054,
+              0.4302380000000028,
+              0.43277199999999993,
+              0.44426100000000446,
+              0.5160289999999961
+            ],
+            [
+              0.7015239999999991,
+              0.8983789999999985,
+              0.8028189999999995,
+              0.7750330000000005,
+              0.9089160000000049,
+              0.7899729999999963,
+              0.6709379999999996,
+              0.5515259999999955,
+              0.43417700000000536,
+              0.46108199999999755,
+              0.4296380000000042,
+              0.5222210000000018
+            ]
+          ]
+        },
+        "axs": {
+          "medianMs": 0.1062055000005,
+          "p95Ms": 0.134688000006,
+          "p99Ms": 0.138361999998,
+          "processMedians": [
+            0.106242999995,
+            0.106219000001,
+            0.1061249999985
+          ],
+          "samples": [
+            [
+              0.138361999998,
+              0.106245999996,
+              0.105909000005,
+              0.106239999994,
+              0.113608,
+              0.106127999999,
+              0.106222000002,
+              0.106090000001,
+              0.112986000007,
+              0.134688000006,
+              0.134404000011,
+              0.106054000003
+            ],
+            [
+              0.106045000008,
+              0.105940000009,
+              0.106115000002,
+              0.115680000003,
+              0.105970000004,
+              0.10583,
+              0.118803999998,
+              0.106476000001,
+              0.106190000006,
+              0.116219999996,
+              0.106247999996,
+              0.106278000007
+            ],
+            [
+              0.105941999995,
+              0.106220999995,
+              0.105903999996,
+              0.124974999999,
+              0.106239999994,
+              0.106114999988,
+              0.106054999997,
+              0.105676000006,
+              0.106151,
+              0.106048000001,
+              0.106135000009,
+              0.108529000005
+            ]
+          ]
+        },
+        "comparison": {
+          "ratio": 5.021133557089662,
+          "ci95ProcessBootstrap": [
+            4.808260309140744,
+            6.466252061339917
+          ],
+          "outcome": "faster",
+          "robustFaster": true,
+          "robustSlower": false
+        }
+      }
+    },
+    {
+      "id": "array-sort",
+      "family": "collections",
+      "real": false,
+      "oracleReady": true,
+      "correct": true,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/array-sort/driver.ts:1:58: unsupported expression CallExpression"
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "correct": true,
+          "semantic": {
+            "functions": 1,
+            "rounds": 1
+          }
+        }
+      ],
+      "backend": "graph",
+      "performance": {
+        "protocol": {
+          "repeats": 4096,
+          "warmup": 8,
+          "samples": 12,
+          "processes": 3,
+          "scope": "hot direct native C ABI vs V8; no startup/FFI"
+        },
+        "v8": {
+          "medianMs": 0.8587309999999988,
+          "p95Ms": 1.8806650000000005,
+          "p99Ms": 1.9376059999999953,
+          "processMedians": [
+            0.8512750000000011,
+            0.8523314999999982,
+            0.8727750000000007
+          ],
+          "samples": [
+            [
+              1.6306130000000039,
+              1.9376059999999953,
+              1.392074000000001,
+              0.8513480000000015,
+              0.8554509999999951,
+              0.8146640000000005,
+              0.8429110000000009,
+              0.853430000000003,
+              0.8405169999999984,
+              0.8117559999999955,
+              0.8122389999999982,
+              0.8512020000000007
+            ],
+            [
+              1.6558350000000033,
+              1.8806650000000005,
+              1.4213769999999997,
+              0.868228000000002,
+              0.8749359999999982,
+              0.8351960000000034,
+              0.8447519999999997,
+              0.8599109999999968,
+              0.8302660000000017,
+              0.8389430000000004,
+              0.8281109999999998,
+              0.8419069999999991
+            ],
+            [
+              1.222451999999997,
+              1.216612000000005,
+              0.9918290000000027,
+              1.0192049999999995,
+              1.3237570000000005,
+              0.8397900000000007,
+              0.8748310000000004,
+              0.8617459999999966,
+              0.8707190000000011,
+              0.869492000000001,
+              0.8575510000000008,
+              0.8438950000000034
+            ]
+          ]
+        },
+        "axs": {
+          "medianMs": 0.04669000000285,
+          "p95Ms": 0.0692999999883,
+          "p99Ms": 0.0794050000113,
+          "processMedians": [
+            0.046851999992249996,
+            0.04659900000115,
+            0.04653900000265
+          ],
+          "samples": [
+            [
+              0.0469929999963,
+              0.0468279999914,
+              0.046657999992,
+              0.0475429999933,
+              0.0470130000031,
+              0.0472779999982,
+              0.0469440000015,
+              0.0465519999998,
+              0.046531,
+              0.0466720000113,
+              0.0468759999931,
+              0.0465609999956
+            ],
+            [
+              0.0468540000002,
+              0.0467079999944,
+              0.0467369999969,
+              0.0463869999949,
+              0.046377000006,
+              0.0464299999876,
+              0.0464900000079,
+              0.0464680000005,
+              0.0467219999991,
+              0.0467309999949,
+              0.0468280000059,
+              0.046405999994
+            ],
+            [
+              0.0464289999945,
+              0.0468370000017,
+              0.0794050000113,
+              0.0692999999883,
+              0.049954999995,
+              0.0472810000065,
+              0.0461700000014,
+              0.0466490000108,
+              0.0463060000038,
+              0.0462310000003,
+              0.0459379999957,
+              0.0464030000003
+            ]
+          ]
+        },
+        "comparison": {
+          "ratio": 18.392182479065777,
+          "ci95ProcessBootstrap": [
+            18.169448479057767,
+            18.75362599003639
+          ],
+          "outcome": "faster",
+          "robustFaster": true,
+          "robustSlower": false
+        }
+      }
+    },
+    {
+      "id": "utf16",
+      "family": "string",
+      "real": false,
+      "oracleReady": true,
+      "correct": false,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/utf16/driver.ts:1:47: unsupported expression StringLiteral"
+        },
+        {
+          "backend": "graph",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/utf16/driver.ts:1:47: unsupported expression StringLiteral"
+        }
+      ]
+    },
+    {
+      "id": "string-slice",
+      "family": "string",
+      "real": false,
+      "oracleReady": true,
+      "correct": false,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/string-slice/driver.ts:1:47: unsupported expression StringLiteral"
+        },
+        {
+          "backend": "graph",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/string-slice/driver.ts:1:47: unsupported expression StringLiteral"
+        }
+      ]
+    },
+    {
+      "id": "float-array",
+      "family": "binary",
+      "real": false,
+      "oracleReady": true,
+      "correct": true,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": true,
+          "correct": true,
+          "semantic": {
+            "functions": 1,
+            "rounds": 1
+          }
+        }
+      ],
+      "backend": "cir",
+      "performance": {
+        "protocol": {
+          "repeats": 4096,
+          "warmup": 8,
+          "samples": 12,
+          "processes": 3,
+          "scope": "hot direct native C ABI vs V8; no startup/FFI"
+        },
+        "v8": {
+          "medianMs": 0.28978000000000037,
+          "p95Ms": 0.5012820000000033,
+          "p99Ms": 0.5338279999999997,
+          "processMedians": [
+            0.28978000000000037,
+            0.3282270000000018,
+            0.31696450000000453
+          ],
+          "samples": [
+            [
+              0.46548199999999795,
+              0.4810669999999959,
+              0.4782600000000059,
+              0.5338279999999997,
+              0.48161799999999744,
+              0.3671330000000026,
+              0.21242699999999815,
+              0.19180899999999923,
+              0.1783670000000015,
+              0.19148899999999713,
+              0.16513199999999983,
+              0.16420799999999502
+            ],
+            [
+              0.49282699999999835,
+              0.4652019999999979,
+              0.47978800000000277,
+              0.46907199999999705,
+              0.48416200000000487,
+              0.5002069999999961,
+              0.19125200000000575,
+              0.17860399999999998,
+              0.1573009999999968,
+              0.16190299999999525,
+              0.17029699999999792,
+              0.1586369999999988
+            ],
+            [
+              0.49924800000000147,
+              0.46838800000000447,
+              0.4570970000000045,
+              0.462648999999999,
+              0.46452500000000185,
+              0.5012820000000033,
+              0.1768119999999982,
+              0.17683200000000454,
+              0.15904400000000152,
+              0.16638499999999823,
+              0.1723789999999994,
+              0.17046699999999504
+            ]
+          ]
+        },
+        "axs": {
+          "medianMs": 0.0105730000068,
+          "p95Ms": 0.0105760000006,
+          "p99Ms": 0.0105760000006,
+          "processMedians": [
+            0.010572999999550001,
+            0.0105729999923,
+            0.01057350000335
+          ],
+          "samples": [
+            [
+              0.0105760000006,
+              0.0105719999992,
+              0.0105739999999,
+              0.0105730000068,
+              0.0105729999923,
+              0.0105720000138,
+              0.0105719999992,
+              0.0105719999992,
+              0.0105739999999,
+              0.0105719999992,
+              0.0105739999999,
+              0.0105760000006
+            ],
+            [
+              0.0105750000075,
+              0.0105719999992,
+              0.0105739999999,
+              0.0105730000068,
+              0.0105699999986,
+              0.0105729999923,
+              0.0105739999999,
+              0.0105719999992,
+              0.010574999993,
+              0.0105729999923,
+              0.0105729999923,
+              0.0105729999923
+            ],
+            [
+              0.0105739999999,
+              0.0105750000075,
+              0.0105739999999,
+              0.0105730000068,
+              0.0105730000068,
+              0.0105710000062,
+              0.0105710000062,
+              0.010574999993,
+              0.0105719999992,
+              0.0105739999999,
+              0.0105760000006,
+              0.0105730000068
+            ]
+          ]
+        },
+        "comparison": {
+          "ratio": 27.407547509091934,
+          "ci95ProcessBootstrap": [
+            27.406251469067897,
+            31.04388539099969
+          ],
+          "outcome": "faster",
+          "robustFaster": true,
+          "robustSlower": false
+        }
+      }
+    },
+    {
+      "id": "uint32-array",
+      "family": "binary",
+      "real": false,
+      "oracleReady": true,
+      "correct": true,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": true,
+          "correct": true,
+          "semantic": {
+            "functions": 1,
+            "rounds": 1
+          }
+        }
+      ],
+      "backend": "cir",
+      "performance": {
+        "protocol": {
+          "repeats": 4096,
+          "warmup": 8,
+          "samples": 12,
+          "processes": 3,
+          "scope": "hot direct native C ABI vs V8; no startup/FFI"
+        },
+        "v8": {
+          "medianMs": 0.3279190000000014,
+          "p95Ms": 0.48716699999999946,
+          "p99Ms": 0.4915499999999966,
+          "processMedians": [
+            0.27722700000000344,
+            0.3233915000000014,
+            0.37944149999999865
+          ],
+          "samples": [
+            [
+              0.45148400000000066,
+              0.4719660000000019,
+              0.33919600000000116,
+              0.4413279999999986,
+              0.47579599999999544,
+              0.48716699999999946,
+              0.21525800000000572,
+              0.1965450000000004,
+              0.18302599999999813,
+              0.17020699999999778,
+              0.1865799999999993,
+              0.16660199999999747
+            ],
+            [
+              0.45839499999999944,
+              0.4716680000000011,
+              0.3095490000000005,
+              0.44882099999999525,
+              0.4649570000000054,
+              0.4352389999999957,
+              0.33723400000000225,
+              0.19629700000000128,
+              0.18319699999999983,
+              0.1730269999999976,
+              0.18539100000000275,
+              0.1639589999999984
+            ],
+            [
+              0.4491000000000014,
+              0.31860400000000055,
+              0.46121300000000076,
+              0.44027899999999676,
+              0.46582600000000696,
+              0.44995099999999866,
+              0.4915499999999966,
+              0.19221600000000194,
+              0.18059400000000636,
+              0.16144200000000097,
+              0.16743400000000008,
+              0.17989700000000397
+            ]
+          ]
+        },
+        "axs": {
+          "medianMs": 0.0105865000005,
+          "p95Ms": 0.0106139999989,
+          "p99Ms": 0.0106180000002,
+          "processMedians": [
+            0.010585000003650001,
+            0.0105970000004,
+            0.0105834999995
+          ],
+          "samples": [
+            [
+              0.0105800000019,
+              0.0105909999984,
+              0.010580999995,
+              0.0105939999921,
+              0.0105899999908,
+              0.0105850000109,
+              0.0105799999874,
+              0.0105850000109,
+              0.0105849999964,
+              0.010586999997,
+              0.0105840000033,
+              0.0105830000102
+            ],
+            [
+              0.0105970000004,
+              0.0106180000002,
+              0.0105979999935,
+              0.0106039999955,
+              0.0105859999894,
+              0.0105970000004,
+              0.0105939999921,
+              0.0105990000011,
+              0.0106139999989,
+              0.0105939999921,
+              0.0105899999908,
+              0.0105940000067
+            ],
+            [
+              0.0105820000026,
+              0.0105829999957,
+              0.010586999997,
+              0.0106050000031,
+              0.0105929999991,
+              0.0105800000019,
+              0.0105810000096,
+              0.010586000004,
+              0.0105800000019,
+              0.0105840000033,
+              0.0105840000033,
+              0.0105800000019
+            ]
+          ]
+        },
+        "comparison": {
+          "ratio": 30.975204268125804,
+          "ci95ProcessBootstrap": [
+            26.160894591822128,
+            35.852175557984104
+          ],
+          "outcome": "faster",
+          "robustFaster": true,
+          "robustSlower": false
+        }
+      }
+    },
+    {
+      "id": "data-view",
+      "family": "binary",
+      "real": false,
+      "oracleReady": true,
+      "correct": true,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": true,
+          "correct": true,
+          "semantic": {
+            "functions": 1,
+            "rounds": 1
+          }
+        }
+      ],
+      "backend": "cir",
+      "performance": {
+        "protocol": {
+          "repeats": 4096,
+          "warmup": 8,
+          "samples": 12,
+          "processes": 3,
+          "scope": "hot direct native C ABI vs V8; no startup/FFI"
+        },
+        "v8": {
+          "medianMs": 3.710248,
+          "p95Ms": 6.796512000000007,
+          "p99Ms": 7.422823999999991,
+          "processMedians": [
+            4.685832000000005,
+            3.5968354999999974,
+            3.410850499999995
+          ],
+          "samples": [
+            [
+              3.627701000000002,
+              5.0674999999999955,
+              4.474687000000003,
+              3.732607999999999,
+              7.422823999999991,
+              3.028862999999987,
+              4.896977000000007,
+              6.796512000000007,
+              3.117486999999997,
+              3.2082010000000025,
+              6.774282999999997,
+              5.110026999999988
+            ],
+            [
+              4.819360000000003,
+              5.936693000000005,
+              2.510471999999993,
+              3.0155670000000043,
+              3.3934030000000064,
+              3.841048999999998,
+              3.2967629999999986,
+              3.903176000000002,
+              2.9046710000000076,
+              3.505782999999994,
+              4.304514999999995,
+              3.687888000000001
+            ],
+            [
+              3.7326679999999968,
+              4.603683000000004,
+              2.0795789999999954,
+              3.74501699999999,
+              4.830643000000009,
+              2.034683000000001,
+              3.1656109999999984,
+              3.313679999999991,
+              2.7972890000000064,
+              3.5080209999999994,
+              4.7604399999999885,
+              2.092500000000001
+            ]
+          ]
+        },
+        "axs": {
+          "medianMs": 0.0405819999942,
+          "p95Ms": 0.0592610000022,
+          "p99Ms": 0.0681829999958,
+          "processMedians": [
+            0.04062499999415,
+            0.0405749999991,
+            0.0405554999961
+          ],
+          "samples": [
+            [
+              0.0681829999958,
+              0.0445540000073,
+              0.0483700000041,
+              0.0407090000081,
+              0.0407149999955,
+              0.0406259999872,
+              0.0404409999901,
+              0.0404979999876,
+              0.0405849999952,
+              0.0405509999982,
+              0.0406240000011,
+              0.0405929999979
+            ],
+            [
+              0.0405789999932,
+              0.0407109999942,
+              0.0404259999923,
+              0.0403619999997,
+              0.0402069999982,
+              0.0407230000128,
+              0.040697000004,
+              0.040571000005,
+              0.0406619999994,
+              0.0406300000031,
+              0.0403010000009,
+              0.0403389999992
+            ],
+            [
+              0.0404600000038,
+              0.0405349999928,
+              0.040577000007,
+              0.0404909999925,
+              0.0405140000075,
+              0.0407760000089,
+              0.040645999994,
+              0.0592610000022,
+              0.043291000009,
+              0.0405100000062,
+              0.0405759999994,
+              0.0405330000067
+            ]
+          ]
+        },
+        "comparison": {
+          "ratio": 91.42595240575305,
+          "ci95ProcessBootstrap": [
+            83.95939693516695,
+            115.5412213004553
+          ],
+          "outcome": "faster",
+          "robustFaster": true,
+          "robustSlower": false
+        }
+      }
+    },
+    {
+      "id": "closure-local",
+      "family": "control",
+      "real": false,
+      "oracleReady": true,
+      "correct": true,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": true,
+          "correct": true,
+          "semantic": {
+            "functions": 2,
+            "rounds": 1
+          }
+        }
+      ],
+      "backend": "cir",
+      "performance": {
+        "protocol": {
+          "repeats": 4096,
+          "warmup": 8,
+          "samples": 12,
+          "processes": 3,
+          "scope": "hot direct native C ABI vs V8; no startup/FFI"
+        },
+        "v8": {
+          "medianMs": 0.08237000000000094,
+          "p95Ms": 0.17723700000000164,
+          "p99Ms": 0.18803899999999985,
+          "processMedians": [
+            0.08148350000000093,
+            0.07468450000000004,
+            0.16818149999999932
+          ],
+          "samples": [
+            [
+              0.07909799999999834,
+              0.07522400000000218,
+              0.0727480000000007,
+              0.0809020000000018,
+              0.10683699999999874,
+              0.0772490000000019,
+              0.08052700000000002,
+              0.08441900000000047,
+              0.09171899999999766,
+              0.08441299999999785,
+              0.08206500000000005,
+              0.08267500000000183
+            ],
+            [
+              0.07500499999999732,
+              0.07273800000000108,
+              0.07436400000000276,
+              0.0964090000000013,
+              0.07228900000000138,
+              0.0735209999999995,
+              0.0757419999999982,
+              0.071356999999999,
+              0.07778400000000119,
+              0.07425799999999683,
+              0.07586399999999927,
+              0.07570199999999971
+            ],
+            [
+              0.17723700000000164,
+              0.16843000000000075,
+              0.16718799999999945,
+              0.18803899999999985,
+              0.1741919999999979,
+              0.15612700000000146,
+              0.1727099999999986,
+              0.16899400000000142,
+              0.1679329999999979,
+              0.15041399999999783,
+              0.15673400000000015,
+              0.15655600000000192
+            ]
+          ]
+        },
+        "axs": {
+          "medianMs": 0.0105739999999,
+          "p95Ms": 0.0105769999936,
+          "p99Ms": 0.0105929999991,
+          "processMedians": [
+            0.010574000007200001,
+            0.0105739999999,
+            0.0105739999999
+          ],
+          "samples": [
+            [
+              0.0105740000145,
+              0.0105769999936,
+              0.0105730000068,
+              0.0105730000068,
+              0.010574999993,
+              0.0105739999999,
+              0.0105739999999,
+              0.0105739999999,
+              0.0105750000075,
+              0.0105750000075,
+              0.0105729999923,
+              0.010574999993
+            ],
+            [
+              0.010574999993,
+              0.0105739999999,
+              0.010574999993,
+              0.0105739999999,
+              0.0105730000068,
+              0.0105739999999,
+              0.0105730000068,
+              0.0105729999923,
+              0.0105730000068,
+              0.0105739999999,
+              0.0105730000068,
+              0.010574999993
+            ],
+            [
+              0.0105769999936,
+              0.0105729999923,
+              0.0105739999999,
+              0.0105929999991,
+              0.0105730000068,
+              0.0105739999999,
+              0.0105730000068,
+              0.0105739999999,
+              0.0105750000075,
+              0.0105750000075,
+              0.0105730000068,
+              0.0105729999923
+            ]
+          ]
+        },
+        "comparison": {
+          "ratio": 7.789861925551345,
+          "ci95ProcessBootstrap": [
+            7.06303196038833,
+            15.905191980479461
+          ],
+          "outcome": "faster",
+          "robustFaster": true,
+          "robustSlower": false
+        }
+      }
+    },
+    {
+      "id": "closure-escape",
+      "family": "control",
+      "real": false,
+      "oracleReady": true,
+      "correct": false,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/closure-escape/driver.ts:1:51: unsupported expression ArrowFunction"
+        },
+        {
+          "backend": "graph",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/closure-escape/driver.ts:1:51: unsupported expression ArrowFunction"
+        }
+      ]
+    },
+    {
+      "id": "generator",
+      "family": "control",
+      "real": false,
+      "oracleReady": true,
+      "correct": true,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/generator/driver.ts:1:1: selected function requires unsupported generic, generator or async semantics"
+        },
+        {
+          "backend": "graph",
+          "compiled": true,
+          "correct": true,
+          "semanticError": "semantic seq: unsupported signature"
+        }
+      ],
+      "backend": "graph",
+      "performance": {
+        "protocol": {
+          "repeats": 4096,
+          "warmup": 8,
+          "samples": 12,
+          "processes": 3,
+          "scope": "hot direct native C ABI vs V8; no startup/FFI"
+        },
+        "v8": {
+          "medianMs": 1.3126030000000029,
+          "p95Ms": 1.6481530000000006,
+          "p99Ms": 1.895541999999999,
+          "processMedians": [
+            1.2897464999999997,
+            1.2973259999999982,
+            1.346618000000003
+          ],
+          "samples": [
+            [
+              1.5725690000000014,
+              1.4073459999999969,
+              1.4465069999999969,
+              1.3135869999999983,
+              1.2509379999999979,
+              1.2897430000000014,
+              1.2541149999999988,
+              1.2820760000000035,
+              1.2946110000000033,
+              1.2848139999999972,
+              1.2752229999999969,
+              1.289749999999998
+            ],
+            [
+              1.3116640000000004,
+              1.498184000000002,
+              1.4108419999999953,
+              1.6481530000000006,
+              1.3476479999999995,
+              1.282987999999996,
+              1.2568699999999993,
+              1.2591360000000051,
+              1.3569320000000005,
+              1.2630589999999984,
+              1.265909999999998,
+              1.2530439999999956
+            ],
+            [
+              1.4372650000000036,
+              1.4552709999999962,
+              1.393379000000003,
+              1.895541999999999,
+              1.3671560000000014,
+              1.3378470000000036,
+              1.307692000000003,
+              1.3355689999999996,
+              1.3553890000000024,
+              1.288876000000002,
+              1.3135420000000053,
+              1.2896880000000053
+            ]
+          ]
+        },
+        "axs": {
+          "medianMs": 0.0633094999939,
+          "p95Ms": 0.0835669999942,
+          "p99Ms": 0.0836799999961,
+          "processMedians": [
+            0.0633094999939,
+            0.06327850000525,
+            0.063329500008
+          ],
+          "samples": [
+            [
+              0.063289999991,
+              0.0633200000011,
+              0.0633149999921,
+              0.0633670000097,
+              0.0674670000008,
+              0.0661309999996,
+              0.0632920000062,
+              0.0632060000062,
+              0.0633039999957,
+              0.0806129999983,
+              0.0632789999945,
+              0.0631609999982
+            ],
+            [
+              0.0632970000006,
+              0.0631859999994,
+              0.0633569999918,
+              0.0634690000006,
+              0.0632449999976,
+              0.0632590000023,
+              0.0835669999942,
+              0.0668000000005,
+              0.0632420000038,
+              0.0631909999938,
+              0.0633640000015,
+              0.0632600000099
+            ],
+            [
+              0.0631480000011,
+              0.0633850000013,
+              0.0631619999913,
+              0.0633620000008,
+              0.0632869999972,
+              0.0632980000082,
+              0.0634129999962,
+              0.0836799999961,
+              0.0648990000045,
+              0.063273000007,
+              0.0633250000101,
+              0.0633340000059
+            ]
+          ]
+        },
+        "comparison": {
+          "ratio": 20.73311272599649,
+          "ci95ProcessBootstrap": [
+            20.365651076308428,
+            21.280814176825917
+          ],
+          "outcome": "faster",
+          "robustFaster": true,
+          "robustSlower": false
+        }
+      }
+    },
+    {
+      "id": "exception-finally",
+      "family": "control",
+      "real": false,
+      "oracleReady": true,
+      "correct": false,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/exception-finally/driver.ts:1:47: unsupported statement TryStatement"
+        },
+        {
+          "backend": "graph",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/exception-finally/driver.ts:1:47: unsupported statement TryStatement"
+        }
+      ]
+    },
+    {
+      "id": "json-roundtrip",
+      "family": "binary",
+      "real": false,
+      "oracleReady": true,
+      "correct": false,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/json-roundtrip/driver.ts:1:47: unsupported expression CallExpression"
+        },
+        {
+          "backend": "graph",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/json-roundtrip/driver.ts:1:47: unsupported expression CallExpression"
+        }
+      ]
+    },
+    {
+      "id": "d3-polygon",
+      "family": "real-geometry",
+      "real": true,
+      "oracleReady": true,
+      "correct": false,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/d3-polygon/upstream/src/area.js:4:3: var is unsupported"
+        },
+        {
+          "backend": "graph",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS-G2: incompatible types num / opt_num"
+        }
+      ]
+    },
+    {
+      "id": "robust-predicates",
+      "family": "real-geometry",
+      "real": true,
+      "oracleReady": true,
+      "correct": false,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/robust-predicates/upstream/esm/orient2d.js:7:7: top-level initializer is not proven inert"
+        },
+        {
+          "backend": "graph",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/robust-predicates/upstream/esm/orient2d.js:7:7: top-level initializer is not proven inert"
+        }
+      ]
+    },
+    {
+      "id": "d3-quadtree",
+      "family": "real-graph",
+      "real": true,
+      "oracleReady": true,
+      "correct": false,
+      "attempts": [
+        {
+          "backend": "cir",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/d3-quadtree/upstream/src/quadtree.js:37:1: only plain synchronous functions, literal constants and type declarations are supported"
+        },
+        {
+          "backend": "graph",
+          "compiled": false,
+          "correct": false,
+          "error": "AXS100 build/native-kernel-shard-01/d3-quadtree/upstream/src/quadtree.js:37:1: only plain synchronous functions, literal constants and type declarations are supported"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+applyOperation AXS100 build/aevia-project/apps/frontend/src/scene/stickerAssets.ts:10:70: selected body references unsupported project state or class
+rebuildFromCommands AXS100 build/aevia-project/apps/frontend/src/scene/stickerAssets.ts:10:70: selected body references unsupported project state or class
+setLegacyCommandState AXS100 build/aevia-project/apps/frontend/src/scene/stickerAssets.ts:10:70: selected body references unsupported project state or class
+queryElements lowered only
+hitTestTopmost AXS100 build/aevia-project/apps/frontend/src/scene/matrix.ts:25:8: read-only graph requires fixed lexical bindings

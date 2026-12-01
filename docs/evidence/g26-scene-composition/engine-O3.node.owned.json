@@ -1,0 +1,184 @@
+{
+  "className": "SceneEngine",
+  "methods": [
+    "ingestFlatPoint",
+    "appendCommandPoints",
+    "finishElement",
+    "finishAllOpenStrokes",
+    "getElementPoints",
+    "getVisibleAtomOrder",
+    "getStats",
+    "removeElement",
+    "reset",
+    "setPage",
+    "getElementBounds",
+    "getSceneRevision",
+    "hasValidPrefixCache",
+    "getRenderIR",
+    "getRenderIRDelta",
+    "resolveAtomHandle",
+    "queryDirtyCandidates"
+  ],
+  "source": "build/aevia-project/apps/frontend/src/scene/sceneEngine.ts",
+  "sourceSha256": "f8ba4e136f3516e57a5b957f91ed32fa72b1ceefb2a93c71b37f7f9a01f96f77",
+  "hirDigest": "03d8b3205d5fb8353562655bf71ea5c64ceed3dc8eb33dc5b7cb3fce3d88caab",
+  "units": [
+    {
+      "id": 1,
+      "source": "build/aevia-project/apps/frontend/src/scene/spatialGridIndex.ts",
+      "sourceSha256": "fdfeff9866e56537af34986cf0845b7d88665736e641ce76e858de6534bf16e1",
+      "hirDigest": "02b69a27a0a21d0b3de107a9bbd46c16b52de9b65b01a7b2a825776ee1122d15",
+      "className": "SpatialGridIndex"
+    },
+    {
+      "id": 2,
+      "source": "build/aevia-project/apps/frontend/src/scene/dirtyRegionSet.ts",
+      "sourceSha256": "584e3388a7da1e71f9bee321f58ffa14e8db7b3916b722edb0a29c8ea0b60bae",
+      "hirDigest": "672b8dc270a9abd9c2d5af9f799a98ba640bea230561904e98c7d142b5f6c180",
+      "className": "DirtyRegionSet"
+    },
+    {
+      "id": 3,
+      "source": "build/aevia-project/apps/frontend/src/scene/renderOrderIndex.ts",
+      "sourceSha256": "05fe59bab87b378391df9ff7d4112b0be47c887bb9a58e63502a3902907ab48a",
+      "hirDigest": "db5f158a668431a3ec7fb25c6002a00033e5f3de9a0ebb47975697e1e960b308",
+      "className": "RenderOrderIndex",
+      "backend": "graph-c"
+    },
+    {
+      "id": 4,
+      "source": "build/aevia-project/apps/frontend/src/scene/strokeCompiler.ts",
+      "sourceSha256": "cd25023f591ac2491b474fdd30a3b7373fd0bb7819b7cfdfa28de646f86c8693",
+      "hirDigest": "73d14027fce9d0e6abdb5de3f4fa00267f3880046a76af798760217a63a7313b",
+      "exports": [
+        {
+          "name": "compileStrokeSample",
+          "arity": 1,
+          "min": 1,
+          "inout": true
+        },
+        {
+          "name": "finishCompiledStroke",
+          "arity": 1,
+          "min": 1,
+          "inout": true
+        }
+      ],
+      "backend": "owned-call-region-c"
+    },
+    {
+      "id": 5,
+      "source": "build/aevia-project/apps/frontend/src/scene/matrix.ts",
+      "sourceSha256": "f30acb3d08c0ce3d89d82a19acf38bb20c8cca761dfd13dd7e9aaa753157ce65",
+      "hirDigest": "268c39b8438d2171220b9c75141fc8f53a4e95cbd762c7026ad0e63eea9b1414",
+      "exports": [
+        {
+          "name": "cloneMatrix",
+          "arity": 1,
+          "min": 0,
+          "inout": false
+        },
+        {
+          "name": "transformBounds",
+          "arity": 2,
+          "min": 2,
+          "inout": false
+        },
+        {
+          "name": "unionBounds",
+          "arity": 2,
+          "min": 2,
+          "inout": false
+        }
+      ],
+      "backend": "owned-call-region-c"
+    },
+    {
+      "id": 6,
+      "source": "build/aevia-project/packages/shared/src/index.ts",
+      "sourceSha256": "128e5d0ac746b1bc408776bfd319773f6fced78559cbcc18a1084a84c2ccc527",
+      "hirDigest": "2965d52d4588f3b02e3698a861f0f881be353c059f53f6830b2a9efd0d70dd68",
+      "exports": [
+        {
+          "name": "compareRenderOrder",
+          "arity": 2,
+          "min": 2,
+          "inout": false,
+          "orderFields": [
+            {
+              "field": "lamport",
+              "kind": "number"
+            },
+            {
+              "field": "opId",
+              "kind": "string"
+            },
+            {
+              "field": "sourceIndex",
+              "kind": "number"
+            },
+            {
+              "field": "subIndex",
+              "kind": "number"
+            }
+          ]
+        }
+      ],
+      "backend": "owned-call-region-c"
+    },
+    {
+      "id": 7,
+      "source": "build/aevia-project/apps/frontend/src/scene/sceneCore.ts",
+      "sourceSha256": "1bee3772af525134f183025bac735f0f9dcadf8ac31c2a108873106bc2049255",
+      "hirDigest": "d546ba208804ee9c98743dfb43939446c8c523e1719e0eb13c348da4f93f25f0",
+      "className": "SceneCore"
+    },
+    {
+      "id": 8,
+      "source": "build/aevia-project/packages/shared/src/index.ts",
+      "sourceSha256": "128e5d0ac746b1bc408776bfd319773f6fced78559cbcc18a1084a84c2ccc527",
+      "hirDigest": "2965d52d4588f3b02e3698a861f0f881be353c059f53f6830b2a9efd0d70dd68",
+      "exports": [
+        {
+          "name": "compareRenderOrder",
+          "arity": 2,
+          "min": 2,
+          "inout": false,
+          "orderFields": [
+            {
+              "field": "lamport",
+              "kind": "number"
+            },
+            {
+              "field": "opId",
+              "kind": "string"
+            },
+            {
+              "field": "sourceIndex",
+              "kind": "number"
+            },
+            {
+              "field": "subIndex",
+              "kind": "number"
+            }
+          ]
+        }
+      ],
+      "backend": "owned-call-region-c"
+    },
+    {
+      "id": 9,
+      "source": "build/aevia-project/apps/frontend/src/scene/sceneEngine.ts",
+      "sourceSha256": "f8ba4e136f3516e57a5b957f91ed32fa72b1ceefb2a93c71b37f7f9a01f96f77",
+      "hirDigest": "03d8b3205d5fb8353562655bf71ea5c64ceed3dc8eb33dc5b7cb3fce3d88caab",
+      "className": "SceneEngine"
+    }
+  ],
+  "backend": "aot-native-owned-arena",
+  "gc": false,
+  "rc": false,
+  "resetMethods": [
+    "reset"
+  ],
+  "sanitize": false
+}
